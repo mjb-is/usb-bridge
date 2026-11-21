@@ -88,10 +88,18 @@ func serviceCommand(args []string) error {
 			return err
 		}
 		defer s.Close()
-		s.SetRecoveryActions([]mgr.RecoveryAction{
+		if err := s.SetRecoveryActions([]mgr.RecoveryAction{
 			{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
 			{Type: mgr.ServiceRestart, Delay: 30 * time.Second},
-		}, 86400)
+			{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
+		}, 86400); err != nil {
+			return fmt.Errorf("set recovery actions: %w", err)
+		}
+		// Also restart when the daemon exits with an error (for example the
+		// port is still taken at boot), not only when it crashes.
+		if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
+			return fmt.Errorf("set recovery on non-crash failures: %w", err)
+		}
 		fmt.Println("Installed service", serviceName, "for", exe)
 		return s.Start()
 	case "uninstall":

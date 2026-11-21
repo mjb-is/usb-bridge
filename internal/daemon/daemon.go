@@ -53,6 +53,7 @@ type Daemon struct {
 	// reconcile, Share and Unshare.
 	shareMu sync.Mutex
 	bound   map[string]bool // busids this daemon bound for export
+	missing map[string]int  // consecutive scans a bound busid was absent
 
 	// syncMu serialises syncAttachments end to end.
 	syncMu sync.Mutex
@@ -79,6 +80,7 @@ func New(store *config.Store, id *identity.Identity, host HostBackend, client Cl
 		preAuth:  make(chan struct{}, maxPreAuth),
 		sessSlot: make(chan struct{}, maxSessions),
 		bound:    map[string]bool{},
+		missing:  map[string]int{},
 		sessions: map[*session]struct{}{},
 		attach:   map[string]*attachLoop{},
 		perIP:    map[string]int{},
@@ -593,12 +595,24 @@ func (d *Daemon) reconcile(failed map[string]string) {
 		}
 	}
 	for busid := range d.bound {
-		if !present[busid] {
-			// The shared device left this port. Forget the kernel's port binding
-			// so whatever is plugged in next goes to its normal driver.
-			d.Host.Release(busid)
-			delete(d.bound, busid)
+		if present[busid] || d.inSession(busid) {
+			d.missing[busid] = 0
+			continue
 		}
+		// Require two scans in a row: a device can be skipped by one scan
+		// while it is being re-enumerated.
+		if d.missing[busid]++; d.missing[busid] < 2 {
+			continue
+		}
+		// The shared device left this port. Forget the port binding so
+		// whatever is plugged in next goes to its normal driver. Keep the
+		// entry if that fails, to try again on the next pass.
+		if err := d.Host.Release(busid); err != nil {
+			d.Log.Debug("release of absent device failed", "busid", busid, "err", err)
+			continue
+		}
+		delete(d.bound, busid)
+		delete(d.missing, busid)
 	}
 }
 
@@ -626,6 +640,35 @@ type attachLoop struct {
 	lastErr  string
 	since    time.Time
 	attempts int
+	busid    string // remote busid while attached
+}
+
+func (l *attachLoop) setBusID(b string) {
+	l.mu.Lock()
+	l.busid = b
+	l.mu.Unlock()
+}
+
+// heldByOtherLoop reports whether another attachment loop to the same peer
+// currently holds busid (two specs, e.g. "1-1" and "vid:pid:serial", for one
+// device). Without this check the two loops would keep taking the device
+// from each other, since the server hands it to a re-importing peer.
+func (d *Daemon) heldByOtherLoop(self *attachLoop, peer, busid string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, l := range d.attach {
+		if l == self || !strings.EqualFold(l.peer, peer) {
+			continue
+		}
+		l.mu.Lock()
+		held := l.busid == busid
+		spec := l.device
+		l.mu.Unlock()
+		if held {
+			return spec
+		}
+	}
+	return ""
 }
 
 func (l *attachLoop) stop() {
@@ -720,7 +763,7 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 		l.attempts++
 		l.mu.Unlock()
 		l.set("connecting", "", "")
-		a, err := d.attachOnce(ctx, l.peer, l.device)
+		a, busid, err := d.attachFor(ctx, l, l.peer, l.device)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -738,15 +781,18 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 			continue
 		}
 		fail = 0
+		l.setBusID(busid)
 		l.set("attached", a.Where(), "")
 		d.Log.Info("attached", "peer", l.peer, "device", l.device, "where", a.Where())
 		select {
 		case <-ctx.Done():
 			a.Detach()
+			l.setBusID("")
 			l.set("detached", "", "")
 			d.Log.Info("detached", "peer", l.peer, "device", l.device)
 			return
 		case <-a.Done():
+			l.setBusID("")
 			msg := errText(a.Err())
 			if msg == "" {
 				msg = "connection closed"
@@ -790,11 +836,18 @@ func (d *Daemon) RemoteList(ctx context.Context, peer string) ([]wire.RemoteDevi
 }
 
 func (d *Daemon) attachOnce(ctx context.Context, peer, device string) (Attached, error) {
+	a, _, err := d.attachFor(ctx, nil, peer, device)
+	return a, err
+}
+
+// attachFor resolves device to a busid on peer and attaches it. self is the
+// calling loop (nil outside a loop); it returns the busid attached.
+func (d *Daemon) attachFor(ctx context.Context, self *attachLoop, peer, device string) (Attached, string, error) {
 	busid := device
 	if strings.Contains(device, ":") {
 		devs, err := d.RemoteList(ctx, peer)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		busid = ""
 		for i := range devs {
@@ -804,22 +857,25 @@ func (d *Daemon) attachOnce(ctx context.Context, peer, device string) (Attached,
 			}
 		}
 		if busid == "" {
-			return nil, fmt.Errorf("%s does not currently share a device matching %s", peer, device)
+			return nil, "", fmt.Errorf("%s does not currently share a device matching %s", peer, device)
 		}
+	}
+	if other := d.heldByOtherLoop(self, peer, busid); other != "" {
+		return nil, "", fmt.Errorf("this device is already attached from %s as %s", peer, other)
 	}
 	c, _, err := d.dialPeer(ctx, peer)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if _, err := wire.RequestContext(ctx, c, wire.Hello{Op: wire.OpUsbip}); err != nil {
 		c.Close()
-		return nil, err
+		return nil, "", err
 	}
 	// Abort the import handshake promptly if the attachment is cancelled.
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	a, err := d.Client.Attach(ctx, c, busid)
 	stop()
-	return a, err
+	return a, busid, err
 }
 
 // ---- operations used by the control API ----
@@ -1018,12 +1074,14 @@ func (d *Daemon) Unshare(spec string) error {
 	if err != nil {
 		return err
 	}
-	// Release every device that is bound for export and no longer shared.
+	// Release devices that this daemon bound and that are no longer shared.
+	// A device bound by something else (usbipd for WSL, the stock usbip
+	// tools) is left alone.
 	cfg := d.Store.Get()
 	var errs []error
 	for i := range devs {
 		dev := &devs[i]
-		if !isBoundForExport(dev.Driver) && !d.bound[dev.BusID] {
+		if !d.bound[dev.BusID] {
 			continue
 		}
 		still := false
@@ -1037,7 +1095,8 @@ func (d *Daemon) Unshare(spec string) error {
 		}
 		d.cancelSessions(dev.BusID)
 		if err := d.Host.Release(dev.BusID); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, err) // keep it in d.bound: reconcile retries
+			continue
 		}
 		delete(d.bound, dev.BusID)
 	}

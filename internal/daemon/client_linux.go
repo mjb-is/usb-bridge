@@ -29,6 +29,7 @@ func NewClientBackend() ClientBackend {
 
 type linuxAttached struct {
 	sys      *linuxusb.Sysfs
+	cl       *linuxClient
 	port     int
 	devid    uint32
 	done     chan struct{}
@@ -53,7 +54,15 @@ func (a *linuxAttached) Detach() error {
 	var err error
 	a.once.Do(func() {
 		close(a.detached)
-		err = a.sys.Detach(a.port)
+		// Only unplug the port while it is still ours: after a lost link the
+		// pump may already have freed it and another attachment taken it.
+		a.cl.mu.Lock()
+		if a.cl.owned[a.port] == a {
+			if p, perr := a.sys.Port(a.port); perr == nil && p.DevID == a.devid {
+				err = a.sys.Detach(a.port)
+			}
+		}
+		a.cl.mu.Unlock()
 		a.user.Close()
 		a.conn.Close()
 	})
@@ -94,7 +103,7 @@ func (c *linuxClient) Attach(ctx context.Context, conn net.Conn, busid string) (
 		conn.Close()
 		return nil, fmt.Errorf("vhci attach port %d: %w", port, err)
 	}
-	a := &linuxAttached{sys: c.sys, port: port, devid: dev.DevID(), done: make(chan struct{}),
+	a := &linuxAttached{sys: c.sys, cl: c, port: port, devid: dev.DevID(), done: make(chan struct{}),
 		detached: make(chan struct{}), user: userEnd, conn: conn}
 	c.owned[port] = a
 	c.mu.Unlock()

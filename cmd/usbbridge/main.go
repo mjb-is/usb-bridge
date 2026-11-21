@@ -37,7 +37,7 @@ const usage = `usbbridge: share USB devices between machines over an encrypted t
 Usage: usbbridge [--dir DIR] <command> [arguments]
 
 Run on every machine:
-  daemon [--listen ADDR] [--name NAME] [--debug]
+  daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug]
                                run the node (normally started as a service)
   status                       this node, its peers, shares and attachments
 
@@ -117,6 +117,7 @@ func runDaemon(p paths.Paths, args []string) error {
 	listen := fs.String("listen", "", "listen address (default from config, :3241)")
 	name := fs.String("name", "", "node name on first run (default: host name)")
 	debug := fs.Bool("debug", false, "debug logging")
+	linkTimeout := fs.Int("link-timeout", 0, "seconds a stalled link is kept before reconnecting (default 120; saved)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -155,6 +156,15 @@ func runDaemon(p paths.Paths, args []string) error {
 			return err
 		}
 	}
+	if *linkTimeout != 0 {
+		if *linkTimeout < 20 || *linkTimeout > 900 {
+			return fmt.Errorf("--link-timeout %d out of range 20 to 900 seconds", *linkTimeout)
+		}
+		if err := store.Update(func(c *config.Config) error { c.LinkTimeout = *linkTimeout; return nil }); err != nil {
+			return err
+		}
+	}
+	wire.SetLinkTimeout(time.Duration(store.Get().LinkTimeoutSeconds()) * time.Second)
 	id, err := identity.LoadOrCreate(p.Dir, store.Get().Name)
 	if err != nil {
 		return err

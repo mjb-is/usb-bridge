@@ -23,6 +23,27 @@ type usbipdState struct {
 
 var instRe = regexp.MustCompile(`(?i)^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})(?:&[^\\]*)?\\(.*)$`)
 
+// ParseUsbipdGUIDs maps busid to usbipd-win's persisted GUID for plugged-in,
+// bound devices. The GUID is what unbinds a device after it is unplugged.
+func ParseUsbipdGUIDs(b []byte) (map[string]string, error) {
+	var st usbipdState
+	if err := json.Unmarshal(b, &st); err != nil {
+		return nil, fmt.Errorf("usbipd state: %w", err)
+	}
+	m := map[string]string{}
+	for _, d := range st.Devices {
+		if d.BusID != nil && *d.BusID != "" && d.PersistedGUID != nil && *d.PersistedGUID != "" {
+			m[*d.BusID] = *d.PersistedGUID
+		}
+	}
+	return m, nil
+}
+
+var guidRe = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
+
+// ValidGUID reports whether s is a plain GUID (safe as a command argument).
+func ValidGUID(s string) bool { return guidRe.MatchString(s) }
+
 // ParseUsbipdState turns `usbipd state` JSON (usbipd-win 4 and later) into host devices.
 func ParseUsbipdState(b []byte) ([]HostDevice, error) {
 	var st usbipdState

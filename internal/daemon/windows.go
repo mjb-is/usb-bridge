@@ -56,14 +56,40 @@ func runTool(ctx context.Context, exe string, args ...string) (string, error) {
 
 // ---- host: usbipd-win ----
 
-type winHost struct{}
+type winHost struct {
+	mu    sync.Mutex
+	guids map[string]string // busid -> usbipd-win persisted GUID, recorded at bind time
+}
 
 // NewHostBackend returns the usbipd-win backed host, or nil when usbipd-win is absent.
 func NewHostBackend() HostBackend {
 	if _, err := usbipdExe(); err != nil {
 		return nil
 	}
-	return &winHost{}
+	return &winHost{guids: map[string]string{}}
+}
+
+func (h *winHost) state() ([]byte, error) {
+	exe, err := usbipdExe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := runTool(context.Background(), exe, "state")
+	return []byte(out), err
+}
+
+// recordGUIDs remembers the GUID of every bound, plugged-in device, so that
+// it can still be unbound after it is unplugged (usbipd-win binds by device).
+func (h *winHost) recordGUIDs(state []byte) {
+	m, err := ParseUsbipdGUIDs(state)
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for b, g := range m {
+		h.guids[b] = g
+	}
 }
 
 func usbipdExe() (string, error) {
@@ -72,15 +98,12 @@ func usbipdExe() (string, error) {
 }
 
 func (h *winHost) Devices() ([]HostDevice, error) {
-	exe, err := usbipdExe()
+	out, err := h.state()
 	if err != nil {
 		return nil, err
 	}
-	out, err := runTool(context.Background(), exe, "state")
-	if err != nil {
-		return nil, err
-	}
-	return ParseUsbipdState([]byte(out))
+	h.recordGUIDs(out)
+	return ParseUsbipdState(out)
 }
 
 func validWinBusID(b string) bool {
@@ -95,8 +118,13 @@ func (h *winHost) Prepare(busid string) error {
 	if err != nil {
 		return err
 	}
-	_, err = runTool(context.Background(), exe, "bind", "--busid", busid)
-	return err
+	if _, err = runTool(context.Background(), exe, "bind", "--busid", busid); err != nil {
+		return err
+	}
+	if st, err := h.state(); err == nil {
+		h.recordGUIDs(st)
+	}
+	return nil
 }
 
 func (h *winHost) Release(busid string) error {
@@ -107,7 +135,29 @@ func (h *winHost) Release(busid string) error {
 	if err != nil {
 		return err
 	}
-	_, err = runTool(context.Background(), exe, "unbind", "--busid", busid)
+	devs, _ := h.Devices()
+	present := false
+	for i := range devs {
+		if devs[i].BusID == busid {
+			present = true
+		}
+	}
+	h.mu.Lock()
+	guid := h.guids[busid]
+	h.mu.Unlock()
+	if present {
+		_, err = runTool(context.Background(), exe, "unbind", "--busid", busid)
+	} else if guid != "" && ValidGUID(guid) {
+		// Unplugged: usbipd-win still has it bound by GUID.
+		_, err = runTool(context.Background(), exe, "unbind", "--guid", guid)
+	} else {
+		return nil // nothing known to release
+	}
+	if err == nil {
+		h.mu.Lock()
+		delete(h.guids, busid)
+		h.mu.Unlock()
+	}
 	return err
 }
 
@@ -122,7 +172,7 @@ func (h *winHost) Export(ctx context.Context, conn net.Conn, busid string) error
 		usbip.WriteRepImport(conn, usbip.StError, nil)
 		return err
 	}
-	stop := context.AfterFunc(ctx, func() { conn.Close(); up.Close() })
+	stop := context.AfterFunc(ctx, func() { up.Close(); hardClose(conn) })
 	defer stop()
 	// usbipd-win's reply (header and device record) flows back through the pump untouched.
 	return pump.Run(conn, up, nil)

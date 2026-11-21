@@ -47,13 +47,22 @@ type Attachment struct {
 	Device string `json:"device"` // key or busid on the peer
 }
 
+// DefaultLinkTimeout is how long, in seconds, a tunnel may go without
+// acknowledgements before it is declared dead.
+const DefaultLinkTimeout = 120
+
 // Config is the whole file.
 type Config struct {
-	Name   string       `json:"name"`
-	Listen string       `json:"listen"`
-	Shares []Share      `json:"shares"`
-	Peers  []Peer       `json:"peers"`
-	Attach []Attachment `json:"attach"`
+	Name   string `json:"name"`
+	Listen string `json:"listen"`
+	// LinkTimeout (seconds) is how long a stalled tunnel is kept before it is
+	// declared dead. Mobile links can stall for over a minute; while stalled
+	// the remote device stays plugged in and resumes when the link returns.
+	// 0 means the default. Range 20 to 900.
+	LinkTimeout int          `json:"link_timeout,omitempty"`
+	Shares      []Share      `json:"shares"`
+	Peers       []Peer       `json:"peers"`
+	Attach      []Attachment `json:"attach"`
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
@@ -94,7 +103,18 @@ func Open(path, defaultName string) (*Store, error) {
 	if s.c.Listen == "" {
 		s.c.Listen = fmt.Sprintf(":%d", DefaultPort)
 	}
+	if s.c.LinkTimeout != 0 && (s.c.LinkTimeout < 20 || s.c.LinkTimeout > 900) {
+		return nil, fmt.Errorf("%s: link_timeout %d out of range 20 to 900 seconds", path, s.c.LinkTimeout)
+	}
 	return s, nil
+}
+
+// LinkTimeoutSeconds returns the effective link timeout.
+func (c Config) LinkTimeoutSeconds() int {
+	if c.LinkTimeout == 0 {
+		return DefaultLinkTimeout
+	}
+	return c.LinkTimeout
 }
 
 func (s *Store) saveLocked() error {

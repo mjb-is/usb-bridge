@@ -155,18 +155,30 @@ func PeerFP(c *tls.Conn) (string, *x509.Certificate, error) {
 	return identity.Fingerprint(cs.PeerCertificates[0]), cs.PeerCertificates[0], nil
 }
 
-// KeepAlive is applied to tunnel sockets so a dead link is noticed in about a
-// minute instead of the OS default of hours. It is deliberately not tighter:
-// mobile links stall for tens of seconds during handovers, and a false
-// disconnect is worse for a Zigbee or serial user than a slow detection.
-// A client that reconnects first does not have to wait for it either: the
-// server hands the device over when the same peer imports it again.
-var KeepAlive = net.KeepAliveConfig{Enable: true, Idle: 20 * time.Second, Interval: 10 * time.Second, Count: 6}
+// KeepAlive is applied to tunnel sockets so a dead link is noticed without
+// waiting for the OS default of hours. It is deliberately not tight: mobile
+// links stall for a minute or more, and a false disconnect is worse for a
+// Zigbee or serial user than slow detection. A client that reconnects first
+// does not have to wait for it either: the server hands the device over when
+// the same peer imports it again. SetLinkTimeout adjusts both values.
+var KeepAlive = net.KeepAliveConfig{Enable: true, Idle: 20 * time.Second, Interval: 10 * time.Second, Count: 10}
 
 // UserTimeout bounds how long sent data may stay unacknowledged before the
 // connection is declared dead (TCP_USER_TIMEOUT / TCP_MAXRT). Keepalive only
 // probes idle connections; this covers a link that dies mid-transfer.
-var UserTimeout = 60 * time.Second
+var UserTimeout = 120 * time.Second
+
+// SetLinkTimeout sets how long a stalled tunnel survives, for both idle
+// (keepalive) and busy (user timeout) connections. Call before any dial or listen.
+func SetLinkTimeout(d time.Duration) {
+	UserTimeout = d
+	KeepAlive.Idle = 20 * time.Second
+	KeepAlive.Interval = 10 * time.Second
+	KeepAlive.Count = int((d - KeepAlive.Idle) / KeepAlive.Interval)
+	if KeepAlive.Count < 1 {
+		KeepAlive.Idle, KeepAlive.Interval, KeepAlive.Count = d/2, d/4, 2
+	}
+}
 
 // Listen opens the tunnel listener with keepalive and the user timeout set.
 func Listen(addr string) (net.Listener, error) {

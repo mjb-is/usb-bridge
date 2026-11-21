@@ -98,7 +98,7 @@ func (h *linuxHost) Export(ctx context.Context, conn net.Conn, busid string) err
 		userEnd.Close() // closing our end makes the kernel drop the session
 		return err
 	}
-	stop := context.AfterFunc(ctx, func() { conn.Close(); userEnd.Close() })
+	stop := context.AfterFunc(ctx, func() { userEnd.Close(); hardClose(conn) })
 	defer stop()
 	err = pump.Run(conn, userEnd, nil)
 	if errors.Is(err, net.ErrClosed) {

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"strings"
@@ -72,6 +73,17 @@ func matchDevice(spec string, d *wire.RemoteDevice) bool {
 }
 
 func hex4(v uint16) string { return fmt.Sprintf("%04x", v) }
+
+// hardClose closes the socket under a TLS connection without sending
+// close_notify, which can block for seconds on a dead link with a full
+// send buffer (exactly when a session is being cancelled).
+func hardClose(c net.Conn) {
+	if tc, ok := c.(*tls.Conn); ok {
+		tc.NetConn().Close()
+		return
+	}
+	c.Close()
+}
 
 // classText gives a short name for common USB classes, for listings.
 func classText(devClass uint8, ifs []usbip.Interface) string {

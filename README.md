@@ -35,6 +35,15 @@ with data integrity checks). Windows support is being tested.
 The daemon loads the Linux modules itself. It runs as root (Linux) or
 Administrator (Windows).
 
+Where the modules live, by distribution (checked November 2026):
+
+| Distribution | Package with `usbip-host` / `vhci-hcd` |
+|---|---|
+| Debian 13 | `linux-image-amd64` (the `-cloud` kernel lacks USB/IP and xHCI) |
+| Ubuntu / Linux Mint | `linux-modules-extra-$(uname -r)` (installed by default on desktops) |
+| Fedora 44 | `kernel-modules-extra` (not installed by default) |
+| Raspberry Pi OS (trixie, Pi 5) | in the default kernel |
+
 On Windows, usbip-win2's drivers are attestation signed, so no test-signing
 mode is needed and Secure Boot can stay on. usbip-win2 has its own automatic
 reconnect; usb-bridge turns it off for the devices it attaches (`--once`)
@@ -60,9 +69,13 @@ only connects to it on 127.0.0.1).
   gets 3 wrong attempts; 10 wrong attempts in total burn the code.
 * The control socket (`/run/usb-bridge/ctl.sock`, or `ctl.sock` in the state
   dir on Windows) is reachable by root/Administrators only.
-* A tunnel whose link dies is torn down within about 30 seconds even in the
-  middle of a transfer (TCP keepalive plus TCP_USER_TIMEOUT / TCP_MAXRT), so
-  a device is never left stuck "in use".
+* A tunnel whose link stalls is kept for `link_timeout` seconds (default
+  120, `usbbridge daemon --link-timeout N`), idle or mid-transfer (TCP
+  keepalive plus TCP_USER_TIMEOUT / TCP_MAXRT). Mobile links stall for a
+  minute or more; within that window the remote device stays plugged in and
+  simply resumes. A client that reconnects sooner is never refused as
+  "busy": when a peer imports a device it already holds, the server ends
+  that peer's old session and hands the device over.
 
 ## Quick start
 

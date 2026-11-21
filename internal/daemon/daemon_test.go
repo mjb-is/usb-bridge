@@ -397,6 +397,38 @@ func TestReimportTakesOver(t *testing.T) {
 	second.Detach()
 }
 
+// Two attachment specs for one device must not fight over it.
+func TestDuplicateSpecDoesNotFlap(t *testing.T) {
+	host := newFakeHost()
+	srv := startNode(t, "srv", "", "127.0.0.1:0", host, nil)
+	fc := &fakeClient{}
+	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, fc)
+	pairNodes(t, srv, cli)
+	srv.d.Share("1-1", nil)
+	if err := cli.d.AddAttachment("srv", "1-1"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "first attached", func() bool {
+		a := cli.d.Attachments()
+		return len(a) == 1 && a[0].State == "attached"
+	})
+	if err := cli.d.AddAttachment("srv", "10c4:ea60:AAA"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "second refused", func() bool {
+		for _, a := range cli.d.Attachments() {
+			if a.Device == "10c4:ea60:AAA" && a.State == "waiting" && strings.Contains(a.LastErr, "already attached") {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(500 * time.Millisecond)
+	if n := host.exports.Load(); n != 1 {
+		t.Fatalf("device was exported %d times: the two specs fought over it", n)
+	}
+}
+
 func TestUnpairDropsAttachments(t *testing.T) {
 	srv := startNode(t, "srv", "", "127.0.0.1:0", newFakeHost(), nil)
 	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, &fakeClient{})

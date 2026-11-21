@@ -45,4 +45,11 @@ func TestParseUsbipdState(t *testing.T) {
 	if _, err := ParseUsbipdState([]byte("not json")); err == nil {
 		t.Fatal("want error for bad JSON")
 	}
+	g, err := ParseUsbipdGUIDs([]byte(stateSample))
+	if err != nil || len(g) != 1 || g["1-2"] != "a1b2c3d4-0000-0000-0000-000000000000" {
+		t.Fatalf("guids %v %v", g, err)
+	}
+	if !ValidGUID(g["1-2"]) || ValidGUID("x") || ValidGUID("a1b2c3d4-0000-0000-0000-000000000000 --force") {
+		t.Fatal("ValidGUID")
+	}
 }
