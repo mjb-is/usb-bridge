@@ -14,7 +14,7 @@ usb-bridge needs two kernel modules: `usbip-host` (to share) and `vhci-hcd`
 | Ubuntu, Linux Mint | `linux-modules-extra-$(uname -r)` (installed by default on desktop systems) |
 | Fedora | `kernel-modules-extra` (`sudo dnf install kernel-modules-extra`, then reboot if the kernel was updated) |
 | Raspberry Pi OS (bookworm, trixie) | the default kernel |
-| Arch Linux | the default kernel (not yet tested) |
+| Arch Linux | the default kernel (tested with 7.2, sharing and using) |
 
 Check with:
 
@@ -43,6 +43,13 @@ The installer:
 
 State (node key, config, pairings) lives in `/var/lib/usb-bridge`, readable
 by root only.
+
+The service runs as **root**: binding devices to the USB/IP drivers and
+handing sockets to the kernel are root-only sysfs operations. The unit locks
+everything else down (read-only system, no access to home directories,
+private /tmp, no new privileges, only the network families it needs). The
+desktop app and TUI run as your normal user and talk to the service through
+its control socket.
 
 ## 3. Firewall
 

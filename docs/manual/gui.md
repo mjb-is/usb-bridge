@@ -19,6 +19,8 @@ attachments.
 If the app shows a red banner saying it cannot reach the service, start the
 service, and check the group membership or Administrator rights.
 
+![Overview](../images/gui-linux-overview.png)
+
 ## The views
 
 * **Overview**: counts of peers, shared devices, devices in use by peers and
@@ -36,7 +38,11 @@ service, and check the group membership or Administrator rights.
   computer, their state (attached, waiting with the reason, reconnecting) and
   **Detach**.
 
+![Attachments on Windows](../images/gui-windows-attachments.png)
+
 ## Pairing
+
+![Pairing dialog](../images/gui-windows-pair.png)
 
 * **Show pairing code** (bottom left) on the computer that will share.
 * **Pair with a machine** on the computer that will use the devices: enter

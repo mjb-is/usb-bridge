@@ -33,6 +33,16 @@ the operating systems already have, and adds what they lack:
 > (`usbbridge tui`) and a desktop app for Windows and Linux
 > ([usbbridge-gui](docs/manual/gui.md)).
 
+## Screenshots
+
+| Desktop app (Linux) | Desktop app (Windows) |
+|---|---|
+| ![This machine: devices, sharing and who uses them](docs/images/gui-linux-this-machine.png) | ![Peers: what another machine shares, attach](docs/images/gui-windows-peers.png) |
+
+Terminal UI (`usbbridge tui`), also over SSH:
+
+![Terminal UI](docs/images/tui-this-machine.png)
+
 ## Quick start
 
 On the machine with the device:
@@ -82,4 +92,8 @@ plugged in. USB traffic is only copied, never parsed. More in
 
 ## Licence
 
-To be decided before the first public release.
+GNU General Public License v3.0 or later. See [LICENSE](LICENSE).
+
+usb-bridge works with other GPL projects: the Linux USB/IP drivers,
+[usbip-win2](https://github.com/vadimgrn/usbip-win2) and
+[usbipd-win](https://github.com/dorssel/usbipd-win).

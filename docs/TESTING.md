@@ -45,6 +45,8 @@ Unit and in-process tests cover:
 | Linux Mint (kernel 5.15) as client | virtual stick | 64 MB integrity match; waited while the device was busy and attached by itself when it was freed |
 | Windows service mode | n/a | install, autostart, control API on the default socket, restart, recovery on crash and non-crash failure, state dir owned by Administrators with SYSTEM/Administrators-only ACL, clean uninstall |
 | Linux release + install.sh (hardened systemd unit) | virtual stick | service binds the device for sharing and releases it through sysfs; clean uninstall |
+| Arch Linux (kernel 7.2) as client, across two physical hosts | virtual stick + FTDI serial | 64 MB integrity match, serial echo match (0.9 ms) |
+| Arch Linux as server | its own QEMU tablet, to a Debian VM | device appears on the Debian VM (lsusb) |
 | Fedora 44 | n/a | usbip modules are in `kernel-modules-extra`, not installed by default; not tested further |
 
 ## User interfaces

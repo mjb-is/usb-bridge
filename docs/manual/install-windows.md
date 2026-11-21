@@ -24,7 +24,10 @@ then from an **Administrator** prompt:
 ```
 
 This installs and starts the `usb-bridge` service (automatic start, restarts
-after failures). State lives in `C:\ProgramData\usb-bridge`, accessible to
+after failures). It runs as **LocalSystem**, the standard account for
+services that drive device drivers: it runs usbipd-win and usbip-win2
+commands, which need Administrator rights. The desktop app asks for
+Administrator rights when it starts, to reach the service's control socket. State lives in `C:\ProgramData\usb-bridge`, accessible to
 Administrators and SYSTEM only. The log is `usbbridge.log` in that folder.
 
 Run `usbbridge` commands from an Administrator prompt.

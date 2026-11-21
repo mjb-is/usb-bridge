@@ -11,4 +11,4 @@ for m in vhci_hcd usbip_host usbip_core; do
   if lsmod | grep -q "^$m "; then modprobe -r "$m" 2>/dev/null && echo "unloaded $m" || echo "kept $m (in use)"; fi
 done
 rm -rf "$home/usbbridge-test"
-echo "cleanup done on $(hostname)"
+echo "cleanup done on $(uname -n)"

@@ -7,6 +7,7 @@ All notable changes are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Licensed under GPL-3.0-or-later.
 - Desktop app `usbbridge-gui` for Windows and Linux (Wails): overview, local
   devices with share/unshare, peers with remote devices and attach,
   attachments with detach, pairing dialogs, light and dark themes.
