@@ -210,6 +210,44 @@ func (s *Sysfs) interfaces(dir, busid string, cfg uint8) []usbip.Interface {
 	for i, f := range found {
 		out[i] = f.it
 	}
+	if len(out) == 0 {
+		// An unconfigured device (for example one bound to usbip-host and not
+		// in use) has no interface directories; read the raw descriptors.
+		if b, err := os.ReadFile(filepath.Join(dir, "descriptors")); err == nil {
+			out = ParseInterfaces(b)
+		}
+	}
+	return out
+}
+
+// ParseInterfaces extracts the alternate setting 0 interfaces of the first
+// configuration from a raw descriptor dump (the sysfs "descriptors" file:
+// the device descriptor followed by the configuration descriptors).
+func ParseInterfaces(b []byte) []usbip.Interface {
+	const devDescLen = 18
+	if len(b) < devDescLen {
+		return nil
+	}
+	var out []usbip.Interface
+	configs := 0
+	for i := devDescLen; i+2 <= len(b); {
+		l := int(b[i])
+		if l < 2 || i+l > len(b) {
+			break
+		}
+		switch b[i+1] {
+		case 0x02: // configuration
+			configs++
+			if configs > 1 {
+				return out
+			}
+		case 0x04: // interface
+			if l >= 9 && b[i+3] == 0 {
+				out = append(out, usbip.Interface{Class: b[i+5], SubClass: b[i+6], Protocol: b[i+7]})
+			}
+		}
+		i += l
+	}
 	return out
 }
 

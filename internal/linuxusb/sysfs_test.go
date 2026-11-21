@@ -115,7 +115,39 @@ func TestBindRefusesBadBusID(t *testing.T) {
 	}
 }
 
-const statusSample = `hub port sta spd dev      sockfd local_busid
+func TestParseInterfaces(t *testing.T) {
+	dev := make([]byte, 18)
+	dev[0], dev[1] = 18, 1
+	cfg := []byte{9, 2, 32, 0, 2, 1, 0, 0x80, 50}
+	if0 := []byte{9, 4, 0, 0, 2, 8, 6, 0x50, 0}
+	ep := []byte{7, 5, 0x81, 2, 0, 2, 0}
+	if0alt1 := []byte{9, 4, 0, 1, 2, 8, 6, 0x62, 0} // alternate setting: skipped
+	if1 := []byte{9, 4, 1, 0, 1, 3, 1, 1, 0}
+	cfg2 := []byte{9, 2, 18, 0, 1, 2, 0, 0x80, 50}
+	if2 := []byte{9, 4, 0, 0, 0, 0xff, 0, 0, 0} // second configuration: ignored
+	var b []byte
+	for _, p := range [][]byte{dev, cfg, if0, ep, if0alt1, if1, cfg2, if2} {
+		b = append(b, p...)
+	}
+	got := ParseInterfaces(b)
+	if len(got) != 2 || got[0].Class != 8 || got[0].Protocol != 0x50 || got[1].Class != 3 {
+		t.Fatalf("got %+v", got)
+	}
+	if ParseInterfaces(b[:10]) != nil {
+		t.Fatal("short input should give nil")
+	}
+	bad := append(append([]byte{}, dev...), 0, 4) // zero length descriptor must not loop
+	if len(ParseInterfaces(bad)) != 0 {
+		t.Fatal("zero length descriptor")
+	}
+}
+
+func FuzzParseInterfaces(f *testing.F) {
+	f.Add(make([]byte, 40))
+	f.Fuzz(func(t *testing.T, b []byte) { ParseInterfaces(b) })
+}
+
+const statusSample =`hub port sta spd dev      sockfd local_busid
 hs  0000 006 002 00030002 000005 5-1
 hs  0001 004 000 00000000 000000 0-0
 ss  0008 004 000 00000000 000000 0-0

@@ -138,7 +138,7 @@ func (s *Store) Update(f func(*Config) error) error {
 }
 
 // PeerByName finds a peer.
-func (c *Config) PeerByName(name string) (Peer, bool) {
+func (c Config) PeerByName(name string) (Peer, bool) {
 	for _, p := range c.Peers {
 		if strings.EqualFold(p.Name, name) {
 			return p, true
@@ -148,7 +148,7 @@ func (c *Config) PeerByName(name string) (Peer, bool) {
 }
 
 // PeerByFP finds a peer by fingerprint.
-func (c *Config) PeerByFP(fp string) (Peer, bool) {
+func (c Config) PeerByFP(fp string) (Peer, bool) {
 	for _, p := range c.Peers {
 		if p.FP == fp {
 			return p, true

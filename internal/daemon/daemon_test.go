@@ -1,0 +1,406 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mjb-is/usb-bridge/internal/config"
+	"github.com/mjb-is/usb-bridge/internal/identity"
+	"github.com/mjb-is/usb-bridge/internal/usbip"
+	"github.com/mjb-is/usb-bridge/internal/wire"
+)
+
+// ---- fakes ----
+
+type fakeHost struct {
+	mu       sync.Mutex
+	devs     []HostDevice
+	prepared map[string]int
+	exports  atomic.Int32
+}
+
+func newFakeHost() *fakeHost {
+	mk := func(busid, vid, pid, serial string) HostDevice {
+		return HostDevice{
+			RemoteDevice: wire.RemoteDevice{BusID: busid, VID: vid, PID: pid, Serial: serial, Key: vid + ":" + pid + ":" + serial, Present: true},
+			Dev:          usbip.Device{BusID: busid, BusNum: 1, DevNum: 2, Speed: usbip.SpeedHigh},
+		}
+	}
+	return &fakeHost{
+		devs:     []HostDevice{mk("1-1", "10c4", "ea60", "AAA"), mk("1-2", "46f4", "0001", "BBB")},
+		prepared: map[string]int{},
+	}
+}
+
+func (f *fakeHost) Devices() ([]HostDevice, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]HostDevice(nil), f.devs...), nil
+}
+
+func (f *fakeHost) Prepare(busid string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prepared[busid]++
+	return nil
+}
+
+func (f *fakeHost) Release(string) error { return nil }
+
+// Export replies OK and then echoes everything back, like a loopback device.
+func (f *fakeHost) Export(ctx context.Context, conn net.Conn, busid string) error {
+	f.exports.Add(1)
+	devs, _ := f.Devices()
+	for _, d := range devs {
+		if d.BusID == busid {
+			dev := d.Dev
+			if err := usbip.WriteRepImport(conn, usbip.StOK, &dev); err != nil {
+				return err
+			}
+			stop := context.AfterFunc(ctx, func() { conn.Close() })
+			defer stop()
+			_, err := io.Copy(conn, conn)
+			return err
+		}
+	}
+	return usbip.WriteRepImport(conn, usbip.StNoDev, nil)
+}
+
+type fakeAttached struct {
+	conn net.Conn
+	done chan struct{}
+	once sync.Once
+	err  error
+}
+
+func (a *fakeAttached) Done() <-chan struct{} { return a.done }
+func (a *fakeAttached) Err() error             { <-a.done; return a.err }
+func (a *fakeAttached) Where() string          { return "fake" }
+func (a *fakeAttached) Detach() error {
+	a.once.Do(func() { a.conn.Close() })
+	<-a.done
+	return nil
+}
+
+type fakeClient struct {
+	mu       sync.Mutex
+	attached []*fakeAttached
+}
+
+func (c *fakeClient) Attach(ctx context.Context, conn net.Conn, busid string) (Attached, error) {
+	if _, err := usbip.Import(conn, busid); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	a := &fakeAttached{conn: conn, done: make(chan struct{})}
+	go func() {
+		// Prove the data path: one echo round trip, then hold until closed.
+		msg := []byte("ping")
+		conn.Write(msg)
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "ping" {
+			a.err = errors.New("echo failed")
+		}
+		io.Copy(io.Discard, conn)
+		close(a.done)
+	}()
+	c.mu.Lock()
+	c.attached = append(c.attached, a)
+	c.mu.Unlock()
+	return a, nil
+}
+
+func (c *fakeClient) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.attached)
+}
+
+// ---- harness ----
+
+type node struct {
+	d      *Daemon
+	cancel context.CancelFunc
+	done   chan error
+	dir    string
+}
+
+func quietLog() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func startNode(t *testing.T, name, dir, listen string, host HostBackend, client ClientBackend) *node {
+	t.Helper()
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	store, err := config.Open(filepath.Join(dir, "config.json"), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Update(func(c *config.Config) error { c.Listen = listen; return nil })
+	id, err := identity.LoadOrCreate(dir, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := New(store, id, host, client, quietLog())
+	ctx, cancel := context.WithCancel(context.Background())
+	n := &node{d: d, cancel: cancel, done: make(chan error, 1), dir: dir}
+	go func() { n.done <- d.Run(ctx) }()
+	for i := 0; i < 200 && d.Addr() == ""; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if d.Addr() == "" {
+		t.Fatal("daemon did not start")
+	}
+	t.Cleanup(n.stop)
+	return n
+}
+
+func (n *node) stop() {
+	n.cancel()
+	select {
+	case <-n.done:
+	case <-time.After(5 * time.Second):
+	}
+}
+
+func pairNodes(t *testing.T, srv, cli *node) {
+	t.Helper()
+	code, _, err := srv.d.IssuePairCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := cli.d.Pair(context.Background(), srv.d.Addr(), code)
+	if err != nil {
+		t.Fatalf("pair: %v", err)
+	}
+	if name != srv.d.Store.Get().Name {
+		t.Fatalf("paired name %q", name)
+	}
+}
+
+func waitFor(t *testing.T, what string, f func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if f() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// ---- tests ----
+
+func TestPairAndList(t *testing.T) {
+	host := newFakeHost()
+	srv := startNode(t, "srv", "", "127.0.0.1:0", host, nil)
+	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, &fakeClient{})
+	pairNodes(t, srv, cli)
+
+	if _, ok := srv.d.Store.Get().PeerByName("cli"); !ok {
+		t.Fatal("server did not record the client")
+	}
+	p, ok := cli.d.Store.Get().PeerByName("srv")
+	if !ok || p.Addr == "" || p.FP != srv.d.ID.FP {
+		t.Fatalf("client peer record %+v", p)
+	}
+	if err := srv.d.Share("10c4:ea60", nil); err != nil {
+		t.Fatal(err)
+	}
+	if host.prepared["1-1"] != 1 {
+		t.Fatal("share should prepare the device")
+	}
+	devs, err := cli.d.RemoteList(context.Background(), "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 1 || devs[0].BusID != "1-1" || devs[0].Key != "10c4:ea60:AAA" {
+		t.Fatalf("remote list %+v", devs)
+	}
+}
+
+func TestPairCodeSingleUseAndWrongCode(t *testing.T) {
+	srv := startNode(t, "srv", "", "127.0.0.1:0", newFakeHost(), nil)
+	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, nil)
+	code, _, _ := srv.d.IssuePairCode()
+	if _, err := cli.d.Pair(context.Background(), srv.d.Addr(), "AAAA-BBBB-CCCC"); err == nil {
+		t.Fatal("wrong code paired")
+	}
+	if _, err := cli.d.Pair(context.Background(), srv.d.Addr(), code); err != nil {
+		t.Fatalf("right code after one failure: %v", err)
+	}
+	other := startNode(t, "other", "", "127.0.0.1:0", nil, nil)
+	if _, err := other.d.Pair(context.Background(), srv.d.Addr(), code); err == nil {
+		t.Fatal("code reused")
+	}
+	if _, err := cli.d.Pair(context.Background(), srv.d.Addr(), "not a code"); err == nil {
+		t.Fatal("malformed code accepted")
+	}
+}
+
+func TestUnpairedRefused(t *testing.T) {
+	srv := startNode(t, "srv", "", "127.0.0.1:0", newFakeHost(), nil)
+	srv.d.Share("1-1", nil)
+	stranger := startNode(t, "stranger", "", "127.0.0.1:0", nil, nil)
+	// Craft a peer record by hand: the stranger knows the server's key but never paired.
+	stranger.d.Store.Update(func(c *config.Config) error {
+		c.Peers = append(c.Peers, config.Peer{Name: "srv", FP: srv.d.ID.FP, Addr: srv.d.Addr()})
+		return nil
+	})
+	if _, err := stranger.d.RemoteList(context.Background(), "srv"); err == nil || !strings.Contains(err.Error(), "not paired") {
+		t.Fatalf("list from unpaired node: %v", err)
+	}
+	c, _, err := stranger.d.dialPeer(context.Background(), "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := wire.Request(c, wire.Hello{Op: wire.OpUsbip}); err == nil {
+		t.Fatal("usbip op allowed for unpaired node")
+	}
+}
+
+func TestACLAndImportRefusal(t *testing.T) {
+	host := newFakeHost()
+	srv := startNode(t, "srv", "", "127.0.0.1:0", host, nil)
+	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, nil)
+	pairNodes(t, srv, cli)
+	if err := srv.d.Share("1-1", []string{"someone-else"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.d.Share("1-2", []string{"cli"}); err != nil {
+		t.Fatal(err)
+	}
+	devs, err := cli.d.RemoteList(context.Background(), "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 1 || devs[0].BusID != "1-2" {
+		t.Fatalf("ACL not applied to list: %+v", devs)
+	}
+	// Importing the device reserved for someone else must fail like a missing device.
+	c, _, err := cli.d.dialPeer(context.Background(), "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := wire.Request(c, wire.Hello{Op: wire.OpUsbip}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = usbip.Import(c, "1-1")
+	var se *usbip.StatusError
+	if !errors.As(err, &se) || se.Status != usbip.StNoDev {
+		t.Fatalf("import of a device not allowed: %v", err)
+	}
+	if host.exports.Load() != 0 {
+		t.Fatal("export ran for a refused import")
+	}
+}
+
+func TestPinnedKey(t *testing.T) {
+	srv := startNode(t, "srv", "", "127.0.0.1:0", newFakeHost(), nil)
+	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, nil)
+	pairNodes(t, srv, cli)
+	// An impostor on the same address with a fresh key must be rejected.
+	addr := srv.d.Addr()
+	srv.stop()
+	imp := startNode(t, "srv", "", addr, newFakeHost(), nil)
+	_ = imp
+	_, err := cli.d.RemoteList(context.Background(), "srv")
+	if err == nil || !strings.Contains(err.Error(), "key changed") {
+		t.Fatalf("impostor accepted: %v", err)
+	}
+}
+
+func TestAttachReconnects(t *testing.T) {
+	host := newFakeHost()
+	srvDir := t.TempDir()
+	srv := startNode(t, "srv", srvDir, "127.0.0.1:0", host, nil)
+	fc := &fakeClient{}
+	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, fc)
+	pairNodes(t, srv, cli)
+	if err := srv.d.Share("46f4:0001:BBB", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.d.AddAttachment(context.Background(), "srv", "46f4:0001:BBB"); err != nil {
+		t.Fatal(err)
+	}
+	state := func() string {
+		a := cli.d.Attachments()
+		if len(a) != 1 {
+			return ""
+		}
+		return a[0].State
+	}
+	waitFor(t, "first attach", func() bool { return state() == "attached" })
+	if fc.count() != 1 {
+		t.Fatalf("attach count %d", fc.count())
+	}
+	// Server goes away: the attachment is lost and retried.
+	addr := srv.d.Addr()
+	srv.stop()
+	waitFor(t, "loss noticed", func() bool { s := state(); return s == "waiting" || s == "lost" || s == "connecting" })
+	// Server returns with the same identity and address: the client reattaches by itself.
+	srv2 := startNode(t, "srv", srvDir, addr, host, nil)
+	_ = srv2
+	waitFor(t, "reattach", func() bool { return state() == "attached" && fc.count() >= 2 })
+	// Detach stops the loop for good.
+	if err := cli.d.RemoveAttachment(context.Background(), "srv", "46f4:0001:BBB"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(cli.d.Attachments()); n != 0 {
+		t.Fatalf("%d attachments after detach", n)
+	}
+}
+
+func TestUnpairDropsAttachments(t *testing.T) {
+	srv := startNode(t, "srv", "", "127.0.0.1:0", newFakeHost(), nil)
+	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, &fakeClient{})
+	pairNodes(t, srv, cli)
+	srv.d.Share("1-1", nil)
+	cli.d.AddAttachment(context.Background(), "srv", "1-1")
+	waitFor(t, "attached", func() bool { a := cli.d.Attachments(); return len(a) == 1 && a[0].State == "attached" })
+	if err := cli.d.Unpair(context.Background(), "srv"); err != nil {
+		t.Fatal(err)
+	}
+	if len(cli.d.Attachments()) != 0 || len(cli.d.Store.Get().Attach) != 0 {
+		t.Fatal("attachments survived unpair")
+	}
+	// The server side: unpairing the client ends its export session.
+	waitFor(t, "session started", func() bool { return true })
+	if err := srv.d.Unpair(context.Background(), "cli"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "session ended", func() bool { return len(srv.d.Sessions()) == 0 })
+}
+
+func TestMatchDevice(t *testing.T) {
+	d := &wire.RemoteDevice{BusID: "3-1", VID: "0403", PID: "6001", Serial: "1-0000:00:04.0-3"}
+	for spec, want := range map[string]bool{
+		"3-1": true, "3-2": false, "0403:6001": true, "0403:6001:1-0000:00:04.0-3": true,
+		"0403:6001:other": false, "0403:6002": false, "": false, "0403": false,
+	} {
+		if got := matchDevice(spec, d); got != want {
+			t.Errorf("matchDevice(%q) = %v, want %v", spec, got, want)
+		}
+	}
+}
+
+func TestMain(m *testing.M) {
+	// Shorten reconnect backoff so the reconnect test runs quickly.
+	backoff = []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}
+	os.Exit(m.Run())
+}
