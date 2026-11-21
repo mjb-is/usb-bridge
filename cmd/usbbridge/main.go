@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -54,6 +55,9 @@ On the machine that wants to use it:
 
 Other:
   unpair PEER                  forget a peer
+  service install|uninstall|start|stop
+                               Windows: run the daemon as a service
+                               (Linux: packaging/linux/usb-bridge.service)
   version                      print the version
 
 --dir DIR uses DIR for state and the control socket instead of the system
@@ -82,6 +86,8 @@ func main() {
 	switch cmd {
 	case "daemon":
 		err = runDaemon(p, rest)
+	case "service":
+		err = serviceCommand(rest)
 	case "version", "--version", "-v":
 		fmt.Println("usbbridge", version)
 	case "help", "-h", "--help":
@@ -118,10 +124,21 @@ func runDaemon(p paths.Paths, args []string) error {
 	if *debug {
 		level = slog.LevelDebug
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	if err := paths.EnsureStateDir(p); err != nil {
 		return err
 	}
+	var logOut io.Writer = os.Stderr
+	asService := runningAsService()
+	if asService {
+		// A Windows service has no console: log to a file in the state dir.
+		f, err := os.OpenFile(filepath.Join(p.Dir, "usbbridge.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		logOut = f
+	}
+	log := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: level}))
 	n := defaultName()
 	if *name != "" {
 		if !config.ValidName(*name) {
@@ -150,19 +167,29 @@ func runDaemon(p paths.Paths, args []string) error {
 	if d.Client == nil {
 		log.Warn("attaching remote devices is not available on this machine (see README for the driver it needs)")
 	}
+	run := func(ctx context.Context) error {
+		ctl, err := paths.ListenControl(p)
+		if err != nil {
+			return fmt.Errorf("control socket: %w", err)
+		}
+		defer os.Remove(p.Socket)
+		go func() {
+			if err := d.ServeControl(ctx, ctl); err != nil {
+				log.Error("control API", "err", err)
+			}
+		}()
+		err = d.Run(ctx)
+		if err != nil {
+			log.Error("daemon stopped", "err", err)
+		}
+		return err
+	}
+	if asService {
+		return runService(run)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctl, err := paths.ListenControl(p)
-	if err != nil {
-		return fmt.Errorf("control socket: %w", err)
-	}
-	defer os.Remove(p.Socket)
-	go func() {
-		if err := d.ServeControl(ctx, ctl); err != nil {
-			log.Error("control API", "err", err)
-		}
-	}()
-	return d.Run(ctx)
+	return run(ctx)
 }
 
 // ---- client side of the control API ----

@@ -35,6 +35,35 @@ with data integrity checks). Windows support is being tested.
 The daemon loads the Linux modules itself. It runs as root (Linux) or
 Administrator (Windows).
 
+On Windows, usbip-win2's drivers are attestation signed, so no test-signing
+mode is needed and Secure Boot can stay on. usbip-win2 has its own automatic
+reconnect; usb-bridge turns it off for the devices it attaches (`--once`)
+because it handles reconnection itself.
+
+usbipd-win listens on TCP 3240 on all interfaces. Anything bound with
+`usbbridge share` is then also reachable as plain, unauthenticated USB/IP on
+that port, so block inbound 3240 in the Windows firewall (usb-bridge itself
+only connects to it on 127.0.0.1).
+
+## Security model
+
+* Each node has an Ed25519 key, created on first start, kept in the state
+  directory (`/var/lib/usb-bridge`, `C:\ProgramData\usb-bridge`), readable by
+  root/Administrators only.
+* Pairing: the node with the device runs `pair-code`; the other node runs
+  `pair` with that code. Both sides then pin each other's key. The node that
+  issued the code trusts the other one: it may use shares that have no
+  `--allow` list. Pairing does not work the other way round: to let the
+  first node use devices on the second, share with `--allow <name>` or pair
+  in that direction too.
+* A code is 60 bits, valid for 10 minutes and one use. Each remote address
+  gets 3 wrong attempts; 10 wrong attempts in total burn the code.
+* The control socket (`/run/usb-bridge/ctl.sock`, or `ctl.sock` in the state
+  dir on Windows) is reachable by root/Administrators only.
+* A tunnel whose link dies is torn down within about 30 seconds even in the
+  middle of a transfer (TCP keepalive plus TCP_USER_TIMEOUT / TCP_MAXRT), so
+  a device is never left stuck "in use".
+
 ## Quick start
 
 On the machine with the device:

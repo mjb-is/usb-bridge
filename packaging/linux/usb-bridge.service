@@ -1,0 +1,29 @@
+[Unit]
+Description=usb-bridge: share USB devices over an encrypted tunnel
+Documentation=https://github.com/mjb-is/usb-bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=-/sbin/modprobe -a usbip-host vhci-hcd
+ExecStart=/usr/bin/usbbridge daemon
+Restart=on-failure
+RestartSec=3
+# The daemon needs root for sysfs writes to the USB/IP drivers.
+# Everything else is locked down.
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/usb-bridge /run/usb-bridge /sys
+RuntimeDirectory=usb-bridge
+RuntimeDirectoryMode=0700
+StateDirectory=usb-bridge
+StateDirectoryMode=0700
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target
