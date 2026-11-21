@@ -124,7 +124,8 @@ func (d *Daemon) Handler() http.Handler {
 				return
 			}
 		}
-		ok(w, d.Share(q.Device, q.Allow), nil)
+		id, err := d.Share(q.Device, q.Allow)
+		ok(w, err, DeviceReq{Device: id})
 	})
 	mux.HandleFunc("POST /unshare", func(w http.ResponseWriter, r *http.Request) {
 		var q DeviceReq
@@ -172,7 +173,7 @@ func (d *Daemon) Handler() http.Handler {
 			ok(w, err, nil)
 			return
 		}
-		ok(w, d.AddAttachment(r.Context(), q.Peer, q.Device), nil)
+		ok(w, d.AddAttachment(q.Peer, q.Device), nil)
 	})
 	mux.HandleFunc("POST /detach", func(w http.ResponseWriter, r *http.Request) {
 		var q AttachReq
@@ -180,7 +181,7 @@ func (d *Daemon) Handler() http.Handler {
 			ok(w, err, nil)
 			return
 		}
-		ok(w, d.RemoveAttachment(r.Context(), q.Peer, q.Device), nil)
+		ok(w, d.RemoveAttachment(q.Peer, q.Device), nil)
 	})
 	return mux
 }

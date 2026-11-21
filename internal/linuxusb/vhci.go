@@ -115,14 +115,18 @@ func hubFor(speed uint32) string {
 }
 
 // FreePort finds a free virtual port for a device of the given speed.
-func (s *Sysfs) FreePort(speed uint32) (int, error) {
+func (s *Sysfs) FreePort(speed uint32) (int, error) { return s.FreePortExcept(speed, nil) }
+
+// FreePortExcept is FreePort skipping ports for which inUse reports true
+// (ports the caller still holds even if the kernel already shows them free).
+func (s *Sysfs) FreePortExcept(speed uint32, inUse func(port int) bool) (int, error) {
 	ports, err := s.Ports()
 	if err != nil {
 		return 0, err
 	}
 	want := hubFor(speed)
 	for _, p := range ports {
-		if p.Hub == want && p.Status == VdevNull {
+		if p.Hub == want && p.Status == VdevNull && (inUse == nil || !inUse(p.Port)) {
 			return p.Port, nil
 		}
 	}

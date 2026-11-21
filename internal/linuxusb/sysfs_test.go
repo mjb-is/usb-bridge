@@ -147,7 +147,7 @@ func FuzzParseInterfaces(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) { ParseInterfaces(b) })
 }
 
-const statusSample =`hub port sta spd dev      sockfd local_busid
+const statusSample = `hub port sta spd dev      sockfd local_busid
 hs  0000 006 002 00030002 000005 5-1
 hs  0001 004 000 00000000 000000 0-0
 ss  0008 004 000 00000000 000000 0-0

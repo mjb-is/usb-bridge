@@ -296,10 +296,18 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 				list = append(list, s)
 			}
 		}
-		if err := a.do("POST", "/share", daemon.ShareReq{Device: args[0], Allow: list}, nil); err != nil {
+		var r daemon.DeviceReq
+		if err := a.do("POST", "/share", daemon.ShareReq{Device: args[0], Allow: list}, &r); err != nil {
 			return err
 		}
-		fmt.Println("Shared", args[0])
+		fmt.Printf("Shared %s as %s", args[0], r.Device)
+		if !strings.Contains(r.Device, ":") {
+			fmt.Print(" (the device has no serial number, so the share is tied to this USB port)")
+		}
+		fmt.Println()
+		if len(list) == 0 {
+			fmt.Println("Usable by every node that paired with this one using a code from 'usbbridge pair-code'.")
+		}
 	case "unshare":
 		if err := need(args, 1, "DEVICE"); err != nil {
 			return err

@@ -17,12 +17,15 @@ import (
 )
 
 type linuxClient struct {
-	sys *linuxusb.Sysfs
-	mu  sync.Mutex // serialises port choice and attach
+	sys   *linuxusb.Sysfs
+	mu    sync.Mutex             // serialises port choice, attach and cleanup
+	owned map[int]*linuxAttached // vhci ports held by live attachments
 }
 
 // NewClientBackend returns the platform client backend.
-func NewClientBackend() ClientBackend { return &linuxClient{sys: linuxusb.Default} }
+func NewClientBackend() ClientBackend {
+	return &linuxClient{sys: linuxusb.Default, owned: map[int]*linuxAttached{}}
+}
 
 type linuxAttached struct {
 	sys      *linuxusb.Sysfs
@@ -71,26 +74,30 @@ func (c *linuxClient) Attach(ctx context.Context, conn net.Conn, busid string) (
 		return nil, err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	port, err := c.sys.FreePort(dev.Speed)
+	port, err := c.sys.FreePortExcept(dev.Speed, func(p int) bool { return c.owned[p] != nil })
 	if err != nil {
+		c.mu.Unlock()
 		conn.Close()
 		return nil, err
 	}
 	kernelEnd, userEnd, err := sockpair.Pair()
 	if err != nil {
+		c.mu.Unlock()
 		conn.Close()
 		return nil, err
 	}
 	err = c.sys.Attach(port, kernelEnd.Fd(), dev.DevID(), dev.Speed)
 	kernelEnd.Close()
 	if err != nil {
+		c.mu.Unlock()
 		userEnd.Close()
 		conn.Close()
 		return nil, fmt.Errorf("vhci attach port %d: %w", port, err)
 	}
 	a := &linuxAttached{sys: c.sys, port: port, devid: dev.DevID(), done: make(chan struct{}),
 		detached: make(chan struct{}), user: userEnd, conn: conn}
+	c.owned[port] = a
+	c.mu.Unlock()
 	go func() {
 		err := pump.Run(conn, userEnd, nil)
 		select {
@@ -100,11 +107,18 @@ func (c *linuxClient) Attach(ctx context.Context, conn net.Conn, busid string) (
 			if err == nil {
 				err = errors.New("connection closed")
 			}
-			// Make sure the port is freed even if the kernel left it in an error state.
+		}
+		// Free the port even if the kernel left it in an error state. Under
+		// c.mu and only while we still own it, so a new attachment that the
+		// kernel already put on this port is never touched.
+		c.mu.Lock()
+		if c.owned[port] == a {
 			if p, perr := c.sys.Port(port); perr == nil && p.Status != linuxusb.VdevNull && p.DevID == a.devid {
 				c.sys.Detach(port)
 			}
+			delete(c.owned, port)
 		}
+		c.mu.Unlock()
 		a.err = err
 		close(a.done)
 	}()

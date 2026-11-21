@@ -304,13 +304,19 @@ func (s *Sysfs) Bind(busid string) error {
 	return nil
 }
 
-// Unbind releases busid from usbip-host and hands it back to the normal drivers.
+// Unbind releases busid from usbip-host and hands it back to the normal
+// drivers. When no device is in the port it only removes the port from
+// usbip-host's match list, so the next device plugged in there is not captured.
 func (s *Sysfs) Unbind(busid string) error {
-	d, err := s.Device(busid)
-	if err != nil {
-		return err
+	if !ValidBusID(busid) {
+		return fmt.Errorf("invalid busid %q", busid)
 	}
 	drv := s.path("bus/usb/drivers/usbip-host")
+	d, err := s.Device(busid)
+	if err != nil {
+		s.write(filepath.Join(drv, "match_busid"), "del "+busid)
+		return nil
+	}
 	if d.Driver == "usbip-host" {
 		if err := s.write(filepath.Join(drv, "unbind"), busid); err != nil {
 			return err

@@ -84,8 +84,8 @@ type fakeAttached struct {
 }
 
 func (a *fakeAttached) Done() <-chan struct{} { return a.done }
-func (a *fakeAttached) Err() error             { <-a.done; return a.err }
-func (a *fakeAttached) Where() string          { return "fake" }
+func (a *fakeAttached) Err() error            { <-a.done; return a.err }
+func (a *fakeAttached) Where() string         { return "fake" }
 func (a *fakeAttached) Detach() error {
 	a.once.Do(func() { a.conn.Close() })
 	<-a.done
@@ -217,7 +217,7 @@ func TestPairAndList(t *testing.T) {
 	if !ok || p.Addr == "" || p.FP != srv.d.ID.FP {
 		t.Fatalf("client peer record %+v", p)
 	}
-	if err := srv.d.Share("10c4:ea60", nil); err != nil {
+	if _, err := srv.d.Share("10c4:ea60", nil); err != nil {
 		t.Fatal(err)
 	}
 	if host.prepared["1-1"] != 1 {
@@ -278,10 +278,10 @@ func TestACLAndImportRefusal(t *testing.T) {
 	srv := startNode(t, "srv", "", "127.0.0.1:0", host, nil)
 	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, nil)
 	pairNodes(t, srv, cli)
-	if err := srv.d.Share("1-1", []string{"someone-else"}); err != nil {
+	if _, err := srv.d.Share("1-1", []string{"someone-else"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.d.Share("1-2", []string{"cli"}); err != nil {
+	if _, err := srv.d.Share("1-2", []string{"cli"}); err != nil {
 		t.Fatal(err)
 	}
 	devs, err := cli.d.RemoteList(context.Background(), "srv")
@@ -332,10 +332,10 @@ func TestAttachReconnects(t *testing.T) {
 	fc := &fakeClient{}
 	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, fc)
 	pairNodes(t, srv, cli)
-	if err := srv.d.Share("46f4:0001:BBB", nil); err != nil {
+	if _, err := srv.d.Share("46f4:0001:BBB", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := cli.d.AddAttachment(context.Background(), "srv", "46f4:0001:BBB"); err != nil {
+	if err := cli.d.AddAttachment("srv", "46f4:0001:BBB"); err != nil {
 		t.Fatal(err)
 	}
 	state := func() string {
@@ -358,7 +358,7 @@ func TestAttachReconnects(t *testing.T) {
 	_ = srv2
 	waitFor(t, "reattach", func() bool { return state() == "attached" && fc.count() >= 2 })
 	// Detach stops the loop for good.
-	if err := cli.d.RemoveAttachment(context.Background(), "srv", "46f4:0001:BBB"); err != nil {
+	if err := cli.d.RemoveAttachment("srv", "46f4:0001:BBB"); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(cli.d.Attachments()); n != 0 {
@@ -371,7 +371,7 @@ func TestUnpairDropsAttachments(t *testing.T) {
 	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, &fakeClient{})
 	pairNodes(t, srv, cli)
 	srv.d.Share("1-1", nil)
-	cli.d.AddAttachment(context.Background(), "srv", "1-1")
+	cli.d.AddAttachment("srv", "1-1")
 	waitFor(t, "attached", func() bool { a := cli.d.Attachments(); return len(a) == 1 && a[0].State == "attached" })
 	if err := cli.d.Unpair(context.Background(), "srv"); err != nil {
 		t.Fatal(err)
@@ -385,6 +385,93 @@ func TestUnpairDropsAttachments(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "session ended", func() bool { return len(srv.d.Sessions()) == 0 })
+}
+
+// Pairing outwards must not give the other node access to our devices.
+func TestTrustIsOneWay(t *testing.T) {
+	srv := startNode(t, "srv", "", "127.0.0.1:0", newFakeHost(), nil)
+	cliHost := newFakeHost()
+	cli := startNode(t, "cli", "", "127.0.0.1:0", cliHost, nil)
+	pairNodes(t, srv, cli) // cli used srv's code: srv trusts cli, not the reverse
+	if _, err := cli.d.Share("1-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	// srv knows cli but has no address for it, so connect by hand.
+	srv.d.Store.Update(func(c *config.Config) error {
+		for i := range c.Peers {
+			if c.Peers[i].Name == "cli" {
+				c.Peers[i].Addr = cli.d.Addr()
+			}
+		}
+		return nil
+	})
+	devs, err := srv.d.RemoteList(context.Background(), "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 0 {
+		t.Fatalf("server sees the client's open share without being trusted: %+v", devs)
+	}
+	// Naming it explicitly grants access.
+	if _, err := cli.d.Share("1-1", []string{"srv"}); err != nil {
+		t.Fatal(err)
+	}
+	devs, _ = srv.d.RemoteList(context.Background(), "cli")
+	if len(devs) != 1 {
+		t.Fatalf("explicit allow did not grant access: %+v", devs)
+	}
+}
+
+func TestUnshareByBusIDAndSerialless(t *testing.T) {
+	host := newFakeHost()
+	host.devs = append(host.devs, HostDevice{
+		RemoteDevice: wire.RemoteDevice{BusID: "2-1", VID: "0403", PID: "6001", Key: "0403:6001", Present: true},
+	})
+	srv := startNode(t, "srv", "", "127.0.0.1:0", host, nil)
+	id, err := srv.d.Share("1-1", nil)
+	if err != nil || id != "10c4:ea60:AAA" {
+		t.Fatalf("share by busid stored %q, %v", id, err)
+	}
+	if err := srv.d.Unshare("1-1"); err != nil {
+		t.Fatalf("unshare by busid: %v", err)
+	}
+	if n := len(srv.d.Store.Get().Shares); n != 0 {
+		t.Fatalf("%d shares left after unshare", n)
+	}
+	id, err = srv.d.Share("0403:6001", nil)
+	if err != nil || id != "2-1" {
+		t.Fatalf("serial-less device should be shared by port, got %q, %v", id, err)
+	}
+	if err := srv.d.Unshare("0403:6001"); err != nil {
+		t.Fatalf("unshare by key: %v", err)
+	}
+	if err := srv.d.Unshare("0403:6001"); err == nil {
+		t.Fatal("second unshare should report not shared")
+	}
+}
+
+func TestPreAuthLimitPerIP(t *testing.T) {
+	srv := startNode(t, "srv", "", "127.0.0.1:0", newFakeHost(), nil)
+	var conns []net.Conn
+	for i := 0; i < maxPreAuthPerIP+4; i++ {
+		c, err := net.Dial("tcp", srv.d.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+	}
+	defer func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+	// Idle connections hold slots; past the per-IP limit new ones are closed at once.
+	waitFor(t, "extra connections refused", func() bool {
+		last := conns[len(conns)-1]
+		last.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		_, err := last.Read(make([]byte, 1))
+		return err == io.EOF
+	})
 }
 
 func TestMatchDevice(t *testing.T) {

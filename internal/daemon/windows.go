@@ -303,6 +303,13 @@ func (c *winClient) Attach(ctx context.Context, conn net.Conn, busid string) (At
 	if m := portRe.FindStringSubmatch(r.out); m != nil {
 		at.port, _ = strconv.Atoi(m[1])
 	}
+	if at.port <= 0 {
+		// Without a port number we could never detach it cleanly.
+		a.c.Close()
+		conn.Close()
+		<-at.done
+		return nil, fmt.Errorf("usbip attach: could not read the port number from %q", r.out)
+	}
 	go func() {
 		select {
 		case <-ctx.Done():

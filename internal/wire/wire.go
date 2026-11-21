@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"syscall"
 	"time"
 
 	"github.com/mjb-is/usb-bridge/internal/identity"
@@ -154,9 +155,30 @@ func PeerFP(c *tls.Conn) (string, *x509.Certificate, error) {
 // about half a minute instead of the OS default of hours.
 var KeepAlive = net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3}
 
+// UserTimeout bounds how long sent data may stay unacknowledged before the
+// connection is declared dead (TCP_USER_TIMEOUT / TCP_MAXRT). Keepalive only
+// probes idle connections; this covers a link that dies mid-transfer.
+var UserTimeout = 30 * time.Second
+
+// Listen opens the tunnel listener with keepalive and the user timeout set.
+func Listen(addr string) (net.Listener, error) {
+	lc := net.ListenConfig{KeepAliveConfig: KeepAlive, Control: controlSocket}
+	return lc.Listen(context.Background(), "tcp", addr)
+}
+
+// TuneAccepted applies the user timeout to an accepted connection (Linux
+// inherits it from the listener, Windows does not).
+func TuneAccepted(c net.Conn) {
+	if sc, ok := c.(syscall.Conn); ok {
+		if rc, err := sc.SyscallConn(); err == nil {
+			controlSocket("", "", rc)
+		}
+	}
+}
+
 // Dial connects to a peer and completes the TLS handshake.
 func Dial(ctx context.Context, addr string, cfg *tls.Config) (*tls.Conn, error) {
-	d := &net.Dialer{Timeout: 15 * time.Second, KeepAliveConfig: KeepAlive}
+	d := &net.Dialer{Timeout: 15 * time.Second, KeepAliveConfig: KeepAlive, Control: controlSocket}
 	raw, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
@@ -173,7 +195,14 @@ func Dial(ctx context.Context, addr string, cfg *tls.Config) (*tls.Conn, error) 
 
 // Request sends a hello and reads the reply on an established connection.
 func Request(c net.Conn, h Hello) (Reply, error) {
+	return RequestContext(context.Background(), c, h)
+}
+
+// RequestContext is Request that also gives up (closing c) when ctx ends.
+func RequestContext(ctx context.Context, c net.Conn, h Hello) (Reply, error) {
 	h.V = ProtocolVersion
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
 	c.SetDeadline(time.Now().Add(30 * time.Second))
 	defer c.SetDeadline(time.Time{})
 	if err := WriteLine(c, h); err != nil {

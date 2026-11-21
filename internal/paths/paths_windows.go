@@ -19,8 +19,9 @@ func Default() Paths {
 	return Paths{Dir: dir, Socket: filepath.Join(dir, "ctl.sock")}
 }
 
-// Full control for SYSTEM and Administrators only, not inherited from ProgramData.
-const sddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+// Owned by Administrators; full control for SYSTEM and Administrators only,
+// not inherited from ProgramData (where any user may create folders).
+const sddl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 
 func secureDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -34,8 +35,15 @@ func secureDir(dir string) error {
 	if err != nil {
 		return err
 	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	// Taking ownership matters: a standard user who created the folder first
+	// would otherwise stay owner and could rewrite the DACL later.
 	return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		owner, nil, dacl, nil)
 }
 
 // The socket inherits the directory's protected DACL.

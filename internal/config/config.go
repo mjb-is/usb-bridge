@@ -35,6 +35,10 @@ type Peer struct {
 	FP   string `json:"fingerprint"`
 	// Addr is host:port to dial. Empty for peers that only connect to us.
 	Addr string `json:"addr,omitempty"`
+	// Trusted peers may use shares that have no allow list. A node trusts the
+	// peers that paired with a code it issued; pairing outwards does not give
+	// the other side access to this node's devices.
+	Trusted bool `json:"trusted,omitempty"`
 }
 
 // Attachment is a remote device this node wants attached locally.
@@ -157,13 +161,14 @@ func (c Config) PeerByFP(fp string) (Peer, bool) {
 	return Peer{}, false
 }
 
-// Allowed reports whether peer may use share.
-func (sh *Share) Allowed(peer string) bool {
+// Allowed reports whether peer may use share: named in its allow list, or
+// trusted when the share has no allow list.
+func (sh *Share) Allowed(p Peer) bool {
 	if len(sh.Allow) == 0 {
-		return true
+		return p.Trusted
 	}
 	for _, a := range sh.Allow {
-		if strings.EqualFold(a, peer) {
+		if strings.EqualFold(a, p.Name) {
 			return true
 		}
 	}

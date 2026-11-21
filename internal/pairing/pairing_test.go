@@ -59,21 +59,37 @@ func TestCodesLifecycle(t *testing.T) {
 	now := time.Unix(1000, 0)
 	c := NewCodes()
 	c.now = func() time.Time { return now }
-	if _, err := c.Check("x", "s", "c"); !errors.Is(err, ErrNoCode) {
+	if _, err := c.Check("ip", "x", "s", "c"); !errors.Is(err, ErrNoCode) {
 		t.Fatalf("want ErrNoCode, got %v", err)
 	}
 	code, _, _ := c.Issue()
-	got, err := c.Check(ClientProof(code, "s", "c"), "s", "c")
+	got, err := c.Check("ip", ClientProof(code, "s", "c"), "s", "c")
 	if err != nil || got != code {
 		t.Fatalf("good proof rejected: %v", err)
 	}
-	if _, err := c.Check(ClientProof(code, "s", "c"), "s", "c"); !errors.Is(err, ErrNoCode) {
+	if _, err := c.Check("ip", ClientProof(code, "s", "c"), "s", "c"); !errors.Is(err, ErrNoCode) {
 		t.Fatal("code must be single use")
 	}
 	code, _, _ = c.Issue()
 	now = now.Add(Lifetime + time.Second)
-	if _, err := c.Check(ClientProof(code, "s", "c"), "s", "c"); !errors.Is(err, ErrNoCode) {
+	if _, err := c.Check("ip", ClientProof(code, "s", "c"), "s", "c"); !errors.Is(err, ErrNoCode) {
 		t.Fatal("expired code accepted")
+	}
+}
+
+func TestCodesPerSourceLimit(t *testing.T) {
+	c := NewCodes()
+	code, _, _ := c.Issue()
+	for i := 0; i < MaxFailuresPerSource; i++ {
+		if _, err := c.Check("bad", "wrong", "s", "c"); !errors.Is(err, ErrBadProof) {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+	if _, err := c.Check("bad", ClientProof(code, "s", "c"), "s", "c"); !errors.Is(err, ErrTooMany) {
+		t.Fatal("a source over its limit must be refused even with the right code")
+	}
+	if _, err := c.Check("good", ClientProof(code, "s", "c"), "s", "c"); err != nil {
+		t.Fatalf("another source should still pair: %v", err)
 	}
 }
 
@@ -81,11 +97,12 @@ func TestCodesBurnAfterFailures(t *testing.T) {
 	c := NewCodes()
 	code, _, _ := c.Issue()
 	for i := 0; i < MaxFailures; i++ {
-		if _, err := c.Check("wrong", "s", "c"); !errors.Is(err, ErrBadProof) {
+		src := string(rune('a' + i)) // many sources
+		if _, err := c.Check(src, "wrong", "s", "c"); !errors.Is(err, ErrBadProof) {
 			t.Fatalf("attempt %d: %v", i, err)
 		}
 	}
-	if _, err := c.Check(ClientProof(code, "s", "c"), "s", "c"); !errors.Is(err, ErrNoCode) {
-		t.Fatal("code should be burned after too many failures")
+	if _, err := c.Check("z", ClientProof(code, "s", "c"), "s", "c"); !errors.Is(err, ErrNoCode) {
+		t.Fatal("code should be burned after too many failures in total")
 	}
 }

@@ -26,8 +26,16 @@ import (
 // Version is set by the main package.
 var Version = "dev"
 
-// maxConns bounds concurrent tunnel connections.
-const maxConns = 64
+const (
+	// maxPreAuth bounds connections that have not yet proved who they are.
+	maxPreAuth = 32
+	// maxPreAuthPerIP stops one address from taking every pre-auth slot.
+	maxPreAuthPerIP = 8
+	// maxSessions bounds authorised long-lived USB/IP sessions.
+	maxSessions = 64
+	// preAuthTimeout covers the TLS handshake plus the hello line.
+	preAuthTimeout = 10 * time.Second
+)
 
 // Daemon is one node.
 type Daemon struct {
@@ -37,14 +45,44 @@ type Daemon struct {
 	Client ClientBackend // nil when this platform cannot attach
 	Log    *slog.Logger
 
-	codes *pairing.Codes
-	sem   chan struct{}
+	codes    *pairing.Codes
+	preAuth  chan struct{}
+	sessSlot chan struct{}
+
+	// shareMu serialises everything that binds or releases local devices:
+	// reconcile, Share and Unshare.
+	shareMu sync.Mutex
+	bound   map[string]bool // busids this daemon bound for export
+
+	// syncMu serialises syncAttachments end to end.
+	syncMu sync.Mutex
 
 	mu       sync.Mutex
 	sessions map[*session]struct{}  // export sessions in progress
 	attach   map[string]*attachLoop // keyed by peer|device
+	perIP    map[string]int         // pre-auth connections per remote IP
 	ln       net.Listener
 	runCtx   context.Context // lives as long as Run; attachment loops hang off it
+}
+
+type session struct {
+	peer, fp, busid string
+	started         time.Time
+	cancel          context.CancelFunc
+}
+
+// New builds a daemon.
+func New(store *config.Store, id *identity.Identity, host HostBackend, client ClientBackend, log *slog.Logger) *Daemon {
+	return &Daemon{
+		Store: store, ID: id, Host: host, Client: client, Log: log,
+		codes:    pairing.NewCodes(),
+		preAuth:  make(chan struct{}, maxPreAuth),
+		sessSlot: make(chan struct{}, maxSessions),
+		bound:    map[string]bool{},
+		sessions: map[*session]struct{}{},
+		attach:   map[string]*attachLoop{},
+		perIP:    map[string]int{},
+	}
 }
 
 func (d *Daemon) baseCtx() context.Context {
@@ -56,27 +94,10 @@ func (d *Daemon) baseCtx() context.Context {
 	return d.runCtx
 }
 
-type session struct {
-	peer, busid string
-	started     time.Time
-	cancel      context.CancelFunc
-}
-
-// New builds a daemon.
-func New(store *config.Store, id *identity.Identity, host HostBackend, client ClientBackend, log *slog.Logger) *Daemon {
-	return &Daemon{
-		Store: store, ID: id, Host: host, Client: client, Log: log,
-		codes:    pairing.NewCodes(),
-		sem:      make(chan struct{}, maxConns),
-		sessions: map[*session]struct{}{},
-		attach:   map[string]*attachLoop{},
-	}
-}
-
 // Run listens and serves until ctx ends.
 func (d *Daemon) Run(ctx context.Context) error {
 	cfg := d.Store.Get()
-	ln, err := net.Listen("tcp", cfg.Listen)
+	ln, err := wire.Listen(cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Listen, err)
 	}
@@ -87,7 +108,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.Log.Info("listening", "addr", ln.Addr().String(), "name", cfg.Name, "fingerprint", identity.ShortFP(d.ID.FP), "version", Version)
 
 	go d.reconcileLoop(ctx)
-	d.syncAttachments(ctx)
+	d.syncAttachments()
 
 	go func() {
 		<-ctx.Done()
@@ -108,20 +129,45 @@ func (d *Daemon) Run(ctx context.Context) error {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		select {
-		case d.sem <- struct{}{}:
-		default:
-			d.Log.Warn("too many connections, refusing", "remote", c.RemoteAddr().String())
+		ip := remoteIP(c)
+		if !d.takePreAuth(ip) {
+			d.Log.Debug("too many unauthenticated connections, refusing", "remote", c.RemoteAddr().String())
 			c.Close()
 			continue
 		}
-		if tc, ok := c.(*net.TCPConn); ok {
-			tc.SetKeepAliveConfig(wire.KeepAlive)
-		}
-		go func() {
-			defer func() { <-d.sem }()
-			d.serveConn(ctx, tls.Server(c, tcfg))
-		}()
+		wire.TuneAccepted(c)
+		go d.serveConn(ctx, tls.Server(c, tcfg), ip)
+	}
+}
+
+func remoteIP(c net.Conn) string {
+	if a, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+		return a.IP.String()
+	}
+	return c.RemoteAddr().String()
+}
+
+func (d *Daemon) takePreAuth(ip string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.perIP[ip] >= maxPreAuthPerIP {
+		return false
+	}
+	select {
+	case d.preAuth <- struct{}{}:
+	default:
+		return false
+	}
+	d.perIP[ip]++
+	return true
+}
+
+func (d *Daemon) releasePreAuth(ip string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	<-d.preAuth
+	if d.perIP[ip]--; d.perIP[ip] <= 0 {
+		delete(d.perIP, ip)
 	}
 }
 
@@ -136,6 +182,7 @@ func (d *Daemon) Addr() string {
 }
 
 func (d *Daemon) stopAll() {
+	d.syncMu.Lock()
 	d.mu.Lock()
 	loops := make([]*attachLoop, 0, len(d.attach))
 	for _, l := range d.attach {
@@ -143,16 +190,23 @@ func (d *Daemon) stopAll() {
 	}
 	d.attach = map[string]*attachLoop{}
 	d.mu.Unlock()
+	d.syncMu.Unlock()
 	for _, l := range loops {
 		l.stop()
 	}
 }
 
-func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn) {
+func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 	defer c.Close()
+	preAuthHeld := true
+	defer func() {
+		if preAuthHeld {
+			d.releasePreAuth(ip)
+		}
+	}()
 	remote := c.RemoteAddr().String()
-	c.SetDeadline(time.Now().Add(30 * time.Second))
-	hctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	c.SetDeadline(time.Now().Add(preAuthTimeout))
+	hctx, cancel := context.WithTimeout(ctx, preAuthTimeout)
 	err := c.HandshakeContext(hctx)
 	cancel()
 	if err != nil {
@@ -177,7 +231,7 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn) {
 		return
 	}
 	if h.Op == wire.OpPair {
-		d.handlePair(c, fp, h, remote)
+		d.handlePair(c, ip, fp, h, remote)
 		return
 	}
 	cfg := d.Store.Get()
@@ -189,7 +243,7 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn) {
 	}
 	switch h.Op {
 	case wire.OpList:
-		devs, err := d.sharedFor(peer.Name)
+		devs, err := d.sharedFor(peer)
 		if err != nil {
 			reply(wire.Reply{Err: err.Error()})
 			return
@@ -200,23 +254,33 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn) {
 			reply(wire.Reply{Err: "sharing is not supported on this platform"})
 			return
 		}
+		select {
+		case d.sessSlot <- struct{}{}:
+		default:
+			reply(wire.Reply{Err: "too many sessions"})
+			return
+		}
+		defer func() { <-d.sessSlot }()
+		// Authorised: give the pre-auth slot back for the long-lived session.
+		d.releasePreAuth(ip)
+		preAuthHeld = false
 		if err := reply(wire.Reply{OK: true}); err != nil {
 			return
 		}
 		c.SetDeadline(time.Now().Add(30 * time.Second))
-		d.serveUsbip(ctx, c, peer.Name, remote)
+		d.serveUsbip(ctx, c, peer, remote)
 	default:
 		reply(wire.Reply{Err: "unknown op " + h.Op})
 	}
 }
 
-func (d *Daemon) handlePair(c *tls.Conn, clientFP string, h wire.Hello, remote string) {
+func (d *Daemon) handlePair(c *tls.Conn, ip, clientFP string, h wire.Hello, remote string) {
 	name := d.Store.Get().Name
 	if !config.ValidName(h.Name) {
 		wire.WriteLine(c, wire.Reply{Name: name, Err: "invalid node name"})
 		return
 	}
-	code, err := d.codes.Check(h.Proof, d.ID.FP, clientFP)
+	code, err := d.codes.Check(ip, h.Proof, d.ID.FP, clientFP)
 	if err != nil {
 		d.Log.Warn("pairing refused", "remote", remote, "peer", h.Name, "err", err)
 		wire.WriteLine(c, wire.Reply{Name: name, Err: err.Error()})
@@ -228,11 +292,12 @@ func (d *Daemon) handlePair(c *tls.Conn, clientFP string, h wire.Hello, remote s
 		}
 		for i := range cfg.Peers {
 			if cfg.Peers[i].FP == clientFP {
-				cfg.Peers[i].Name = h.Name
+				cfg.Peers[i].Name, cfg.Peers[i].Trusted = h.Name, true
 				return nil
 			}
 		}
-		cfg.Peers = append(cfg.Peers, config.Peer{Name: h.Name, FP: clientFP})
+		// The peer proved it holds a code we issued: it may use our shares.
+		cfg.Peers = append(cfg.Peers, config.Peer{Name: h.Name, FP: clientFP, Trusted: true})
 		return nil
 	})
 	if err != nil {
@@ -245,7 +310,7 @@ func (d *Daemon) handlePair(c *tls.Conn, clientFP string, h wire.Hello, remote s
 
 // sharedFor lists shared devices the peer may use, including shares whose
 // device is currently unplugged (Present false) so the client can wait for it.
-func (d *Daemon) sharedFor(peer string) ([]wire.RemoteDevice, error) {
+func (d *Daemon) sharedFor(peer config.Peer) ([]wire.RemoteDevice, error) {
 	if d.Host == nil {
 		return nil, nil
 	}
@@ -273,28 +338,33 @@ func (d *Daemon) sharedFor(peer string) ([]wire.RemoteDevice, error) {
 	return out, nil
 }
 
-// shareFor finds the share entry that covers busid for peer.
-func (d *Daemon) allowedBusID(peer, busid string) (HostDevice, bool, error) {
+// allowed reports whether the peer with fingerprint fp may use busid right now,
+// reading the peer record fresh so revocations take effect.
+func (d *Daemon) allowed(fp, busid string) (bool, error) {
+	cfg := d.Store.Get()
+	peer, ok := cfg.PeerByFP(fp)
+	if !ok {
+		return false, nil
+	}
 	devs, err := d.Host.Devices()
 	if err != nil {
-		return HostDevice{}, false, err
+		return false, err
 	}
-	cfg := d.Store.Get()
 	for i := range devs {
 		if devs[i].BusID != busid {
 			continue
 		}
 		for _, sh := range cfg.Shares {
 			if sh.Allowed(peer) && matchDevice(sh.Device, &devs[i].RemoteDevice) {
-				return devs[i], true, nil
+				return true, nil
 			}
 		}
-		return devs[i], false, nil
+		return false, nil
 	}
-	return HostDevice{}, false, nil
+	return false, nil
 }
 
-func (d *Daemon) serveUsbip(ctx context.Context, c net.Conn, peer, remote string) {
+func (d *Daemon) serveUsbip(ctx context.Context, c net.Conn, peer config.Peer, remote string) {
 	h, err := usbip.ReadHeader(c)
 	if err != nil {
 		return
@@ -321,40 +391,65 @@ func (d *Daemon) serveUsbip(ctx context.Context, c net.Conn, peer, remote string
 		if err != nil {
 			return
 		}
-		_, ok, err := d.allowedBusID(peer, busid)
+		ok, err := d.allowed(peer.FP, busid)
 		if err != nil || !ok {
 			// Same answer for "not shared" and "not there": do not leak what is plugged in.
 			usbip.WriteRepImport(c, usbip.StNoDev, nil)
-			d.Log.Warn("import refused", "peer", peer, "busid", busid, "err", err)
+			d.Log.Warn("import refused", "peer", peer.Name, "busid", busid, "err", err)
 			return
 		}
 		c.SetDeadline(time.Time{})
 		sctx, cancel := context.WithCancel(ctx)
-		s := &session{peer: peer, busid: busid, started: time.Now(), cancel: cancel}
+		defer cancel()
+		s := &session{peer: peer.Name, fp: peer.FP, busid: busid, started: time.Now(), cancel: cancel}
 		d.mu.Lock()
 		d.sessions[s] = struct{}{}
 		d.mu.Unlock()
-		d.Log.Info("export started", "peer", peer, "busid", busid, "remote", remote)
+		defer func() {
+			d.mu.Lock()
+			delete(d.sessions, s)
+			d.mu.Unlock()
+		}()
+		// Re-check now the session is visible: an unpair or unshare that ran
+		// between the first check and registration would otherwise miss it.
+		if ok, _ := d.allowed(peer.FP, busid); !ok {
+			usbip.WriteRepImport(c, usbip.StNoDev, nil)
+			return
+		}
+		d.Log.Info("export started", "peer", peer.Name, "busid", busid, "remote", remote)
 		err = d.Host.Export(sctx, c, busid)
-		cancel()
-		d.mu.Lock()
-		delete(d.sessions, s)
-		d.mu.Unlock()
-		d.Log.Info("export ended", "peer", peer, "busid", busid, "after", time.Since(s.started).Round(time.Second).String(), "err", errText(err))
+		d.Log.Info("export ended", "peer", peer.Name, "busid", busid, "after", time.Since(s.started).Round(time.Second).String(), "err", errText(err))
 	default:
-		d.Log.Warn("unexpected usbip op", "peer", peer, "code", fmt.Sprintf("%#04x", h.Code))
+		d.Log.Warn("unexpected usbip op", "peer", peer.Name, "code", fmt.Sprintf("%#04x", h.Code))
+	}
+}
+
+// enforceSessions ends sessions whose peer is no longer allowed the device.
+func (d *Daemon) enforceSessions() {
+	d.mu.Lock()
+	list := make([]*session, 0, len(d.sessions))
+	for s := range d.sessions {
+		list = append(list, s)
+	}
+	d.mu.Unlock()
+	for _, s := range list {
+		if ok, err := d.allowed(s.fp, s.busid); err == nil && !ok {
+			d.Log.Info("ending session no longer allowed", "peer", s.peer, "busid", s.busid)
+			s.cancel()
+		}
 	}
 }
 
 func errText(err error) string {
-	if err == nil || errors.Is(err, io.EOF) {
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 		return ""
 	}
 	return err.Error()
 }
 
 // reconcileLoop keeps shared devices bound to the export driver, so a device
-// that is unplugged and plugged back in is shared again without user action.
+// that is unplugged and plugged back in is shared again without user action,
+// and gives back devices that were bound for a share that no longer applies.
 func (d *Daemon) reconcileLoop(ctx context.Context) {
 	if d.Host == nil {
 		return
@@ -372,38 +467,77 @@ func (d *Daemon) reconcileLoop(ctx context.Context) {
 	}
 }
 
+func isBoundForExport(drv string) bool { return drv == "usbip-host" || drv == "shared" }
+
 func (d *Daemon) reconcile(failed map[string]string) {
+	d.shareMu.Lock()
+	defer d.shareMu.Unlock()
 	devs, err := d.Host.Devices()
 	if err != nil {
 		return
 	}
 	cfg := d.Store.Get()
+	present := map[string]bool{}
 	for i := range devs {
+		dev := &devs[i]
+		present[dev.BusID] = true
+		shared := false
 		for _, sh := range cfg.Shares {
-			if !matchDevice(sh.Device, &devs[i].RemoteDevice) {
-				continue
-			}
-			if devs[i].Driver == "usbip-host" || devs[i].Driver == "shared" {
-				delete(failed, devs[i].BusID)
+			if matchDevice(sh.Device, &dev.RemoteDevice) {
+				shared = true
 				break
 			}
-			err := d.Host.Prepare(devs[i].BusID)
+		}
+		switch {
+		case shared && !isBoundForExport(dev.Driver):
+			err := d.Host.Prepare(dev.BusID)
 			msg := errText(err)
-			if failed[devs[i].BusID] != msg {
+			if failed[dev.BusID] != msg {
 				if err != nil {
-					d.Log.Warn("could not prepare shared device", "busid", devs[i].BusID, "device", sh.Device, "err", err)
+					d.Log.Warn("could not prepare shared device", "busid", dev.BusID, "device", dev.Key, "err", err)
 				} else {
-					d.Log.Info("shared device ready", "busid", devs[i].BusID, "device", sh.Device)
+					d.Log.Info("shared device ready", "busid", dev.BusID, "device", dev.Key)
 				}
 			}
 			if err != nil {
-				failed[devs[i].BusID] = msg
+				failed[dev.BusID] = msg
 			} else {
-				delete(failed, devs[i].BusID)
+				delete(failed, dev.BusID)
+				d.bound[dev.BusID] = true
 			}
-			break
+		case shared:
+			d.bound[dev.BusID] = true
+			delete(failed, dev.BusID)
+		case !shared && isBoundForExport(dev.Driver) && d.bound[dev.BusID] && !d.inSession(dev.BusID):
+			// We bound this port for a share that no longer matches what is
+			// plugged in (unshared, or a different device in the same port).
+			if err := d.Host.Release(dev.BusID); err != nil {
+				d.Log.Warn("could not release device", "busid", dev.BusID, "err", err)
+			} else {
+				d.Log.Info("released device that is not shared", "busid", dev.BusID, "device", dev.Key)
+				delete(d.bound, dev.BusID)
+			}
 		}
 	}
+	for busid := range d.bound {
+		if !present[busid] {
+			// The shared device left this port. Forget the kernel's port binding
+			// so whatever is plugged in next goes to its normal driver.
+			d.Host.Release(busid)
+			delete(d.bound, busid)
+		}
+	}
+}
+
+func (d *Daemon) inSession(busid string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for s := range d.sessions {
+		if s.busid == busid {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- attachments (client role) ----
@@ -451,12 +585,14 @@ func attachKey(peer, device string) string { return strings.ToLower(peer) + "|" 
 
 // syncAttachments starts loops for new config entries and stops removed ones.
 // Loops always hang off the daemon's run context, never a request context.
-func (d *Daemon) syncAttachments(_ context.Context) {
+func (d *Daemon) syncAttachments() {
+	d.syncMu.Lock()
+	defer d.syncMu.Unlock()
 	ctx := d.baseCtx()
 	if ctx.Err() != nil {
 		return
 	}
-	cfg := d.Store.Get()
+	cfg := d.Store.Get() // read under syncMu so concurrent syncs apply in order
 	want := map[string]config.Attachment{}
 	for _, a := range cfg.Attach {
 		want[attachKey(a.Peer, a.Device)] = a
@@ -470,10 +606,7 @@ func (d *Daemon) syncAttachments(_ context.Context) {
 		}
 	}
 	for k, a := range want {
-		if _, ok := d.attach[k]; ok {
-			continue
-		}
-		if d.Client == nil {
+		if _, ok := d.attach[k]; ok || d.Client == nil {
 			continue
 		}
 		lctx, cancel := context.WithCancel(ctx)
@@ -516,6 +649,9 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 		l.set("connecting", "", "")
 		a, err := d.attachOnce(ctx, l.peer, l.device)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			l.set("waiting", "", err.Error())
 			if fail < 3 || fail%10 == 0 {
 				d.Log.Warn("attach failed", "peer", l.peer, "device", l.device, "err", err)
@@ -539,11 +675,14 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 			return
 		case <-a.Done():
 			msg := errText(a.Err())
+			if msg == "" {
+				msg = "connection closed"
+			}
 			l.set("lost", "", msg)
 			d.Log.Warn("attachment lost, reconnecting", "peer", l.peer, "device", l.device, "err", msg)
 			select {
 			case <-ctx.Done():
-			case <-time.After(time.Second):
+			case <-time.After(backoff[0]):
 			}
 		}
 	}
@@ -570,7 +709,7 @@ func (d *Daemon) RemoteList(ctx context.Context, peer string) ([]wire.RemoteDevi
 		return nil, err
 	}
 	defer c.Close()
-	r, err := wire.Request(c, wire.Hello{Op: wire.OpList})
+	r, err := wire.RequestContext(ctx, c, wire.Hello{Op: wire.OpList})
 	if err != nil {
 		return nil, err
 	}
@@ -599,11 +738,15 @@ func (d *Daemon) attachOnce(ctx context.Context, peer, device string) (Attached,
 	if err != nil {
 		return nil, err
 	}
-	if _, err := wire.Request(c, wire.Hello{Op: wire.OpUsbip}); err != nil {
+	if _, err := wire.RequestContext(ctx, c, wire.Hello{Op: wire.OpUsbip}); err != nil {
 		c.Close()
 		return nil, err
 	}
-	return d.Client.Attach(ctx, c, busid)
+	// Abort the import handshake promptly if the attachment is cancelled.
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	a, err := d.Client.Attach(ctx, c, busid)
+	stop()
+	return a, err
 }
 
 // ---- operations used by the control API ----
@@ -612,11 +755,12 @@ func (d *Daemon) attachOnce(ctx context.Context, peer, device string) (Attached,
 func (d *Daemon) IssuePairCode() (string, time.Time, error) { return d.codes.Issue() }
 
 // Pair connects to addr and pairs using code. It returns the peer's name.
+// The other node will trust us; we do not trust it automatically.
 func (d *Daemon) Pair(ctx context.Context, addr, code string) (string, error) {
 	if pairing.Normalize(code) == "" {
 		return "", errors.New("that does not look like a pairing code (expected XXXX-XXXX-XXXX)")
 	}
-	if !strings.Contains(addr, ":") || strings.HasSuffix(addr, "]") {
+	if _, _, err := net.SplitHostPort(addr); err != nil {
 		addr = net.JoinHostPort(strings.Trim(addr, "[]"), fmt.Sprint(config.DefaultPort))
 	}
 	c, err := wire.Dial(ctx, addr, wire.ClientTLS(d.ID, ""))
@@ -629,7 +773,7 @@ func (d *Daemon) Pair(ctx context.Context, addr, code string) (string, error) {
 		return "", err
 	}
 	me := d.Store.Get().Name
-	r, err := wire.Request(c, wire.Hello{Op: wire.OpPair, Name: me, Proof: pairing.ClientProof(code, serverFP, d.ID.FP)})
+	r, err := wire.RequestContext(ctx, c, wire.Hello{Op: wire.OpPair, Name: me, Proof: pairing.ClientProof(code, serverFP, d.ID.FP)})
 	if err != nil {
 		return "", err
 	}
@@ -640,14 +784,14 @@ func (d *Daemon) Pair(ctx context.Context, addr, code string) (string, error) {
 		return "", fmt.Errorf("server sent an invalid name %q", r.Name)
 	}
 	err = d.Store.Update(func(cfg *config.Config) error {
+		if p, ok := cfg.PeerByName(r.Name); ok && p.FP != serverFP {
+			return fmt.Errorf("a different node is already paired as %q (unpair it first)", r.Name)
+		}
 		for i := range cfg.Peers {
 			if cfg.Peers[i].FP == serverFP {
 				cfg.Peers[i].Name, cfg.Peers[i].Addr = r.Name, addr
 				return nil
 			}
-		}
-		if p, ok := cfg.PeerByName(r.Name); ok && p.FP != serverFP {
-			return fmt.Errorf("a different node is already paired as %q (unpair it first)", r.Name)
 		}
 		cfg.Peers = append(cfg.Peers, config.Peer{Name: r.Name, FP: serverFP, Addr: addr})
 		return nil
@@ -659,7 +803,8 @@ func (d *Daemon) Pair(ctx context.Context, addr, code string) (string, error) {
 	return r.Name, nil
 }
 
-// Unpair forgets a peer and drops attachments to it.
+// Unpair forgets a peer, removes it from allow lists, drops attachments to it
+// and ends sessions it holds.
 func (d *Daemon) Unpair(ctx context.Context, name string) error {
 	err := d.Store.Update(func(cfg *config.Config) error {
 		p, ok := cfg.PeerByName(name)
@@ -680,129 +825,164 @@ func (d *Daemon) Unpair(ctx context.Context, name string) error {
 			}
 		}
 		cfg.Attach = att
+		// A node paired later under the same name must not inherit access.
+		for i := range cfg.Shares {
+			allow := cfg.Shares[i].Allow[:0]
+			for _, a := range cfg.Shares[i].Allow {
+				if !strings.EqualFold(a, p.Name) {
+					allow = append(allow, a)
+				}
+			}
+			if len(allow) == 0 && len(cfg.Shares[i].Allow) > 0 {
+				// The share was limited to this peer alone: keep it limited
+				// (to nobody) rather than opening it to every trusted peer.
+				allow = []string{"-"}
+			}
+			cfg.Shares[i].Allow = allow
+		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	d.syncAttachments(ctx)
-	// End sessions the forgotten peer still holds.
-	d.mu.Lock()
-	for s := range d.sessions {
-		if strings.EqualFold(s.peer, name) {
-			s.cancel()
-		}
-	}
-	d.mu.Unlock()
+	d.syncAttachments()
+	d.enforceSessions()
 	return nil
 }
 
-// Share adds or updates a share and prepares the device.
-func (d *Daemon) Share(spec string, allow []string) error {
+// Share adds or updates a share and prepares the device. It returns the
+// identifier stored for the share.
+func (d *Daemon) Share(spec string, allow []string) (string, error) {
 	if d.Host == nil {
-		return errors.New("sharing is not supported on this platform")
+		return "", errors.New("sharing is not supported on this platform")
 	}
+	d.shareMu.Lock()
+	defer d.shareMu.Unlock()
 	spec = strings.TrimSpace(spec)
 	devs, err := d.Host.Devices()
 	if err != nil {
-		return err
+		return "", err
 	}
 	var hit *HostDevice
 	for i := range devs {
 		if matchDevice(spec, &devs[i].RemoteDevice) {
 			if hit != nil {
-				return fmt.Errorf("%q matches more than one device; use the full key with serial, or the busid", spec)
+				return "", fmt.Errorf("%q matches more than one device; use the busid or the full key with serial", spec)
 			}
 			hit = &devs[i]
 		}
 	}
 	if hit == nil {
-		return fmt.Errorf("no local device matches %q (see 'usbbridge local')", spec)
+		return "", fmt.Errorf("no local device matches %q (see 'usbbridge local')", spec)
 	}
-	// Store the stable key so the share follows the device across ports.
-	key := hit.Key
+	// Store the stable key (vid:pid:serial) so the share follows the device
+	// across ports. Without a serial a vid:pid key would capture every
+	// identical device, so pin the share to the port instead.
+	id := hit.Key
+	if hit.Serial == "" {
+		id = hit.BusID
+	}
 	err = d.Store.Update(func(cfg *config.Config) error {
 		for i := range cfg.Shares {
-			if cfg.Shares[i].Device == key {
-				cfg.Shares[i].Allow = allow
+			if cfg.Shares[i].Device == id || matchDevice(cfg.Shares[i].Device, &hit.RemoteDevice) {
+				cfg.Shares[i].Device, cfg.Shares[i].Allow = id, allow
 				return nil
 			}
 		}
-		cfg.Shares = append(cfg.Shares, config.Share{Device: key, Allow: allow})
+		cfg.Shares = append(cfg.Shares, config.Share{Device: id, Allow: allow})
 		return nil
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
-	return d.Host.Prepare(hit.BusID)
+	if err := d.Host.Prepare(hit.BusID); err != nil {
+		return id, err
+	}
+	d.bound[hit.BusID] = true
+	go d.enforceSessions() // an allow list may have shrunk
+	return id, nil
 }
 
-// Unshare removes a share, ends its sessions and gives the device back.
+// Unshare removes the share for a device (given as the stored identifier, a
+// busid or a key), ends its sessions and gives the device back.
 func (d *Daemon) Unshare(spec string) error {
 	if d.Host == nil {
 		return errors.New("sharing is not supported on this platform")
 	}
-	var removed []string
+	d.shareMu.Lock()
+	defer d.shareMu.Unlock()
+	spec = strings.TrimSpace(spec)
+	devs, _ := d.Host.Devices()
+	// Devices the user means: those matching the spec directly.
+	var targets []*HostDevice
+	for i := range devs {
+		if matchDevice(spec, &devs[i].RemoteDevice) {
+			targets = append(targets, &devs[i])
+		}
+	}
+	removed := 0
 	err := d.Store.Update(func(cfg *config.Config) error {
 		keep := cfg.Shares[:0]
 		for _, sh := range cfg.Shares {
-			if sh.Device == spec {
-				removed = append(removed, sh.Device)
+			drop := sh.Device == spec
+			for _, t := range targets {
+				if matchDevice(sh.Device, &t.RemoteDevice) {
+					drop = true
+				}
+			}
+			if drop {
+				removed++
 				continue
 			}
 			keep = append(keep, sh)
 		}
 		cfg.Shares = keep
+		if removed == 0 {
+			return fmt.Errorf("%q is not shared", spec)
+		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	devs, _ := d.Host.Devices()
-	var busids []string
-	for i := range devs {
-		if matchDevice(spec, &devs[i].RemoteDevice) {
-			busids = append(busids, devs[i].BusID)
-		}
-	}
-	for i := range devs {
-		for _, r := range removed {
-			if matchDevice(r, &devs[i].RemoteDevice) {
-				busids = append(busids, devs[i].BusID)
-			}
-		}
-	}
-	if len(removed) == 0 && len(busids) == 0 {
-		return fmt.Errorf("%q is not shared", spec)
-	}
-	d.mu.Lock()
-	for s := range d.sessions {
-		for _, b := range busids {
-			if s.busid == b {
-				s.cancel()
-			}
-		}
-	}
-	d.mu.Unlock()
+	// Release every device that is bound for export and no longer shared.
+	cfg := d.Store.Get()
 	var errs []error
-	seen := map[string]bool{}
-	for _, b := range busids {
-		if seen[b] {
+	for i := range devs {
+		dev := &devs[i]
+		if !isBoundForExport(dev.Driver) && !d.bound[dev.BusID] {
 			continue
 		}
-		seen[b] = true
-		if err := d.Host.Release(b); err != nil {
+		still := false
+		for _, sh := range cfg.Shares {
+			if matchDevice(sh.Device, &dev.RemoteDevice) {
+				still = true
+			}
+		}
+		if still {
+			continue
+		}
+		d.cancelSessions(dev.BusID)
+		if err := d.Host.Release(dev.BusID); err != nil {
 			errs = append(errs, err)
 		}
-	}
-	if len(removed) == 0 {
-		errs = append(errs, fmt.Errorf("%q was not in the share list (released it anyway)", spec))
+		delete(d.bound, dev.BusID)
 	}
 	return errors.Join(errs...)
 }
 
+func (d *Daemon) cancelSessions(busid string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for s := range d.sessions {
+		if s.busid == busid {
+			s.cancel()
+		}
+	}
+}
+
 // AddAttachment records a wanted attachment and starts it.
-func (d *Daemon) AddAttachment(ctx context.Context, peer, device string) error {
+func (d *Daemon) AddAttachment(peer, device string) error {
 	if d.Client == nil {
 		return errors.New("attaching is not supported on this platform")
 	}
@@ -822,14 +1002,14 @@ func (d *Daemon) AddAttachment(ctx context.Context, peer, device string) error {
 	if err != nil {
 		return err
 	}
-	d.syncAttachments(ctx)
+	d.syncAttachments()
 	return nil
 }
 
 // RemoveAttachment detaches and forgets an attachment.
-func (d *Daemon) RemoveAttachment(ctx context.Context, peer, device string) error {
-	found := false
+func (d *Daemon) RemoveAttachment(peer, device string) error {
 	err := d.Store.Update(func(cfg *config.Config) error {
+		found := false
 		keep := cfg.Attach[:0]
 		for _, a := range cfg.Attach {
 			if strings.EqualFold(a.Peer, peer) && a.Device == device {
@@ -847,7 +1027,7 @@ func (d *Daemon) RemoveAttachment(ctx context.Context, peer, device string) erro
 	if err != nil {
 		return err
 	}
-	d.syncAttachments(ctx)
+	d.syncAttachments()
 	return nil
 }
 
