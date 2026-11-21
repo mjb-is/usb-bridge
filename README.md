@@ -39,7 +39,7 @@ the operating systems already have, and adds what they lack:
 |---|---|
 | ![This machine: devices, sharing and who uses them](docs/images/gui-linux-this-machine.png) | ![Peers: what another machine shares, attach](docs/images/gui-windows-peers.png) |
 
-Terminal UI (`usbbridge tui`), also over SSH:
+[Terminal UI](docs/manual/tui.md) (`usbbridge tui`), also over SSH:
 
 ![Terminal UI](docs/images/tui-this-machine.png)
 

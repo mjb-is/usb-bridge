@@ -47,7 +47,7 @@ A full-screen terminal interface: tabs for Overview, This machine (share and
 unshare with `s`), Peers (list a peer's devices with `enter`, attach with
 `a`, unpair with `u`) and Attachments (detach with `d`). `c` shows a pairing
 code, `p` pairs with another machine, `?` lists all keys, `q` quits. It
-refreshes every two seconds and works over SSH.
+refreshes every two seconds and works over SSH. See [Terminal UI](tui.md).
 
 ### `status`
 
