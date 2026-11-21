@@ -1,0 +1,119 @@
+//go:build linux
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/mjb-is/usb-bridge/internal/linuxusb"
+	"github.com/mjb-is/usb-bridge/internal/pump"
+	"github.com/mjb-is/usb-bridge/internal/sockpair"
+	"github.com/mjb-is/usb-bridge/internal/usbip"
+)
+
+type linuxClient struct {
+	sys *linuxusb.Sysfs
+	mu  sync.Mutex // serialises port choice and attach
+}
+
+// NewClientBackend returns the platform client backend.
+func NewClientBackend() ClientBackend { return &linuxClient{sys: linuxusb.Default} }
+
+type linuxAttached struct {
+	sys      *linuxusb.Sysfs
+	port     int
+	devid    uint32
+	done     chan struct{}
+	err      error
+	detached chan struct{}
+	once     sync.Once
+	user     net.Conn
+	conn     net.Conn
+}
+
+func (a *linuxAttached) Done() <-chan struct{} { return a.done }
+func (a *linuxAttached) Err() error            { <-a.done; return a.err }
+
+func (a *linuxAttached) Where() string {
+	if p, err := a.sys.Port(a.port); err == nil && p.LocalBusID != "0-0" {
+		return fmt.Sprintf("vhci port %d (local busid %s)", a.port, p.LocalBusID)
+	}
+	return fmt.Sprintf("vhci port %d", a.port)
+}
+
+func (a *linuxAttached) Detach() error {
+	var err error
+	a.once.Do(func() {
+		close(a.detached)
+		err = a.sys.Detach(a.port)
+		a.user.Close()
+		a.conn.Close()
+	})
+	<-a.done
+	return err
+}
+
+func (c *linuxClient) Attach(ctx context.Context, conn net.Conn, busid string) (Attached, error) {
+	if !c.sys.VhciLoaded() {
+		conn.Close()
+		return nil, errors.New("vhci-hcd not loaded (modprobe vhci-hcd)")
+	}
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	dev, err := usbip.Import(conn, busid)
+	conn.SetDeadline(time.Time{})
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	port, err := c.sys.FreePort(dev.Speed)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	kernelEnd, userEnd, err := sockpair.Pair()
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	err = c.sys.Attach(port, kernelEnd.Fd(), dev.DevID(), dev.Speed)
+	kernelEnd.Close()
+	if err != nil {
+		userEnd.Close()
+		conn.Close()
+		return nil, fmt.Errorf("vhci attach port %d: %w", port, err)
+	}
+	a := &linuxAttached{sys: c.sys, port: port, devid: dev.DevID(), done: make(chan struct{}),
+		detached: make(chan struct{}), user: userEnd, conn: conn}
+	go func() {
+		err := pump.Run(conn, userEnd, nil)
+		select {
+		case <-a.detached:
+			err = nil
+		default:
+			if err == nil {
+				err = errors.New("connection closed")
+			}
+			// Make sure the port is freed even if the kernel left it in an error state.
+			if p, perr := c.sys.Port(port); perr == nil && p.Status != linuxusb.VdevNull && p.DevID == a.devid {
+				c.sys.Detach(port)
+			}
+		}
+		a.err = err
+		close(a.done)
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			a.Detach()
+		case <-a.done:
+		}
+	}()
+	return a, nil
+}

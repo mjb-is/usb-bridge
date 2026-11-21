@@ -1,0 +1,105 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"strings"
+
+	"github.com/mjb-is/usb-bridge/internal/usbip"
+	"github.com/mjb-is/usb-bridge/internal/wire"
+)
+
+// HostDevice is a device on this machine that could be shared.
+type HostDevice struct {
+	wire.RemoteDevice
+	Dev usbip.Device // the record sent in a USB/IP device list
+	// Driver currently bound (Linux) or state text (Windows), for display only.
+	Driver string
+}
+
+// HostBackend owns local devices and exports them.
+type HostBackend interface {
+	// Devices lists local USB devices.
+	Devices() ([]HostDevice, error)
+	// Prepare makes a device ready for export (bind it to the export driver).
+	Prepare(busid string) error
+	// Release gives a device back to the local system.
+	Release(busid string) error
+	// Export runs one import session on conn, which is positioned just after
+	// the client's OP_REQ_IMPORT header and busid. It must send OP_REP_IMPORT
+	// (success or failure) and then carry URB traffic until either side ends.
+	Export(ctx context.Context, conn net.Conn, busid string) error
+}
+
+// Attached is one remote device plugged into the local virtual controller.
+type Attached interface {
+	// Done is closed when the session has ended for any reason.
+	Done() <-chan struct{}
+	// Err reports why the session ended (nil for a requested detach).
+	Err() error
+	// Detach unplugs the device and ends the session.
+	Detach() error
+	// Where describes the local attachment, e.g. "vhci port 2 (busid 5-1)".
+	Where() string
+}
+
+// ClientBackend plugs remote devices into this machine.
+type ClientBackend interface {
+	// Attach imports busid over conn (a tunnel already past the "usbip" hello)
+	// and plugs it in. Ownership of conn passes to the backend.
+	Attach(ctx context.Context, conn net.Conn, busid string) (Attached, error)
+}
+
+// matchDevice reports whether a share or attachment spec selects a device.
+// A spec is a busid ("3-1") or a key "vid:pid" / "vid:pid:serial".
+func matchDevice(spec string, d *wire.RemoteDevice) bool {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return false
+	}
+	if !strings.Contains(spec, ":") {
+		return d.BusID == spec
+	}
+	parts := strings.SplitN(spec, ":", 3)
+	if len(parts) < 2 || !strings.EqualFold(parts[0], d.VID) || !strings.EqualFold(parts[1], d.PID) {
+		return false
+	}
+	if len(parts) == 3 {
+		return parts[2] == d.Serial
+	}
+	return true
+}
+
+func hex4(v uint16) string { return fmt.Sprintf("%04x", v) }
+
+// classText gives a short name for common USB classes, for listings.
+func classText(devClass uint8, ifs []usbip.Interface) string {
+	c := devClass
+	if c == 0 && len(ifs) > 0 {
+		c = ifs[0].Class
+	}
+	switch c {
+	case 0x01:
+		return "audio"
+	case 0x02, 0x0a:
+		return "comms"
+	case 0x03:
+		return "hid"
+	case 0x06:
+		return "imaging"
+	case 0x07:
+		return "printer"
+	case 0x08:
+		return "storage"
+	case 0x09:
+		return "hub"
+	case 0x0e:
+		return "video"
+	case 0xe0:
+		return "wireless"
+	case 0xff:
+		return "vendor"
+	}
+	return ""
+}

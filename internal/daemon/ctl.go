@@ -1,0 +1,202 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/mjb-is/usb-bridge/internal/config"
+	"github.com/mjb-is/usb-bridge/internal/wire"
+)
+
+// The control API is HTTP + JSON over a local socket that only root
+// (Administrators on Windows) can open. The CLI is its only client.
+
+// StatusReply is GET /status.
+type StatusReply struct {
+	Name        string             `json:"name"`
+	Fingerprint string             `json:"fingerprint"`
+	Listen      string             `json:"listen"`
+	Version     string             `json:"version"`
+	Shares      []config.Share     `json:"shares"`
+	Peers       []config.Peer      `json:"peers"`
+	Attachments []AttachmentStatus `json:"attachments"`
+	Sessions    []SessionStatus    `json:"sessions"`
+	CanShare    bool               `json:"can_share"`
+	CanAttach   bool               `json:"can_attach"`
+}
+
+// LocalDevice is GET /local.
+type LocalDevice struct {
+	wire.RemoteDevice
+	Driver string `json:"driver,omitempty"`
+	Shared bool   `json:"shared"`
+}
+
+// Request bodies.
+type (
+	ShareReq struct {
+		Device string
+		Allow  []string
+	}
+	DeviceReq struct{ Device string }
+	PairReq   struct{ Addr, Code string }
+	NameReq   struct{ Name string }
+	AttachReq struct{ Peer, Device string }
+	PairCode  struct {
+		Code    string    `json:"code"`
+		Expires time.Time `json:"expires"`
+	}
+)
+
+type apiError struct {
+	Error string `json:"error"`
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func decode(r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+// Handler returns the control API handler.
+func (d *Daemon) Handler() http.Handler {
+	mux := http.NewServeMux()
+	ok := func(w http.ResponseWriter, err error, v any) {
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, apiError{err.Error()})
+			return
+		}
+		if v == nil {
+			v = map[string]bool{"ok": true}
+		}
+		writeJSON(w, http.StatusOK, v)
+	}
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		cfg := d.Store.Get()
+		ok(w, nil, StatusReply{
+			Name: cfg.Name, Fingerprint: d.ID.FP, Listen: d.Addr(), Version: Version,
+			Shares: cfg.Shares, Peers: cfg.Peers, Attachments: d.Attachments(), Sessions: d.Sessions(),
+			CanShare: d.Host != nil, CanAttach: d.Client != nil,
+		})
+	})
+	mux.HandleFunc("GET /local", func(w http.ResponseWriter, r *http.Request) {
+		if d.Host == nil {
+			ok(w, errors.New("listing local devices is not supported on this platform"), nil)
+			return
+		}
+		devs, err := d.Host.Devices()
+		if err != nil {
+			ok(w, err, nil)
+			return
+		}
+		cfg := d.Store.Get()
+		out := make([]LocalDevice, 0, len(devs))
+		for i := range devs {
+			ld := LocalDevice{RemoteDevice: devs[i].RemoteDevice, Driver: devs[i].Driver}
+			for _, sh := range cfg.Shares {
+				if matchDevice(sh.Device, &devs[i].RemoteDevice) {
+					ld.Shared = true
+				}
+			}
+			out = append(out, ld)
+		}
+		ok(w, nil, out)
+	})
+	mux.HandleFunc("POST /share", func(w http.ResponseWriter, r *http.Request) {
+		var q ShareReq
+		if err := decode(r, &q); err != nil {
+			ok(w, err, nil)
+			return
+		}
+		for _, a := range q.Allow {
+			if !config.ValidName(a) {
+				ok(w, errors.New("invalid peer name in allow list: "+a), nil)
+				return
+			}
+		}
+		ok(w, d.Share(q.Device, q.Allow), nil)
+	})
+	mux.HandleFunc("POST /unshare", func(w http.ResponseWriter, r *http.Request) {
+		var q DeviceReq
+		if err := decode(r, &q); err != nil {
+			ok(w, err, nil)
+			return
+		}
+		ok(w, d.Unshare(q.Device), nil)
+	})
+	mux.HandleFunc("POST /pair-code", func(w http.ResponseWriter, r *http.Request) {
+		code, exp, err := d.IssuePairCode()
+		ok(w, err, PairCode{Code: code, Expires: exp})
+	})
+	mux.HandleFunc("POST /pair", func(w http.ResponseWriter, r *http.Request) {
+		var q PairReq
+		if err := decode(r, &q); err != nil {
+			ok(w, err, nil)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		name, err := d.Pair(ctx, q.Addr, q.Code)
+		ok(w, err, NameReq{Name: name})
+	})
+	mux.HandleFunc("POST /unpair", func(w http.ResponseWriter, r *http.Request) {
+		var q NameReq
+		if err := decode(r, &q); err != nil {
+			ok(w, err, nil)
+			return
+		}
+		ok(w, d.Unpair(r.Context(), q.Name), nil)
+	})
+	mux.HandleFunc("GET /remote", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		devs, err := d.RemoteList(ctx, r.URL.Query().Get("peer"))
+		if devs == nil {
+			devs = []wire.RemoteDevice{}
+		}
+		ok(w, err, devs)
+	})
+	mux.HandleFunc("POST /attach", func(w http.ResponseWriter, r *http.Request) {
+		var q AttachReq
+		if err := decode(r, &q); err != nil {
+			ok(w, err, nil)
+			return
+		}
+		ok(w, d.AddAttachment(r.Context(), q.Peer, q.Device), nil)
+	})
+	mux.HandleFunc("POST /detach", func(w http.ResponseWriter, r *http.Request) {
+		var q AttachReq
+		if err := decode(r, &q); err != nil {
+			ok(w, err, nil)
+			return
+		}
+		ok(w, d.RemoveAttachment(r.Context(), q.Peer, q.Device), nil)
+	})
+	return mux
+}
+
+// ServeControl serves the control API on ln until ctx ends.
+func (d *Daemon) ServeControl(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		srv.Shutdown(sctx)
+	}()
+	err := srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}

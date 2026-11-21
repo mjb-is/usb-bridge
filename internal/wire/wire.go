@@ -1,0 +1,195 @@
+// Package wire defines what flows inside the TLS tunnel before any USB/IP
+// bytes: one JSON line from the client (Hello), one JSON line back (Reply).
+// For the "usbip" op the stream then carries the plain USB/IP protocol.
+//
+// Lines are read one byte at a time on purpose: a buffered reader could
+// swallow USB/IP bytes that follow the hello.
+package wire
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"time"
+
+	"github.com/mjb-is/usb-bridge/internal/identity"
+)
+
+// ProtocolVersion of the hello exchange.
+const ProtocolVersion = 1
+
+// ALPN protocol name.
+const ALPN = "usb-bridge/1"
+
+// Ops.
+const (
+	OpList  = "list"
+	OpUsbip = "usbip"
+	OpPair  = "pair"
+)
+
+// MaxLine bounds a hello or reply line.
+const MaxLine = 256 << 10
+
+// Hello is the first line a client sends.
+type Hello struct {
+	V     int    `json:"v"`
+	Op    string `json:"op"`
+	Name  string `json:"name,omitempty"`  // pairing: the client's node name
+	Proof string `json:"proof,omitempty"` // pairing: client proof
+}
+
+// RemoteDevice is a shared device as a peer sees it.
+type RemoteDevice struct {
+	BusID        string `json:"busid"`
+	Key          string `json:"key"`
+	VID          string `json:"vid"`
+	PID          string `json:"pid"`
+	Manufacturer string `json:"manufacturer,omitempty"`
+	Product      string `json:"product,omitempty"`
+	Serial       string `json:"serial,omitempty"`
+	Speed        uint32 `json:"speed"`
+	Class        string `json:"class,omitempty"`
+	InUse        bool   `json:"in_use"`
+	Present      bool   `json:"present"`
+}
+
+// Reply is the server's answer line.
+type Reply struct {
+	OK      bool           `json:"ok"`
+	Err     string         `json:"err,omitempty"`
+	Name    string         `json:"name,omitempty"`  // server node name
+	Proof   string         `json:"proof,omitempty"` // pairing: server proof
+	Devices []RemoteDevice `json:"devices,omitempty"`
+}
+
+// WriteLine writes v as one JSON line.
+func WriteLine(w io.Writer, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(b) >= MaxLine {
+		return errors.New("wire: line too long")
+	}
+	_, err = w.Write(append(b, '\n'))
+	return err
+}
+
+// ReadLine reads one JSON line into v without reading past the newline.
+func ReadLine(r io.Reader, v any) error {
+	var buf bytes.Buffer
+	var b [1]byte
+	for {
+		n, err := r.Read(b[:])
+		if n == 1 {
+			if b[0] == '\n' {
+				break
+			}
+			buf.WriteByte(b[0])
+			if buf.Len() >= MaxLine {
+				return errors.New("wire: line too long")
+			}
+			continue
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) && buf.Len() > 0 {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+	}
+	return json.Unmarshal(buf.Bytes(), v)
+}
+
+// ServerTLS builds the listener side TLS config. Any client certificate is
+// accepted at the TLS layer; the daemon authorises the fingerprint per op.
+func ServerTLS(id *identity.Identity) *tls.Config {
+	return &tls.Config{
+		Certificates: []tls.Certificate{id.Cert},
+		ClientAuth:   tls.RequireAnyClientCert,
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{ALPN},
+	}
+}
+
+// ClientTLS builds the dialer side TLS config. wantFP pins the server's key;
+// an empty wantFP (pairing only) accepts any key and relies on the pairing proof.
+func ClientTLS(id *identity.Identity, wantFP string) *tls.Config {
+	return &tls.Config{
+		Certificates:       []tls.Certificate{id.Cert},
+		MinVersion:         tls.VersionTLS13,
+		NextProtos:         []string{ALPN},
+		InsecureSkipVerify: true, // self-signed by design; VerifyConnection pins the key
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("server sent no certificate")
+			}
+			if wantFP != "" {
+				if got := identity.Fingerprint(cs.PeerCertificates[0]); got != wantFP {
+					return fmt.Errorf("server key changed: got %s, paired with %s", identity.ShortFP(got), identity.ShortFP(wantFP))
+				}
+			}
+			return nil
+		},
+	}
+}
+
+// PeerFP returns the fingerprint of the other side of an established TLS connection.
+func PeerFP(c *tls.Conn) (string, *x509.Certificate, error) {
+	cs := c.ConnectionState()
+	if len(cs.PeerCertificates) == 0 {
+		return "", nil, errors.New("peer sent no certificate")
+	}
+	return identity.Fingerprint(cs.PeerCertificates[0]), cs.PeerCertificates[0], nil
+}
+
+// KeepAlive is applied to tunnel sockets so a dead WAN link is noticed in
+// about half a minute instead of the OS default of hours.
+var KeepAlive = net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3}
+
+// Dial connects to a peer and completes the TLS handshake.
+func Dial(ctx context.Context, addr string, cfg *tls.Config) (*tls.Conn, error) {
+	d := &net.Dialer{Timeout: 15 * time.Second, KeepAliveConfig: KeepAlive}
+	raw, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	c := tls.Client(raw, cfg)
+	hctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := c.HandshakeContext(hctx); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// Request sends a hello and reads the reply on an established connection.
+func Request(c net.Conn, h Hello) (Reply, error) {
+	h.V = ProtocolVersion
+	c.SetDeadline(time.Now().Add(30 * time.Second))
+	defer c.SetDeadline(time.Time{})
+	if err := WriteLine(c, h); err != nil {
+		return Reply{}, err
+	}
+	var r Reply
+	if err := ReadLine(c, &r); err != nil {
+		return Reply{}, err
+	}
+	if !r.OK {
+		return r, &RemoteError{Msg: r.Err}
+	}
+	return r, nil
+}
+
+// RemoteError is an error reported by the peer.
+type RemoteError struct{ Msg string }
+
+func (e *RemoteError) Error() string { return "peer: " + e.Msg }

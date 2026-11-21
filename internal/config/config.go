@@ -1,0 +1,177 @@
+// Package config is the daemon's persistent state: node name, listen address,
+// shared devices, paired peers and wanted attachments. The daemon owns the
+// file; the CLI changes it through the daemon's control API.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/mjb-is/usb-bridge/internal/identity"
+)
+
+// DefaultPort is the TCP port the daemon listens on. 3240 is the plain
+// USB/IP port; we use the next one so both can run on one machine.
+const DefaultPort = 3241
+
+// Share is a local device offered to peers.
+type Share struct {
+	// Device identifies the device: a stable key "vid:pid[:serial]" or a busid.
+	Device string `json:"device"`
+	// Allow lists peer names that may use it. Empty means every paired peer.
+	Allow []string `json:"allow,omitempty"`
+}
+
+// Peer is a paired node.
+type Peer struct {
+	Name string `json:"name"`
+	FP   string `json:"fingerprint"`
+	// Addr is host:port to dial. Empty for peers that only connect to us.
+	Addr string `json:"addr,omitempty"`
+}
+
+// Attachment is a remote device this node wants attached locally.
+type Attachment struct {
+	Peer   string `json:"peer"`
+	Device string `json:"device"` // key or busid on the peer
+}
+
+// Config is the whole file.
+type Config struct {
+	Name   string       `json:"name"`
+	Listen string       `json:"listen"`
+	Shares []Share      `json:"shares"`
+	Peers  []Peer       `json:"peers"`
+	Attach []Attachment `json:"attach"`
+}
+
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
+// ValidName reports whether s is acceptable as a node name.
+func ValidName(s string) bool { return nameRe.MatchString(s) }
+
+// Store guards a Config and its file.
+type Store struct {
+	mu   sync.Mutex
+	path string
+	c    Config
+}
+
+// Open loads path, creating defaults when it does not exist.
+func Open(path, defaultName string) (*Store, error) {
+	s := &Store{path: path}
+	b, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		s.c = Config{Name: defaultName, Listen: fmt.Sprintf(":%d", DefaultPort)}
+		if err := s.saveLocked(); err != nil {
+			return nil, err
+		}
+	case err != nil:
+		return nil, err
+	default:
+		if err := json.Unmarshal(b, &s.c); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if s.c.Name == "" {
+		s.c.Name = defaultName
+	}
+	if !ValidName(s.c.Name) {
+		return nil, fmt.Errorf("%s: invalid node name %q", path, s.c.Name)
+	}
+	if s.c.Listen == "" {
+		s.c.Listen = fmt.Sprintf(":%d", DefaultPort)
+	}
+	return s, nil
+}
+
+func (s *Store) saveLocked() error {
+	b, err := json.MarshalIndent(s.c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return identity.WriteFileAtomic(s.path, append(b, '\n'), 0o600)
+}
+
+// Get returns a deep copy of the config.
+func (s *Store) Get() Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return clone(s.c)
+}
+
+func clone(c Config) Config {
+	out := c
+	out.Shares = make([]Share, len(c.Shares))
+	for i, sh := range c.Shares {
+		sh.Allow = slices.Clone(sh.Allow)
+		out.Shares[i] = sh
+	}
+	out.Peers = slices.Clone(c.Peers)
+	out.Attach = slices.Clone(c.Attach)
+	return out
+}
+
+// Update applies f to a copy and saves it; nothing changes if f or the save fails.
+func (s *Store) Update(f func(*Config) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := clone(s.c)
+	if err := f(&c); err != nil {
+		return err
+	}
+	old := s.c
+	s.c = c
+	if err := s.saveLocked(); err != nil {
+		s.c = old
+		return err
+	}
+	return nil
+}
+
+// PeerByName finds a peer.
+func (c *Config) PeerByName(name string) (Peer, bool) {
+	for _, p := range c.Peers {
+		if strings.EqualFold(p.Name, name) {
+			return p, true
+		}
+	}
+	return Peer{}, false
+}
+
+// PeerByFP finds a peer by fingerprint.
+func (c *Config) PeerByFP(fp string) (Peer, bool) {
+	for _, p := range c.Peers {
+		if p.FP == fp {
+			return p, true
+		}
+	}
+	return Peer{}, false
+}
+
+// Allowed reports whether peer may use share.
+func (sh *Share) Allowed(peer string) bool {
+	if len(sh.Allow) == 0 {
+		return true
+	}
+	for _, a := range sh.Allow {
+		if strings.EqualFold(a, peer) {
+			return true
+		}
+	}
+	return false
+}
+
+// Path helpers.
+func (s *Store) Path() string { return s.path }
+
+// Dir returns the directory of the config file.
+func (s *Store) Dir() string { return filepath.Dir(s.path) }

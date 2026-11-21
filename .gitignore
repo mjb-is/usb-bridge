@@ -1,0 +1,5 @@
+/dist/
+/usbbridge
+/usbbridge.exe
+*.test
+*.out
