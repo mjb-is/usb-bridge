@@ -38,6 +38,13 @@ Unit and in-process tests cover:
 | Windows (usbipd-win 5.3.0) → Linux | virtual stick | integrity match (write 6.7 MB/s) |
 | Linux over 4G + WireGuard → Linux | **real Sonoff ZBDongle-P (CC2652P, Z-Stack 2.7.1)** | read-only SYS_VERSION and 100 × SYS_PING: no loss, RTT median 51 ms (5 ms local) |
 | same, 75 s silent link drop | real dongle | both ends tore down, dongle freed on the server, reattached 2 s after the link returned, 50/50 pings |
+| same, real 4G outage of 48 s during a soak (link timeout 120 s) | real dongle, port held open | serial port never vanished on the client; pings stalled during the outage and resumed when the link returned |
+| Raspberry Pi 5 arm64 as client (Raspberry Pi OS trixie) | virtual stick + FTDI serial from a Debian VM | serial echo match (0.7 ms), 64 MB integrity match |
+| Raspberry Pi 5 as server, chained (VM → Pi → VM) | stick the Pi itself imported | 32 MB integrity match through two hops |
+| Linux Mint (kernel 5.15) as client | virtual stick | 64 MB integrity match; waited while the device was busy and attached by itself when it was freed |
+| Windows service mode | n/a | install, autostart, control API on the default socket, restart, recovery on crash and non-crash failure, state dir owned by Administrators with SYSTEM/Administrators-only ACL, clean uninstall |
+| Linux release + install.sh (hardened systemd unit) | virtual stick | service binds the device for sharing and releases it through sysfs; clean uninstall |
+| Fedora 44 | n/a | usbip modules are in `kernel-modules-extra`, not installed by default; not tested further |
 
 Lab scripts: `ub.sh` (isolated test node as a transient systemd unit),
 `disk-integrity.sh`, `serial-echo.py`, `zstack-ping.py`, `link-drop.sh`,

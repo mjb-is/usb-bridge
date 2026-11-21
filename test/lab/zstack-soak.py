@@ -34,6 +34,9 @@ def open_port():
 
 def ping(fd, timeout=10.0):
     """Return RTT in ms, None on timeout. Raises OSError if the port vanished."""
+    # Drop late replies to earlier pings (after a stall they arrive in a
+    # burst); otherwise this ping would match a stale reply instantly.
+    termios.tcflush(fd, termios.TCIFLUSH)
     os.write(fd, PING)
     t0 = time.monotonic()
     buf = bytearray()
