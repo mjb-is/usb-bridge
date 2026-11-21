@@ -16,6 +16,7 @@ for target in linux/amd64 linux/arm64 windows/amd64; do
   cp README.md "dist/$name/"
   if [ "$os" = linux ]; then
     cp packaging/linux/usb-bridge.service packaging/linux/install.sh "dist/$name/"
+    chmod 0755 "dist/$name/install.sh" "dist/$name/usbbridge"
     tar -C dist -czf "dist/$name.tar.gz" "$name"
   else
     (cd dist && zip -qr "$name.zip" "$name")

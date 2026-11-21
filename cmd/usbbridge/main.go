@@ -235,7 +235,7 @@ func (a *api) do(method, path string, in, out any) error {
 	if err != nil {
 		var ne *net.OpError
 		if errors.As(err, &ne) {
-			return fmt.Errorf("cannot reach the usbbridge daemon (is it running, and are you root/Administrator?): %w", err)
+			return fmt.Errorf("cannot reach the usbbridge daemon (is it running? are you root/Administrator or in the usb-bridge group?): %w", err)
 		}
 		return err
 	}

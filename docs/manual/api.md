@@ -1,0 +1,106 @@
+# Control API
+
+The daemon serves a small HTTP/1.1 API with JSON bodies on its **control
+socket**, a local Unix domain socket (on Windows too):
+
+* Linux: `/run/usb-bridge/ctl.sock` (root and the `usb-bridge` group)
+* Windows: `C:\ProgramData\usb-bridge\ctl.sock` (Administrators, SYSTEM)
+
+It is not reachable over the network. The `usbbridge` command line, the TUI
+and the GUI are all clients of it. The host name in the URL is ignored.
+
+```
+curl --unix-socket /run/usb-bridge/ctl.sock http://usbbridge/status
+```
+
+**Errors:** status 400 with `{"error": "message"}`. **Success** without a
+body returns `{"ok": true}`. Request bodies reject unknown fields.
+
+> The API is stable within a minor version from 1.0; before 1.0 it may change.
+
+## GET /status
+
+```json
+{
+  "name": "loft-pi",
+  "fingerprint": "sha256:a63d6d33...",
+  "listen": "[::]:3241",
+  "version": "0.1.0",
+  "shares": [{"device": "10c4:ea60:1c28...", "allow": ["homeserver"]}],
+  "peers": [{"name": "homeserver", "fingerprint": "sha256:...", "addr": "", "trusted": true}],
+  "attachments": [{
+    "peer": "office-pc", "device": "046d:c52b", "state": "attached",
+    "where": "vhci port 2 (local busid 5-1)", "last_error": "",
+    "since": "2026-11-21T06:29:17Z", "attempts": 3
+  }],
+  "sessions": [{"peer": "homeserver", "busid": "1-1.3", "started": "2026-11-21T06:02:17Z"}],
+  "can_share": true,
+  "can_attach": true
+}
+```
+
+`attachments[].state`: `starting`, `connecting`, `attached`, `waiting`
+(see `last_error`), `lost`, `detached`.
+
+## GET /local
+
+Local USB devices.
+
+```json
+[{
+  "busid": "1-1.3", "key": "10c4:ea60:1c28...", "vid": "10c4", "pid": "ea60",
+  "manufacturer": "ITead", "product": "Sonoff Zigbee 3.0 USB Dongle Plus",
+  "serial": "1c28...", "speed": 2, "class": "vendor",
+  "in_use": true, "in_use_by": "homeserver", "present": true,
+  "driver": "usbip-host", "shared": true
+}]
+```
+
+`speed`: 1 low, 2 full (12 Mbit/s), 3 high (480 Mbit/s), 5 super (5 Gbit/s),
+6 super+.
+
+## GET /remote?peer=NAME
+
+Devices `NAME` shares with this node (same fields as `/local` without
+`driver` and `shared`). `in_use_by` is `you` or `another node`. A share whose
+device is unplugged appears with `present: false` and only `key` set.
+
+## POST /share
+
+```json
+{"device": "10c4:ea60", "allow": ["homeserver"]}
+```
+
+Returns `{"device": "<stored key or busid>"}`.
+
+## POST /unshare
+
+```json
+{"device": "10c4:ea60"}
+```
+
+## POST /pair-code
+
+No body. Returns `{"code": "7KQD-9MXA-3TRW", "expires": "2026-11-21T07:15:53Z"}`.
+
+## POST /pair
+
+```json
+{"addr": "loft-pi.local:3241", "code": "7KQD-9MXA-3TRW"}
+```
+
+Returns `{"name": "loft-pi"}`. May take a few seconds (it connects to the peer).
+
+## POST /unpair
+
+```json
+{"name": "loft-pi"}
+```
+
+## POST /attach, POST /detach
+
+```json
+{"peer": "loft-pi", "device": "10c4:ea60:1c28..."}
+```
+
+`attach` returns at once; follow progress in `/status`.

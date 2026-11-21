@@ -12,8 +12,9 @@ import (
 	"github.com/mjb-is/usb-bridge/internal/wire"
 )
 
-// The control API is HTTP + JSON over a local socket that only root
-// (Administrators on Windows) can open. The CLI is its only client.
+// The control API is HTTP + JSON over a local socket that only root and the
+// usb-bridge group (Administrators on Windows) can open. The CLI, TUI and GUI
+// are its clients; docs/manual/api.md documents it.
 
 // StatusReply is GET /status.
 type StatusReply struct {
@@ -39,14 +40,24 @@ type LocalDevice struct {
 // Request bodies.
 type (
 	ShareReq struct {
-		Device string
-		Allow  []string
+		Device string   `json:"device"`
+		Allow  []string `json:"allow,omitempty"`
 	}
-	DeviceReq struct{ Device string }
-	PairReq   struct{ Addr, Code string }
-	NameReq   struct{ Name string }
-	AttachReq struct{ Peer, Device string }
-	PairCode  struct {
+	DeviceReq struct {
+		Device string `json:"device"`
+	}
+	PairReq struct {
+		Addr string `json:"addr"`
+		Code string `json:"code"`
+	}
+	NameReq struct {
+		Name string `json:"name"`
+	}
+	AttachReq struct {
+		Peer   string `json:"peer"`
+		Device string `json:"device"`
+	}
+	PairCode struct {
 		Code    string    `json:"code"`
 		Expires time.Time `json:"expires"`
 	}

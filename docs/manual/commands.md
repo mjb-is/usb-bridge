@@ -1,0 +1,114 @@
+# Command reference
+
+```
+usbbridge [--dir DIR] <command> [arguments]
+```
+
+All commands except `daemon`, `service` and `version` talk to the running
+daemon through its control socket, so the daemon must be running. They need
+root / Administrator, or membership of the `usb-bridge` group on Linux.
+
+**Global option**
+
+| Option | Meaning |
+|---|---|
+| `--dir DIR` | Use `DIR` for state and the control socket instead of the system location (`/var/lib/usb-bridge` + `/run/usb-bridge/ctl.sock`, or `C:\ProgramData\usb-bridge`). For testing several nodes on one machine. |
+
+## Devices given as arguments
+
+Wherever a command takes `DEVICE`, you can write:
+
+* a **busid** such as `3-1` (this exact port),
+* `vid:pid` such as `10c4:ea60` (must match exactly one device),
+* the full **key** `vid:pid:serial`, as shown by `local` and `remote`.
+
+## Running the node
+
+### `daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug]`
+
+Runs the node in the foreground. Normally started by the service.
+
+| Option | Meaning |
+|---|---|
+| `--listen ADDR` | Address and port to accept peers on, saved to the config. Default `:3241`. |
+| `--name NAME` | Node name on first start (default: host name). Letters, digits, `.`, `_`, `-`; up to 63 characters. |
+| `--link-timeout SECONDS` | How long a stalled link is kept before reconnecting (20 to 900, default 120). Saved. |
+| `--debug` | More detailed log. |
+
+### `service install | uninstall | start | stop` (Windows)
+
+Installs `usbbridge daemon` as the Windows service `usb-bridge` (automatic
+start, restart on failure), removes it, or starts/stops it. On Linux use the
+systemd unit installed by `install.sh`.
+
+### `status`
+
+This node's name, key fingerprint, listen address, peers, shared devices,
+devices in use by peers, and attachments with their state:
+
+| State | Meaning |
+|---|---|
+| `attached` | in use on this machine |
+| `connecting` | trying now |
+| `waiting` | the last try failed; the reason is shown; retrying with back-off (1 s up to 30 s) |
+| `lost` | the connection just ended; reconnecting |
+
+## On the machine with the device
+
+### `local`
+
+Lists USB devices on this machine with busid, key, class, speed, whether
+shared, and who is using it.
+
+### `share DEVICE [--allow PEER,PEER...]`
+
+Shares a device. Without `--allow` it is usable by every **trusted** peer
+(nodes that paired using a code from this machine). With `--allow`, only the
+named peers (trusted or not). Running `share` again on a shared device
+replaces its allow list.
+
+A device without a serial number is shared by **port** (busid), so plugging
+an identical device into another port does not share it too.
+
+### `unshare DEVICE`
+
+Stops sharing, ends any session using it and gives the device back to the
+local system.
+
+### `pair-code`
+
+Prints a one-time pairing code, valid for 10 minutes. Issuing a new code
+cancels the previous one.
+
+## On the machine that wants to use a device
+
+### `pair HOST[:PORT] CODE`
+
+Pairs with the node at `HOST` using a code it issued. The other node will
+trust this one. Spaces, dashes and letter case in the code do not matter.
+
+### `remote PEER`
+
+Lists the devices `PEER` shares with this node: busid, key, class, speed and
+state (`free`, `in use (by you)`, `in use (by another node)`, `unplugged`).
+
+### `attach PEER DEVICE`
+
+Attaches a remote device and keeps it attached (remembered across restarts).
+Prefer the full key: it survives the device moving to another port on the peer.
+
+### `detach PEER DEVICE`
+
+Detaches it and stops reconnecting. Use the same `DEVICE` text as for `attach`.
+
+## Other
+
+### `unpair PEER`
+
+Forgets a peer: removes it, its attachments and its name from allow lists,
+and ends its sessions. A share that only that peer was allowed to use stays
+closed rather than opening to everyone.
+
+### `version`
+
+Prints the version.

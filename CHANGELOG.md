@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/) from 1.0.
+
+## [Unreleased]
+
+### Added
+- Unix group `usb-bridge`: its members can use the control socket without
+  sudo (for the GUI and TUI). `install.sh` creates it and adds the installing
+  user.
+- Full manual under `docs/manual/`, control API reference, roadmap.
+
+## [0.1.0-dev] - 2026-11-21
+
+First working version, built and tested on test machines.
+
+### Added
+- `usbbridge` daemon and command line: `local`, `share`, `unshare`,
+  `pair-code`, `pair`, `unpair`, `remote`, `attach`, `detach`, `status`.
+- Linux sharing through `usbip-host` and attaching through `vhci-hcd`
+  (x86-64 and arm64, including Raspberry Pi 5).
+- Windows attaching through usbip-win2 and sharing through usbipd-win.
+- Pairing with one-time 60 bit codes bound to both machines' TLS keys;
+  per-address attempt limits; one-way trust (only the machine that issued
+  the code grants access).
+- TLS 1.3 tunnel with mutual authentication and pinned keys on TCP 3241.
+- Per-device allow lists, devices identified by vendor, product and serial.
+- Automatic reattach after outages, restarts and unplug/replug; a peer that
+  reconnects is handed its device back immediately.
+- Configurable link timeout (`link_timeout`, default 120 s) for mobile links.
+- Windows service (`usbbridge service install`), Linux systemd unit with
+  hardening, Linux installer, release script for linux/amd64, linux/arm64 and
+  windows/amd64.
+- Unit tests, in-process two-node tests and a live lab test kit (`test/lab`).

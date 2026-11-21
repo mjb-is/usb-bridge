@@ -9,6 +9,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 if [ "$(id -u)" -ne 0 ]; then echo "run as root" >&2; exit 1; fi
 case "${1:-install}" in
 install)
+  # Members of this group may use the control socket (GUI, TUI, CLI without sudo).
+  groupadd -f -r usb-bridge
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    usermod -aG usb-bridge "$SUDO_USER"
+    echo "added $SUDO_USER to group usb-bridge (log out and in again to use it without sudo)"
+  fi
   install -m 0755 "$here/usbbridge" /usr/bin/usbbridge
   install -m 0644 "$here/usb-bridge.service" /etc/systemd/system/usb-bridge.service
   printf 'usbip-host\nvhci-hcd\n' > /etc/modules-load.d/usb-bridge.conf
@@ -16,7 +22,9 @@ install)
     modprobe "$m" 2>/dev/null || echo "warning: kernel module $m not available (see README: package per distribution)" >&2
   done
   systemctl daemon-reload
-  systemctl enable --now usb-bridge.service
+  systemctl enable usb-bridge.service
+  # restart, not just start: on an update the old binary may still be running
+  systemctl restart usb-bridge.service
   echo "usb-bridge installed and running. Try: sudo usbbridge status"
   ;;
 uninstall)
