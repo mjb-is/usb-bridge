@@ -2,9 +2,10 @@
 
 Rough order. Nothing here is promised; it is the plan.
 
+## Done recently
+- **Terminal UI** (`usbbridge tui`).
+
 ## In progress
-- **Terminal UI** (`usbbridge tui`): devices, peers, attachments, pairing, in
-  a terminal and over SSH.
 - **Desktop GUI** for Windows and Linux with a tray icon.
 
 ## Next

@@ -29,7 +29,8 @@ the operating systems already have, and adds what they lack:
 
 > **Status: early development (0.1.0-dev).** It works and is tested (see
 > [docs/TESTING.md](docs/TESTING.md)), but the command line and config may
-> still change before 1.0. A desktop GUI and a terminal UI are in progress.
+> still change before 1.0. There is a terminal UI (`usbbridge tui`); a
+> desktop GUI is in progress.
 
 ## Quick start
 

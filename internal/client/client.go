@@ -1,0 +1,135 @@
+// Package client talks to a running usb-bridge daemon over its control
+// socket. The CLI, the TUI and the GUI all use it.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/mjb-is/usb-bridge/internal/daemon"
+	"github.com/mjb-is/usb-bridge/internal/wire"
+)
+
+// Client is a control API client.
+type Client struct {
+	hc *http.Client
+}
+
+// New returns a client for the control socket at path.
+func New(socket string) *Client {
+	return &Client{hc: &http.Client{
+		Timeout: 90 * time.Second,
+		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", socket)
+		}},
+	}}
+}
+
+// ErrNoDaemon wraps failures to reach the daemon at all.
+var ErrNoDaemon = errors.New("cannot reach the usbbridge daemon (is it running? are you root/Administrator or in the usb-bridge group?)")
+
+func (c *Client) do(method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, "http://usbbridge"+path, body)
+	if err != nil {
+		return err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		var ne *net.OpError
+		if errors.As(err, &ne) {
+			return fmt.Errorf("%w: %v", ErrNoDaemon, err)
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		var e struct{ Error string }
+		if json.Unmarshal(b, &e) == nil && e.Error != "" {
+			return errors.New(e.Error)
+		}
+		return fmt.Errorf("daemon returned %s", resp.Status)
+	}
+	if out != nil {
+		return json.Unmarshal(b, out)
+	}
+	return nil
+}
+
+// Status returns the node status.
+func (c *Client) Status() (daemon.StatusReply, error) {
+	var s daemon.StatusReply
+	return s, c.do("GET", "/status", nil, &s)
+}
+
+// Local lists local USB devices.
+func (c *Client) Local() ([]daemon.LocalDevice, error) {
+	var d []daemon.LocalDevice
+	return d, c.do("GET", "/local", nil, &d)
+}
+
+// Remote lists the devices peer shares with this node.
+func (c *Client) Remote(peer string) ([]wire.RemoteDevice, error) {
+	var d []wire.RemoteDevice
+	return d, c.do("GET", "/remote?peer="+url.QueryEscape(peer), nil, &d)
+}
+
+// Share shares a device and returns the identifier stored for it.
+func (c *Client) Share(device string, allow []string) (string, error) {
+	var r daemon.DeviceReq
+	err := c.do("POST", "/share", daemon.ShareReq{Device: device, Allow: allow}, &r)
+	return r.Device, err
+}
+
+// Unshare stops sharing a device.
+func (c *Client) Unshare(device string) error {
+	return c.do("POST", "/unshare", daemon.DeviceReq{Device: device}, nil)
+}
+
+// PairCode issues a pairing code.
+func (c *Client) PairCode() (daemon.PairCode, error) {
+	var p daemon.PairCode
+	return p, c.do("POST", "/pair-code", nil, &p)
+}
+
+// Pair pairs with the node at addr and returns its name.
+func (c *Client) Pair(addr, code string) (string, error) {
+	var r daemon.NameReq
+	err := c.do("POST", "/pair", daemon.PairReq{Addr: addr, Code: code}, &r)
+	return r.Name, err
+}
+
+// Unpair forgets a peer.
+func (c *Client) Unpair(name string) error {
+	return c.do("POST", "/unpair", daemon.NameReq{Name: name}, nil)
+}
+
+// Attach attaches a remote device and keeps it attached.
+func (c *Client) Attach(peer, device string) error {
+	return c.do("POST", "/attach", daemon.AttachReq{Peer: peer, Device: device}, nil)
+}
+
+// Detach detaches a remote device.
+func (c *Client) Detach(peer, device string) error {
+	return c.do("POST", "/detach", daemon.AttachReq{Peer: peer, Device: device}, nil)
+}

@@ -7,6 +7,10 @@ All notable changes are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `usbbridge tui`: full-screen terminal interface (overview, local devices
+  with share/unshare, peers with remote device lists and attach, attachments
+  with detach, pairing code and pairing form). Works over SSH.
+- `internal/client`: one control API client used by the CLI, TUI and GUI.
 - Unix group `usb-bridge`: its members can use the control socket without
   sudo (for the GUI and TUI). `install.sh` creates it and adds the installing
   user.

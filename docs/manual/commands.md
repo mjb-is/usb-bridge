@@ -41,6 +41,14 @@ Installs `usbbridge daemon` as the Windows service `usb-bridge` (automatic
 start, restart on failure), removes it, or starts/stops it. On Linux use the
 systemd unit installed by `install.sh`.
 
+### `tui`
+
+A full-screen terminal interface: tabs for Overview, This machine (share and
+unshare with `s`), Peers (list a peer's devices with `enter`, attach with
+`a`, unpair with `u`) and Attachments (detach with `d`). `c` shows a pairing
+code, `p` pairs with another machine, `?` lists all keys, `q` quits. It
+refreshes every two seconds and works over SSH.
+
 ### `status`
 
 This node's name, key fingerprint, listen address, peers, shared devices,

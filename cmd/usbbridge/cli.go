@@ -1,0 +1,177 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/mjb-is/usb-bridge/internal/client"
+	"github.com/mjb-is/usb-bridge/internal/config"
+	"github.com/mjb-is/usb-bridge/internal/identity"
+	"github.com/mjb-is/usb-bridge/internal/paths"
+	"github.com/mjb-is/usb-bridge/internal/view"
+)
+
+func need(args []string, n int, what string) error {
+	if len(args) < n {
+		return fmt.Errorf("missing argument: %s", what)
+	}
+	return nil
+}
+
+func runClient(p paths.Paths, cmd string, args []string) error {
+	c := client.New(p.Socket)
+	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	defer tw.Flush()
+	switch cmd {
+	case "status":
+		s, err := c.Status()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(tw, "Node:\t%s (version %s)\n", s.Name, s.Version)
+		fmt.Fprintf(tw, "Key:\t%s\n", identity.ShortFP(s.Fingerprint))
+		fmt.Fprintf(tw, "Listening:\t%s\n", s.Listen)
+		fmt.Fprintf(tw, "Can share:\t%v\tCan attach:\t%v\n", s.CanShare, s.CanAttach)
+		fmt.Fprintf(tw, "\nPeers (%d):\n", len(s.Peers))
+		for _, pr := range s.Peers {
+			addr := pr.Addr
+			if addr == "" {
+				addr = "(connects to us)"
+			}
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", pr.Name, addr, identity.ShortFP(pr.FP))
+		}
+		fmt.Fprintf(tw, "\nShared devices (%d):\n", len(s.Shares))
+		for _, sh := range s.Shares {
+			fmt.Fprintf(tw, "  %s\t%s\n", sh.Device, view.AllowText(sh.Allow))
+		}
+		fmt.Fprintf(tw, "\nIn use by peers (%d):\n", len(s.Sessions))
+		for _, se := range s.Sessions {
+			fmt.Fprintf(tw, "  %s\t%s\tsince %s\n", se.BusID, se.Peer, se.Started.Format(time.DateTime))
+		}
+		fmt.Fprintf(tw, "\nAttachments (%d):\n", len(s.Attachments))
+		for _, at := range s.Attachments {
+			line := fmt.Sprintf("  %s\t%s\t%s", at.Peer, at.Device, at.State)
+			if at.Where != "" {
+				line += "\t" + at.Where
+			}
+			if at.State != "attached" && at.LastErr != "" {
+				line += "\t" + at.LastErr
+			}
+			fmt.Fprintln(tw, line)
+		}
+	case "local":
+		devs, err := c.Local()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(tw, "BUSID\tKEY\tCLASS\tSPEED\tSHARED\tIN USE\tDESCRIPTION")
+		for _, d := range devs {
+			inUse := view.Yes(d.InUse)
+			if d.InUseBy != "" {
+				inUse = d.InUseBy
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.BusID, d.Key, view.Dash(d.Class), view.Speed(d.Speed), view.Yes(d.Shared), inUse, view.Describe(&d.RemoteDevice))
+		}
+	case "share":
+		if err := need(args, 1, "DEVICE"); err != nil {
+			return err
+		}
+		fs := flag.NewFlagSet("share", flag.ContinueOnError)
+		allow := fs.String("allow", "", "comma separated peer names (default all trusted peers)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		list := view.SplitNames(*allow)
+		id, err := c.Share(args[0], list)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Shared %s as %s", args[0], id)
+		if !strings.Contains(id, ":") {
+			fmt.Print(" (the device has no serial number, so the share is tied to this USB port)")
+		}
+		fmt.Println()
+		if len(list) == 0 {
+			fmt.Println("Usable by every node that paired with this one using a code from 'usbbridge pair-code'.")
+		}
+	case "unshare":
+		if err := need(args, 1, "DEVICE"); err != nil {
+			return err
+		}
+		if err := c.Unshare(args[0]); err != nil {
+			return err
+		}
+		fmt.Println("Stopped sharing", args[0])
+	case "pair-code":
+		pc, err := c.PairCode()
+		if err != nil {
+			return err
+		}
+		s, _ := c.Status()
+		fmt.Printf("Pairing code: %s\n", pc.Code)
+		fmt.Printf("Valid until %s, for one use.\n", pc.Expires.Local().Format("15:04:05"))
+		fmt.Printf("On the other machine run:  usbbridge pair <this-host>%s %s\n", portSuffix(s.Listen), pc.Code)
+	case "pair":
+		if err := need(args, 2, "HOST[:PORT] CODE"); err != nil {
+			return err
+		}
+		name, err := c.Pair(args[0], strings.Join(args[1:], ""))
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Paired with %s. See what it shares: usbbridge remote %s\n", name, name)
+	case "unpair":
+		if err := need(args, 1, "PEER"); err != nil {
+			return err
+		}
+		if err := c.Unpair(args[0]); err != nil {
+			return err
+		}
+		fmt.Println("Unpaired", args[0])
+	case "remote":
+		if err := need(args, 1, "PEER"); err != nil {
+			return err
+		}
+		devs, err := c.Remote(args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(tw, "BUSID\tKEY\tCLASS\tSPEED\tSTATE\tDESCRIPTION")
+		for i := range devs {
+			d := &devs[i]
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", view.Dash(d.BusID), d.Key, view.Dash(d.Class), view.Speed(d.Speed), view.RemoteState(d), view.Describe(d))
+		}
+	case "attach":
+		if err := need(args, 2, "PEER DEVICE"); err != nil {
+			return err
+		}
+		if err := c.Attach(args[0], args[1]); err != nil {
+			return err
+		}
+		fmt.Printf("Attaching %s from %s (kept attached; see 'usbbridge status')\n", args[1], args[0])
+	case "detach":
+		if err := need(args, 2, "PEER DEVICE"); err != nil {
+			return err
+		}
+		if err := c.Detach(args[0], args[1]); err != nil {
+			return err
+		}
+		fmt.Printf("Detached %s from %s\n", args[1], args[0])
+	default:
+		return fmt.Errorf("unknown command %q (try 'usbbridge help')", cmd)
+	}
+	return nil
+}
+
+func portSuffix(listen string) string {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil || port == fmt.Sprint(config.DefaultPort) {
+		return ""
+	}
+	return ":" + port
+}
