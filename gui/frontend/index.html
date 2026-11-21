@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>usb-bridge</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <nav class="side">
+      <div class="brand">
+        <svg viewBox="0 0 24 24" class="logo" aria-hidden="true"><path d="M12 2l3 4h-2v7.2l3-1.7V10h-1V7h4v3h-1v2.6l-5 2.9V18a2.5 2.5 0 11-2 0v-2.1l-5-2.9V10H5V7h4v3H8v1.6l3 1.7V6H9l3-4z"/></svg>
+        <span>usb-bridge</span>
+      </div>
+      <button class="nav active" data-view="overview">Overview</button>
+      <button class="nav" data-view="local">This machine</button>
+      <button class="nav" data-view="peers">Peers</button>
+      <button class="nav" data-view="attach">Attachments</button>
+      <div class="side-foot">
+        <button class="ghost" id="btn-code">Show pairing code</button>
+        <button class="ghost" id="btn-pair">Pair with a machine</button>
+        <div class="node" id="node"></div>
+      </div>
+    </nav>
+
+    <main>
+      <div id="banner" class="banner hidden"></div>
+      <div id="toast" class="toast hidden"></div>
+
+      <section id="view-overview" class="view">
+        <h1>Overview</h1>
+        <div class="cards">
+          <div class="card"><div class="num" id="n-peers">0</div><div class="lbl">Peers</div></div>
+          <div class="card"><div class="num" id="n-shares">0</div><div class="lbl">Shared devices</div></div>
+          <div class="card"><div class="num" id="n-sessions">0</div><div class="lbl">In use by peers</div></div>
+          <div class="card"><div class="num" id="n-attach">0</div><div class="lbl">Attached here</div></div>
+        </div>
+        <div class="grid2">
+          <div class="panel"><h2>In use by peers</h2><div id="ov-sessions" class="list"></div></div>
+          <div class="panel"><h2>Attached on this machine</h2><div id="ov-attach" class="list"></div></div>
+        </div>
+        <div class="panel"><h2>This machine</h2><div id="ov-machine" class="kv"></div></div>
+      </section>
+
+      <section id="view-local" class="view hidden">
+        <h1>This machine</h1>
+        <p class="hint">USB devices plugged into this computer. Sharing a device takes it away from this computer and offers it to paired machines.</p>
+        <table class="tbl"><thead><tr><th>Device</th><th>Port</th><th>Class</th><th>Speed</th><th>Status</th><th></th></tr></thead><tbody id="local-rows"></tbody></table>
+        <div id="local-empty" class="empty hidden"></div>
+      </section>
+
+      <section id="view-peers" class="view hidden">
+        <h1>Peers</h1>
+        <p class="hint">Machines paired with this one. Choose one to see what it shares with you.</p>
+        <div class="grid2 peers">
+          <div class="panel"><div id="peer-list" class="list selectable"></div></div>
+          <div class="panel">
+            <h2 id="remote-title">Shared with you</h2>
+            <div id="remote-list" class="list"><div class="sub">Choose a machine on the left to see the devices it shares with this computer.</div></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-attach" class="view hidden">
+        <h1>Attachments</h1>
+        <p class="hint">Devices from other machines that this computer keeps plugged in. They come back by themselves after outages and restarts.</p>
+        <table class="tbl" id="attach-table"><thead><tr><th>Device</th><th>From</th><th>State</th><th>Details</th><th></th></tr></thead><tbody id="attach-rows"></tbody></table>
+        <div id="attach-empty" class="empty hidden">Nothing attached. Open Peers, choose a machine and attach one of its devices.</div>
+      </section>
+    </main>
+  </div>
+
+  <div id="modal" class="modal hidden"><div class="dialog" id="dialog"></div></div>
+  <script src="app.js"></script>
+</body>
+</html>

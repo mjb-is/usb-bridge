@@ -1,0 +1,186 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/mjb-is/usb-bridge/internal/client"
+	"github.com/mjb-is/usb-bridge/internal/daemon"
+	"github.com/mjb-is/usb-bridge/internal/identity"
+	"github.com/mjb-is/usb-bridge/internal/view"
+	"github.com/mjb-is/usb-bridge/internal/wire"
+)
+
+// App is bound to the front end: every exported method is callable from
+// JavaScript. It is a thin layer over the control API client, adding the
+// same display strings the CLI and TUI use.
+type App struct {
+	ctx context.Context
+	api *client.Client
+}
+
+func newApp(socket string) *App { return &App{api: client.New(socket)} }
+
+func (a *App) startup(ctx context.Context) { a.ctx = ctx }
+
+// Overview is what the front end shows in its header and Overview page.
+type Overview struct {
+	Reachable   bool                      `json:"reachable"`
+	Error       string                    `json:"error,omitempty"`
+	Name        string                    `json:"name"`
+	Key         string                    `json:"key"`
+	Version     string                    `json:"version"`
+	Listen      string                    `json:"listen"`
+	CanShare    bool                      `json:"canShare"`
+	CanAttach   bool                      `json:"canAttach"`
+	Peers       []PeerRow                 `json:"peers"`
+	Shares      []ShareRow                `json:"shares"`
+	Sessions    []daemon.SessionStatus    `json:"sessions"`
+	Attachments []daemon.AttachmentStatus `json:"attachments"`
+}
+
+// PeerRow is a peer with a human description of the relationship.
+type PeerRow struct {
+	Name     string `json:"name"`
+	Addr     string `json:"addr"`
+	Key      string `json:"key"`
+	Relation string `json:"relation"`
+	CanList  bool   `json:"canList"`
+}
+
+// ShareRow is a share with its allow list as text.
+type ShareRow struct {
+	Device string `json:"device"`
+	Allow  string `json:"allow"`
+}
+
+// DeviceRow is a local or remote device with display strings.
+type DeviceRow struct {
+	BusID       string `json:"busid"`
+	Key         string `json:"key"`
+	Description string `json:"description"`
+	Class       string `json:"class"`
+	Speed       string `json:"speed"`
+	Shared      bool   `json:"shared"`
+	State       string `json:"state"`
+	Present     bool   `json:"present"`
+}
+
+// GetOverview returns the node status, or Reachable=false with the reason.
+func (a *App) GetOverview() Overview {
+	s, err := a.api.Status()
+	if err != nil {
+		return Overview{Error: friendly(err)}
+	}
+	o := Overview{
+		Reachable: true, Name: s.Name, Key: identity.ShortFP(s.Fingerprint), Version: s.Version,
+		Listen: s.Listen, CanShare: s.CanShare, CanAttach: s.CanAttach,
+		Sessions: s.Sessions, Attachments: s.Attachments,
+	}
+	for _, p := range s.Peers {
+		rel := "Uses this machine's devices"
+		if p.Addr != "" {
+			rel = "This machine uses its devices"
+			if p.Trusted {
+				rel = "Both ways"
+			}
+		}
+		o.Peers = append(o.Peers, PeerRow{Name: p.Name, Addr: p.Addr, Key: identity.ShortFP(p.FP), Relation: rel, CanList: p.Addr != ""})
+	}
+	for _, sh := range s.Shares {
+		o.Shares = append(o.Shares, ShareRow{Device: sh.Device, Allow: view.AllowText(sh.Allow)})
+	}
+	return o
+}
+
+func row(d *wire.RemoteDevice) DeviceRow {
+	desc := view.Describe(d)
+	if desc == "-" {
+		desc = d.Key
+	}
+	return DeviceRow{BusID: d.BusID, Key: d.Key, Description: desc, Class: view.Dash(d.Class),
+		Speed: view.Speed(d.Speed), State: view.RemoteState(d), Present: d.Present}
+}
+
+// GetLocal lists this machine's USB devices.
+func (a *App) GetLocal() ([]DeviceRow, error) {
+	devs, err := a.api.Local()
+	if err != nil {
+		return nil, errors.New(friendly(err))
+	}
+	out := make([]DeviceRow, 0, len(devs))
+	for i := range devs {
+		r := row(&devs[i].RemoteDevice)
+		r.Shared = devs[i].Shared
+		r.State = "-"
+		if devs[i].InUseBy != "" {
+			r.State = "in use by " + devs[i].InUseBy
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// GetRemote lists the devices a peer shares with this machine.
+func (a *App) GetRemote(peer string) ([]DeviceRow, error) {
+	devs, err := a.api.Remote(peer)
+	if err != nil {
+		return nil, errors.New(friendly(err))
+	}
+	out := make([]DeviceRow, 0, len(devs))
+	for i := range devs {
+		out = append(out, row(&devs[i]))
+	}
+	return out, nil
+}
+
+// Share shares a device; allow is a comma separated list (empty: trusted peers).
+func (a *App) Share(device, allow string) (string, error) {
+	id, err := a.api.Share(device, view.SplitNames(allow))
+	return id, wrap(err)
+}
+
+// Unshare stops sharing a device.
+func (a *App) Unshare(device string) error { return wrap(a.api.Unshare(device)) }
+
+// PairCode issues a pairing code; returns the code and its expiry as text.
+func (a *App) PairCode() (map[string]string, error) {
+	c, err := a.api.PairCode()
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return map[string]string{"code": c.Code, "expires": c.Expires.Local().Format("15:04:05")}, nil
+}
+
+// Pair pairs with another machine and returns its name.
+func (a *App) Pair(addr, code string) (string, error) {
+	name, err := a.api.Pair(strings.TrimSpace(addr), strings.TrimSpace(code))
+	return name, wrap(err)
+}
+
+// Unpair forgets a peer.
+func (a *App) Unpair(name string) error { return wrap(a.api.Unpair(name)) }
+
+// Attach attaches a remote device.
+func (a *App) Attach(peer, device string) error { return wrap(a.api.Attach(peer, device)) }
+
+// Detach detaches a remote device.
+func (a *App) Detach(peer, device string) error { return wrap(a.api.Detach(peer, device)) }
+
+func wrap(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(friendly(err))
+}
+
+// friendly turns "cannot reach the daemon" into advice for a desktop user.
+func friendly(err error) string {
+	if errors.Is(err, client.ErrNoDaemon) {
+		return "The usb-bridge service is not running, or this account may not use it. " +
+			"Start the service; on Linux add your user to the usb-bridge group and log in again; " +
+			"on Windows run this program as Administrator."
+	}
+	return err.Error()
+}
