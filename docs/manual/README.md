@@ -4,7 +4,10 @@
 2. Installing
    * [Linux](install-linux.md) (including Raspberry Pi)
    * [Windows](install-windows.md)
-3. [Command reference](commands.md): every `usbbridge` command and option.
+3. Using it
+   * [Desktop app](gui.md) (Windows and Linux)
+   * [Command reference](commands.md): every `usbbridge` command and option,
+     including the terminal UI (`usbbridge tui`).
 4. [Configuration](configuration.md): `config.json`, ports, link timeout, files.
 5. [Security](security.md): pairing, trust, keys, what is exposed.
 6. [Devices and links](devices.md): what works well remotely, and on which links.

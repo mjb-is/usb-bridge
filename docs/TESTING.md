@@ -47,6 +47,15 @@ Unit and in-process tests cover:
 | Linux release + install.sh (hardened systemd unit) | virtual stick | service binds the device for sharing and releases it through sysfs; clean uninstall |
 | Fedora 44 | n/a | usbip modules are in `kernel-modules-extra`, not installed by default; not tested further |
 
+## User interfaces
+
+| Interface | How tested | Result |
+|---|---|---|
+| TUI (`usbbridge tui`) | model tests with a fake API; `test/lab/tui-smoke.sh` drives the real TUI in tmux against a real node and checks the screen | share, unshare, bundled keys, pairing code, tabs, help, quit all pass |
+| Linux GUI (Debian 13, WebKitGTK 4.1) | `test/lab/gui-shot.sh` under Xvfb as a desktop user in the `usb-bridge` group, against the installed service, with clicks and typing; screenshots checked | overview, device list with in-use status, pairing through the form, attach (real vhci attach), empty states |
+| Windows GUI (Server 2022, WebView2) | autologon desktop on a throwaway VM, clicks and typing from a script inside the session, QEMU screendumps checked | overview, pairing through the form, peer device list, attach (Windows shows the USB disk), "In use" shown for a device another machine holds, device names in Attachments, detach with confirmation (disk gone) |
+| Group access | `test/lab/group-test.sh` | a group member can use the control socket without sudo; another user is refused |
+
 Lab scripts: `ub.sh` (isolated test node as a transient systemd unit),
 `disk-integrity.sh`, `serial-echo.py`, `zstack-ping.py`, `link-drop.sh`,
 `stock-usbipd.sh` (control experiment), `vfat-hash.sh`, `check-modules.sh`.

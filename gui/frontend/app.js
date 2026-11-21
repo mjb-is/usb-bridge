@@ -10,6 +10,10 @@ let view = "overview";
 let overview = null;
 let selectedPeer = null;
 let busy = false;
+// Device names seen in peers' listings, keyed by device key, so attachments
+// can show "Sonoff Zigbee 3.0 USB Dongle Plus" rather than a raw key.
+const names = {};
+const label = (key) => names[key] || key;
 
 // ---------- small helpers ----------
 
@@ -67,10 +71,23 @@ document.querySelectorAll(".nav").forEach((b) =>
 
 // ---------- data ----------
 
+const askedNames = new Set();
+async function learnNames() {
+  for (const a of (overview && overview.attachments) || []) {
+    if (names[a.device] || askedNames.has(a.peer)) continue;
+    askedNames.add(a.peer);
+    try {
+      (await api().GetRemote(a.peer)).forEach((d) => { if (d.key && d.description !== d.key) names[d.key] = d.description; });
+      render();
+    } catch (e) { /* peer unreachable: keep showing keys */ }
+  }
+}
+
 async function refresh() {
   overview = await api().GetOverview();
   render();
   if (view === "local") await loadLocal();
+  learnNames();
 }
 
 function render() {
@@ -93,7 +110,7 @@ function render() {
     ? sessions.map((s) => `<div class="item"><div><div class="main">${esc(s.busid)}</div><div class="sub">since ${new Date(s.started).toLocaleTimeString()}</div></div><span class="pill warn">${esc(s.peer)}</span></div>`).join("")
     : `<div class="sub">No peer is using a device from this machine.</div>`;
   $("ov-attach").innerHTML = att.length
-    ? att.map((a) => `<div class="item"><div><div class="main">${esc(a.device)}</div><div class="sub">from ${esc(a.peer)}${a.where ? " · " + esc(a.where) : ""}</div></div>${pill(a.state)}</div>`).join("")
+    ? att.map((a) => `<div class="item"><div><div class="main">${esc(label(a.device))}</div><div class="sub">from ${esc(a.peer)}${a.where ? " · " + esc(a.where) : ""}</div></div>${pill(a.state)}</div>`).join("")
     : `<div class="sub">Nothing attached.</div>`;
   $("ov-machine").innerHTML = [
     ["Name", o.name], ["Key", o.key], ["Listening on", o.listen],
@@ -199,9 +216,12 @@ async function loadRemote(peer) {
   }
   if (selectedPeer !== peer) return;
   const attached = new Set(((overview && overview.attachments) || []).filter((a) => a.peer === peer).map((a) => a.device));
+  devs.forEach((d) => { if (d.key && d.description !== d.key) names[d.key] = d.description; });
   $("remote-list").innerHTML = devs.length ? devs.map((d, i) => {
     const mine = attached.has(d.key) || attached.has(d.busid);
+    const elsewhere = d.state.includes("another node");
     const btn = mine ? `<span class="pill ok">attached</span>`
+      : elsewhere ? `<button class="btn" disabled title="Another machine is using it">In use</button>`
       : d.present ? `<button class="btn" data-attach="${i}">Attach</button>` : "";
     return `<div class="item"><div><div class="main">${esc(d.description)}</div><div class="sub">${esc(d.key)} · ${esc(d.speed)} · ${pill(d.state)}</div></div>${btn}</div>`;
   }).join("") : `<div class="sub">${esc(peer)} does not share anything with this computer.</div>`;
@@ -219,14 +239,14 @@ function renderAttach() {
   $("attach-table").classList.toggle("hidden", att.length === 0);
   $("attach-rows").innerHTML = att.map((a, i) => `
     <tr>
-      <td>${esc(a.device)}</td><td>${esc(a.peer)}</td><td>${pill(a.state)}</td>
+      <td><div>${esc(label(a.device))}</div>${names[a.device] ? `<div class="sub">${esc(a.device)}</div>` : ""}</td><td>${esc(a.peer)}</td><td>${pill(a.state)}</td>
       <td><div class="sub">${esc(a.state === "attached" ? a.where : a.last_error || "")}</div></td>
       <td><button class="btn secondary" data-detach="${i}">Detach</button></td>
     </tr>`).join("");
   $("attach-rows").querySelectorAll("[data-detach]").forEach((b) => b.addEventListener("click", () => {
     const a = att[+b.dataset.detach];
-    confirmDialog(`Detach ${a.device}?`, `It is unplugged from this computer and no longer reconnected. ${a.peer} keeps sharing it.`, "Detach",
-      () => act(() => api().Detach(a.peer, a.device), "Detached " + a.device));
+    confirmDialog(`Detach ${label(a.device)}?`, `It is unplugged from this computer and no longer reconnected. ${a.peer} keeps sharing it.`, "Detach",
+      () => act(() => api().Detach(a.peer, a.device), "Detached " + label(a.device)));
   }));
 }
 

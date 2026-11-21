@@ -4,9 +4,13 @@ Rough order. Nothing here is promised; it is the plan.
 
 ## Done recently
 - **Terminal UI** (`usbbridge tui`).
+- **Desktop app** for Windows and Linux (`usbbridge-gui`).
 
-## In progress
-- **Desktop GUI** for Windows and Linux with a tray icon.
+## Next for the desktop app
+- Tray icon with status and quick attach/detach (Wails v2 has no tray; needs
+  Wails v3 or a separate tray helper).
+- Show device names, not only keys, for attachments.
+- Bundle the app in the Windows installer and as a Linux desktop entry.
 
 ## Next
 - Packages: `.deb`, `.rpm`, Windows installer (MSI) that also installs the

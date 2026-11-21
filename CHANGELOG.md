@@ -7,6 +7,9 @@ All notable changes are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Desktop app `usbbridge-gui` for Windows and Linux (Wails): overview, local
+  devices with share/unshare, peers with remote devices and attach,
+  attachments with detach, pairing dialogs, light and dark themes.
 - `usbbridge tui`: full-screen terminal interface (overview, local devices
   with share/unshare, peers with remote device lists and attach, attachments
   with detach, pairing code and pairing form). Works over SSH.

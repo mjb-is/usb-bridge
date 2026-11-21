@@ -1,0 +1,51 @@
+# Desktop app (usbbridge-gui)
+
+A window for the same things the command line does: see this computer's USB
+devices and share them, pair with other machines, attach their devices, and
+watch the state of everything. It controls the local usb-bridge **service**,
+which must be installed and running ([Linux](install-linux.md),
+[Windows](install-windows.md)); closing the app does not stop sharing or
+attachments.
+
+## Starting it
+
+* **Windows:** run `usbbridge-gui.exe`. It asks for Administrator rights,
+  which the service's control socket requires.
+* **Linux:** run `usbbridge-gui` as your normal user. Your user must be in the
+  `usb-bridge` group (the installer adds the user who ran it; log out and in
+  again once). It needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), present on most
+  desktops.
+
+If the app shows a red banner saying it cannot reach the service, start the
+service, and check the group membership or Administrator rights.
+
+## The views
+
+* **Overview**: counts of peers, shared devices, devices in use by peers and
+  devices attached here; what is in use by whom; this computer's name, key
+  and abilities.
+* **This machine**: the USB devices plugged into this computer. **Share**
+  offers a device to paired machines (optionally only to named ones); **Stop
+  sharing** gives it back to this computer. The status shows which peer is
+  using a shared device.
+* **Peers**: the machines paired with this one, and how ("Uses this
+  machine's devices", "This machine uses its devices", "Both ways"). Choose
+  one to see what it shares with you and **Attach** a device. **Unpair**
+  forgets it.
+* **Attachments**: devices from other machines kept plugged into this
+  computer, their state (attached, waiting with the reason, reconnecting) and
+  **Detach**.
+
+## Pairing
+
+* **Show pairing code** (bottom left) on the computer that will share.
+* **Pair with a machine** on the computer that will use the devices: enter
+  the other computer's name or address and the code.
+
+See [Security](security.md) for what pairing allows.
+
+## Building
+
+`gui/build.sh linux|windows|all [VERSION]` builds into `dist/`. Linux builds
+need `libgtk-3-dev` and `libwebkit2gtk-4.1-dev`; Windows builds cross-compile
+from Linux without a C toolchain.
