@@ -63,10 +63,11 @@ func (h *linuxHost) Export(ctx context.Context, conn net.Conn, busid string) err
 	if err := h.sys.Bind(busid); err != nil {
 		return fail(usbip.StNA, err)
 	}
-	// The driver needs a moment after bind before usbip_status reads 1.
+	// The driver needs a moment after bind, or after a previous session was
+	// torn down, before usbip_status reads 1 (available).
 	var d linuxusb.LocalDevice
 	var err error
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 100; i++ {
 		d, err = h.sys.Device(busid)
 		if err == nil && d.UsbipStatus == linuxusb.SdevAvailable {
 			break

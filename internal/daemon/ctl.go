@@ -103,6 +103,9 @@ func (d *Daemon) Handler() http.Handler {
 		out := make([]LocalDevice, 0, len(devs))
 		for i := range devs {
 			ld := LocalDevice{RemoteDevice: devs[i].RemoteDevice, Driver: devs[i].Driver}
+			if p := d.SessionPeer(devs[i].BusID); p != "" {
+				ld.InUse, ld.InUseBy = true, p
+			}
 			for _, sh := range cfg.Shares {
 				if matchDevice(sh.Device, &devs[i].RemoteDevice) {
 					ld.Shared = true

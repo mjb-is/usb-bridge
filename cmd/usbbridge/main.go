@@ -306,7 +306,11 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		}
 		fmt.Fprintln(tw, "BUSID\tKEY\tCLASS\tSPEED\tSHARED\tIN USE\tDESCRIPTION")
 		for _, d := range devs {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.BusID, d.Key, d.Class, speedShort(d.Speed), yes(d.Shared), yes(d.InUse), describe(&d.RemoteDevice))
+			inUse := yes(d.InUse)
+			if d.InUseBy != "" {
+				inUse = d.InUseBy
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.BusID, d.Key, d.Class, speedShort(d.Speed), yes(d.Shared), inUse, describe(&d.RemoteDevice))
 		}
 	case "share":
 		if err := need(args, 1, "DEVICE"); err != nil {
@@ -384,6 +388,8 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 			switch {
 			case !d.Present:
 				state = "unplugged"
+			case d.InUse && d.InUseBy != "":
+				state = "in use (by " + d.InUseBy + ")"
 			case d.InUse:
 				state = "in use"
 			}

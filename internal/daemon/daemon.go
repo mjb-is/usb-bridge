@@ -335,7 +335,41 @@ func (d *Daemon) sharedFor(peer config.Peer) ([]wire.RemoteDevice, error) {
 			out = append(out, wire.RemoteDevice{Key: sh.Device, Present: false})
 		}
 	}
+	holders := d.sessionHolders()
+	for i := range out {
+		if fp, ok := holders[out[i].BusID]; ok && out[i].Present {
+			out[i].InUse = true
+			if fp == peer.FP {
+				out[i].InUseBy = "you"
+			} else {
+				out[i].InUseBy = "another node"
+			}
+		}
+	}
 	return out, nil
+}
+
+// sessionHolders maps busid to the fingerprint of the peer exporting it now.
+func (d *Daemon) sessionHolders() map[string]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	m := map[string]string{}
+	for s := range d.sessions {
+		m[s.busid] = s.fp
+	}
+	return m
+}
+
+// SessionPeer returns the peer name holding busid, or "".
+func (d *Daemon) SessionPeer(busid string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for s := range d.sessions {
+		if s.busid == busid {
+			return s.peer
+		}
+	}
+	return ""
 }
 
 // allowed reports whether the peer with fingerprint fp may use busid right now,
@@ -398,6 +432,10 @@ func (d *Daemon) serveUsbip(ctx context.Context, c net.Conn, peer config.Peer, r
 			d.Log.Warn("import refused", "peer", peer.Name, "busid", busid, "err", err)
 			return
 		}
+		// The same peer asking again for a device it already holds means its
+		// old connection is dead (it would not import twice otherwise): end
+		// that session now instead of waiting for TCP to notice.
+		d.takeOver(busid, peer.FP)
 		c.SetDeadline(time.Time{})
 		sctx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -421,6 +459,41 @@ func (d *Daemon) serveUsbip(ctx context.Context, c net.Conn, peer config.Peer, r
 		d.Log.Info("export ended", "peer", peer.Name, "busid", busid, "after", time.Since(s.started).Round(time.Second).String(), "err", errText(err))
 	default:
 		d.Log.Warn("unexpected usbip op", "peer", peer.Name, "code", fmt.Sprintf("%#04x", h.Code))
+	}
+}
+
+// takeOver ends any session on busid held by the peer with fingerprint fp and
+// waits (up to 5 s) for it to finish, so the device is free for a new import.
+func (d *Daemon) takeOver(busid, fp string) {
+	var old []*session
+	d.mu.Lock()
+	for s := range d.sessions {
+		if s.busid == busid && s.fp == fp {
+			old = append(old, s)
+		}
+	}
+	d.mu.Unlock()
+	if len(old) == 0 {
+		return
+	}
+	d.Log.Info("peer reconnected: replacing its previous session", "peer", old[0].peer, "busid", busid)
+	for _, s := range old {
+		s.cancel()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		gone := true
+		d.mu.Lock()
+		for _, s := range old {
+			if _, ok := d.sessions[s]; ok {
+				gone = false
+			}
+		}
+		d.mu.Unlock()
+		if gone {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

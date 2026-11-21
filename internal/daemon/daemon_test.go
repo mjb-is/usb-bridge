@@ -349,6 +349,10 @@ func TestAttachReconnects(t *testing.T) {
 	if fc.count() != 1 {
 		t.Fatalf("attach count %d", fc.count())
 	}
+	devs, err := cli.d.RemoteList(context.Background(), "srv")
+	if err != nil || len(devs) != 1 || !devs[0].InUse || devs[0].InUseBy != "you" {
+		t.Fatalf("remote list should say in use by you: %+v %v", devs, err)
+	}
 	// Server goes away: the attachment is lost and retried.
 	addr := srv.d.Addr()
 	srv.stop()
@@ -364,6 +368,33 @@ func TestAttachReconnects(t *testing.T) {
 	if n := len(cli.d.Attachments()); n != 0 {
 		t.Fatalf("%d attachments after detach", n)
 	}
+}
+
+// A peer that imports a device it already holds (its old connection died
+// without the server noticing) takes it over instead of getting "busy".
+func TestReimportTakesOver(t *testing.T) {
+	host := newFakeHost()
+	srv := startNode(t, "srv", "", "127.0.0.1:0", host, nil)
+	fc := &fakeClient{}
+	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, fc)
+	pairNodes(t, srv, cli)
+	srv.d.Share("1-1", nil)
+	first, err := cli.d.attachOnce(context.Background(), "srv", "1-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "first session", func() bool { return len(srv.d.Sessions()) == 1 })
+	second, err := cli.d.attachOnce(context.Background(), "srv", "1-1")
+	if err != nil {
+		t.Fatalf("re-import by the same peer: %v", err)
+	}
+	select {
+	case <-first.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("old session was not ended by the re-import")
+	}
+	waitFor(t, "exactly one session", func() bool { return len(srv.d.Sessions()) == 1 })
+	second.Detach()
 }
 
 func TestUnpairDropsAttachments(t *testing.T) {

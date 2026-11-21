@@ -1,0 +1,44 @@
+# Testing
+
+## Automated
+
+`test/ci.sh` (same as the GitHub workflow): gofmt, `go vet` for Linux and
+Windows, `go test -race` for every package, cross builds for linux/amd64,
+linux/arm64 and windows/amd64.
+
+Unit and in-process tests cover:
+
+* USB/IP wire format against the C struct layout (offsets, sizes), device
+  lists, import replies, fuzzing of the list parser.
+* sysfs parsing against a fake tree: device attributes, interface classes from
+  directories and from the raw `descriptors` file, vhci status files, bind
+  order, refusal of unsafe busids.
+* Pairing codes: format, normalisation, proof binding to both keys, single
+  use, expiry, per-address attempt limits, burning after too many failures.
+* Two daemons over loopback TLS with fake USB backends: pairing, wrong and
+  reused codes, unpaired nodes refused, per-device allow lists, one-way trust,
+  key pinning against an impostor on the same address, reattach after the
+  server restarts, re-import by the same peer replacing its dead session,
+  unshare by busid or key, serial-less devices shared by port, unpair ending
+  attachments and sessions, pre-auth connection limits.
+* Windows tool output parsers (usbipd-win `state`, usbip-win2 `attach`).
+
+## Live lab (test/lab, run on test VMs)
+
+| Path | Device | Result |
+|---|---|---|
+| Linux → Linux (Debian 13 VMs, LAN) | virtual USB 3 stick | 128 MB write/read SHA-256 match; bytes verified on the server disk after detach |
+| Linux → Linux | virtual FTDI serial (echo backend) | 64 KB echo match, RTT median 0.6 ms |
+| Linux → Linux | stick, after server daemon restart | client reattached by itself, integrity match |
+| Linux → Linux | stick, physically unplugged and replugged on the server | client noticed, reattached by itself, integrity match |
+| Linux → Linux | detach + unshare | server gets the devices back on their normal drivers |
+| Linux → Windows Server 2022 (usbip-win2 0.9.8.1) | virtual stick | disk appears as USB disk; FAT32 file written on Windows has the same SHA-256 when read on the Linux server |
+| Linux → Windows | stick, after server restart | Windows reattached by itself |
+| Linux → Windows | virtual FTDI serial | COM port appears, but data shows FTDI status bytes every 62 bytes. Identical with stock `usbipd` + usbip-win2 and no usb-bridge, so it is QEMU's FTDI emulation with the Windows FTDI driver, not usb-bridge |
+| Windows (usbipd-win 5.3.0) → Linux | virtual stick | integrity match (write 6.7 MB/s) |
+| Linux over 4G + WireGuard → Linux | **real Sonoff ZBDongle-P (CC2652P, Z-Stack 2.7.1)** | read-only SYS_VERSION and 100 × SYS_PING: no loss, RTT median 51 ms (5 ms local) |
+| same, 75 s silent link drop | real dongle | both ends tore down, dongle freed on the server, reattached 2 s after the link returned, 50/50 pings |
+
+Lab scripts: `ub.sh` (isolated test node as a transient systemd unit),
+`disk-integrity.sh`, `serial-echo.py`, `zstack-ping.py`, `link-drop.sh`,
+`stock-usbipd.sh` (control experiment), `vfat-hash.sh`, `check-modules.sh`.
