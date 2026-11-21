@@ -8,9 +8,13 @@ traffic.
 
 ## Identity
 
-Each node creates an Ed25519 key on first start (`node.key`, readable only by
+Each node creates an ECDSA P-256 key on first start (`node.key`, readable only by
 root / Administrators). Nodes recognise each other by the SHA-256 fingerprint
 of the public key, shown in `usbbridge status` as `Key: a63d-6d33-...`.
+
+P-256 is the one key type every node accepts: it is supported by every TLS
+library usb-bridge runs on, including the mbedTLS used by small devices such
+as the ESP32. A node presenting any other key type is refused.
 
 ## Pairing
 

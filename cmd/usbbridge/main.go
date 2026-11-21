@@ -160,9 +160,13 @@ func runDaemon(p paths.Paths, args []string) error {
 		}
 	}
 	wire.SetLinkTimeout(time.Duration(store.Get().LinkTimeoutSeconds()) * time.Second)
-	id, err := identity.LoadOrCreate(p.Dir, store.Get().Name)
+	id, replaced, err := identity.LoadOrCreateReport(p.Dir, store.Get().Name)
 	if err != nil {
 		return err
+	}
+	if replaced {
+		log.Warn("replaced this node's old Ed25519 key with an ECDSA P-256 key; peers must pair with it again (old key kept as node.key.old)",
+			"fingerprint", identity.ShortFP(id.FP))
 	}
 	loadModules(log)
 	d := daemon.New(store, id, daemon.NewHostBackend(), daemon.NewClientBackend(), log)

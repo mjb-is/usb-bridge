@@ -136,6 +136,9 @@ func ClientTLS(id *identity.Identity, wantFP string) *tls.Config {
 			if len(cs.PeerCertificates) == 0 {
 				return errors.New("server sent no certificate")
 			}
+			if err := identity.CheckKey(cs.PeerCertificates[0]); err != nil {
+				return err
+			}
 			if wantFP != "" {
 				if got := identity.Fingerprint(cs.PeerCertificates[0]); got != wantFP {
 					return fmt.Errorf("server key changed: got %s, paired with %s", identity.ShortFP(got), identity.ShortFP(wantFP))

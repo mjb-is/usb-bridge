@@ -2,9 +2,14 @@ package daemon
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,6 +21,7 @@ import (
 
 	"github.com/mjb-is/usb-bridge/internal/config"
 	"github.com/mjb-is/usb-bridge/internal/identity"
+	"github.com/mjb-is/usb-bridge/internal/pairing"
 	"github.com/mjb-is/usb-bridge/internal/usbip"
 	"github.com/mjb-is/usb-bridge/internal/wire"
 )
@@ -535,6 +541,36 @@ func TestPreAuthLimitPerIP(t *testing.T) {
 		_, err := last.Read(make([]byte, 1))
 		return err == io.EOF
 	})
+}
+
+// A node presenting anything but an ECDSA P-256 key is refused, even for pairing.
+func TestRejectsOtherKeyTypes(t *testing.T) {
+	srv := startNode(t, "srv", "", "127.0.0.1:0", newFakeHost(), nil)
+	code, _, _ := srv.d.IssuePairCode()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, priv.Public(), priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &tls.Config{
+		Certificates:       []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS13,
+	}
+	c, err := tls.Dial("tcp", srv.d.Addr(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	serverFP := identity.Fingerprint(c.ConnectionState().PeerCertificates[0])
+	_, err = wire.Request(c, wire.Hello{Op: wire.OpPair, Name: "old", Proof: pairing.ClientProof(code, serverFP, "x")})
+	if err == nil || !strings.Contains(err.Error(), "P-256") {
+		t.Fatalf("Ed25519 node not refused: %v", err)
+	}
+	if n := len(srv.d.Store.Get().Peers); n != 0 {
+		t.Fatalf("%d peers after refused pairing", n)
+	}
 }
 
 func TestMatchDevice(t *testing.T) {

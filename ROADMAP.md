@@ -25,13 +25,18 @@ Rough order. Nothing here is promised; it is the plan.
   where that is the better fit.
 
 ## Ideas (to do, not started)
-- **ESP32-S3 as a sharing device.** The ESP32-S3 has a USB host port and
-  Wi-Fi. A small firmware could share one full-speed USB device (a Zigbee,
-  Thread or Bluetooth dongle, a serial adapter) to Windows or Linux using the
-  same USB/IP protocol and pairing, with TLS through mbedTLS. Limits:
-  full speed (12 Mbit/s) only and a few endpoints, so no storage or webcams.
-  Steps: ESP-IDF USB Host library, a USB/IP server for one device, TLS and
-  pairing compatible with usb-bridge, a provisioning flow (Wi-Fi and pairing
-  code), then soak tests with a real coordinator.
+- **ESP32-S3 as a sharing device, as an ESPHome external component.** The
+  ESP32-S3 has a USB host port and Wi-Fi; ESPHome adds Wi-Fi setup, OTA
+  updates and Home Assistant entities (a "Show pairing code" button, link and
+  "attached by" sensors).
+  1. Serial bridge mode: ESPHome's USB host support drives CP210x, CH34x and
+     CDC-ACM adapters (most Zigbee/Thread dongles); the serial stream goes
+     through the usual paired tunnel and appears on the PC as a serial port.
+  2. Full USB/IP mode: a USB/IP server on the ESP-IDF USB Host library, so the
+     PC attaches the real device with its own drivers. Full speed only and a
+     few endpoints: dongles, serial adapters, HID; no storage or webcams.
+  Prerequisite done: node keys are ECDSA P-256, which mbedTLS supports. To
+  check on hardware: mbedTLS TLS 1.3 server with client certificates (TLS 1.2
+  with ECDHE-ECDSA-AES-GCM as a per-device fallback).
 - Android client.
 - macOS client (needs a DriverKit virtual host controller; hard).

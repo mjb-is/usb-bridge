@@ -6,6 +6,12 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Node keys are ECDSA P-256 (were Ed25519), so small devices such as an
+  ESP32-S3 can take part. Other key types are refused. A node started with an
+  old Ed25519 key replaces it automatically (kept as `node.key.old`); its
+  peers must pair with it again.
+
 ### Added
 - Licensed under GPL-3.0-or-later.
 - Desktop app `usbbridge-gui` for Windows and Linux (Wails): overview, local

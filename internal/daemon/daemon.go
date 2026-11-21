@@ -215,7 +215,7 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 		d.Log.Debug("tls handshake failed", "remote", remote, "err", err)
 		return
 	}
-	fp, _, err := wire.PeerFP(c)
+	fp, peerCert, err := wire.PeerFP(c)
 	if err != nil {
 		return
 	}
@@ -230,6 +230,11 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 	}
 	if h.V != wire.ProtocolVersion {
 		reply(wire.Reply{Err: fmt.Sprintf("unsupported protocol version %d", h.V)})
+		return
+	}
+	if err := identity.CheckKey(peerCert); err != nil {
+		d.Log.Warn("connection with unsupported key type refused", "remote", remote)
+		reply(wire.Reply{Err: "this node only accepts ECDSA P-256 keys; update usb-bridge on the connecting machine"})
 		return
 	}
 	if h.Op == wire.OpPair {

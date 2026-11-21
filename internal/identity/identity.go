@@ -2,11 +2,16 @@
 // certificate it presents in TLS. Peers are recognised by the SHA-256 of the
 // SubjectPublicKeyInfo (the "fingerprint"), so a certificate can be reissued
 // without breaking pairings.
+//
+// Every node uses an ECDSA P-256 key. That is the one key type every planned
+// node can handle, including small devices such as the ESP32-S3, whose TLS
+// library (mbedTLS) cannot verify Ed25519.
 package identity
 
 import (
 	"crypto"
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -55,20 +60,57 @@ func ShortFP(fp string) string {
 	return strings.Join(parts, "-")
 }
 
+// ErrKeyType is returned for a peer whose key is not ECDSA P-256.
+var ErrKeyType = errors.New("the other node uses an unsupported key type (only ECDSA P-256 is accepted; update usb-bridge there)")
+
+// CheckKey reports whether a certificate carries an ECDSA P-256 public key.
+func CheckKey(cert *x509.Certificate) error {
+	k, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok || k.Curve != elliptic.P256() {
+		return ErrKeyType
+	}
+	return nil
+}
+
 // LoadOrCreate loads the identity from dir, creating a new one on first run.
+// A key of another type (the Ed25519 keys of early development builds) is
+// set aside as node.key.old and replaced; peers then need to pair again.
+// It reports whether the key was replaced.
 func LoadOrCreate(dir, name string) (*Identity, error) {
+	id, _, err := LoadOrCreateReport(dir, name)
+	return id, err
+}
+
+// LoadOrCreateReport is LoadOrCreate that also says whether an old key was replaced.
+func LoadOrCreateReport(dir, name string) (*Identity, bool, error) {
 	kp := filepath.Join(dir, keyFile)
 	cp := filepath.Join(dir, certFile)
 	if _, err := os.Stat(kp); errors.Is(err, os.ErrNotExist) {
 		if err := create(kp, cp, name); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return load(kp, cp)
+	id, err := load(kp, cp)
+	if err != nil {
+		return nil, false, err
+	}
+	if CheckKey(id.Cert.Leaf) == nil {
+		return id, false, nil
+	}
+	for _, f := range []string{kp, cp} {
+		if err := os.Rename(f, f+".old"); err != nil {
+			return nil, false, err
+		}
+	}
+	if err := create(kp, cp, name); err != nil {
+		return nil, false, err
+	}
+	id, err = load(kp, cp)
+	return id, err == nil, err
 }
 
 func create(kp, cp, name string) error {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
 	}
