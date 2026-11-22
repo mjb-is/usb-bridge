@@ -187,7 +187,7 @@ func pairNodes(t *testing.T, srv, cli *node) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, err := cli.d.Pair(context.Background(), srv.d.Addr(), code)
+	name, err := cli.d.Pair(context.Background(), srv.d.Addr(), code, false)
 	if err != nil {
 		t.Fatalf("pair: %v", err)
 	}
@@ -242,17 +242,17 @@ func TestPairCodeSingleUseAndWrongCode(t *testing.T) {
 	srv := startNode(t, "srv", "", "127.0.0.1:0", newFakeHost(), nil)
 	cli := startNode(t, "cli", "", "127.0.0.1:0", nil, nil)
 	code, _, _ := srv.d.IssuePairCode()
-	if _, err := cli.d.Pair(context.Background(), srv.d.Addr(), "AAAA-BBBB-CCCC"); err == nil {
+	if _, err := cli.d.Pair(context.Background(), srv.d.Addr(), "AAAA-BBBB-CCCC", false); err == nil {
 		t.Fatal("wrong code paired")
 	}
-	if _, err := cli.d.Pair(context.Background(), srv.d.Addr(), code); err != nil {
+	if _, err := cli.d.Pair(context.Background(), srv.d.Addr(), code, false); err != nil {
 		t.Fatalf("right code after one failure: %v", err)
 	}
 	other := startNode(t, "other", "", "127.0.0.1:0", nil, nil)
-	if _, err := other.d.Pair(context.Background(), srv.d.Addr(), code); err == nil {
+	if _, err := other.d.Pair(context.Background(), srv.d.Addr(), code, false); err == nil {
 		t.Fatal("code reused")
 	}
-	if _, err := cli.d.Pair(context.Background(), srv.d.Addr(), "not a code"); err == nil {
+	if _, err := cli.d.Pair(context.Background(), srv.d.Addr(), "not a code", false); err == nil {
 		t.Fatal("malformed code accepted")
 	}
 }
@@ -588,5 +588,6 @@ func TestMatchDevice(t *testing.T) {
 func TestMain(m *testing.M) {
 	// Shorten reconnect backoff so the reconnect test runs quickly.
 	backoff = []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}
+	standbyWait = time.Second
 	os.Exit(m.Run())
 }

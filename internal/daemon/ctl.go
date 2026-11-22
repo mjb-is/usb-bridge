@@ -26,6 +26,7 @@ type StatusReply struct {
 	Peers       []config.Peer      `json:"peers"`
 	Attachments []AttachmentStatus `json:"attachments"`
 	Sessions    []SessionStatus    `json:"sessions"`
+	Links       []LinkStatus       `json:"links"`
 	CanShare    bool               `json:"can_share"`
 	CanAttach   bool               `json:"can_attach"`
 }
@@ -47,8 +48,13 @@ type (
 		Device string `json:"device"`
 	}
 	PairReq struct {
-		Addr string `json:"addr"`
-		Code string `json:"code"`
+		Addr    string `json:"addr"`
+		Code    string `json:"code"`
+		Reverse bool   `json:"reverse,omitempty"`
+	}
+	ReverseReq struct {
+		Name string `json:"name"`
+		On   bool   `json:"on"`
 	}
 	NameReq struct {
 		Name string `json:"name"`
@@ -96,7 +102,7 @@ func (d *Daemon) Handler() http.Handler {
 		cfg := d.Store.Get()
 		ok(w, nil, StatusReply{
 			Name: cfg.Name, Fingerprint: d.ID.FP, Listen: d.Addr(), Version: Version,
-			Shares: cfg.Shares, Peers: cfg.Peers, Attachments: d.Attachments(), Sessions: d.Sessions(),
+			Shares: cfg.Shares, Peers: cfg.Peers, Attachments: d.Attachments(), Sessions: d.Sessions(), Links: d.Links(),
 			CanShare: d.Host != nil, CanAttach: d.Client != nil,
 		})
 	})
@@ -161,7 +167,7 @@ func (d *Daemon) Handler() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
-		name, err := d.Pair(ctx, q.Addr, q.Code)
+		name, err := d.Pair(ctx, q.Addr, q.Code, q.Reverse)
 		ok(w, err, NameReq{Name: name})
 	})
 	mux.HandleFunc("POST /unpair", func(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +177,14 @@ func (d *Daemon) Handler() http.Handler {
 			return
 		}
 		ok(w, d.Unpair(r.Context(), q.Name), nil)
+	})
+	mux.HandleFunc("POST /reverse", func(w http.ResponseWriter, r *http.Request) {
+		var q ReverseReq
+		if err := decode(r, &q); err != nil {
+			ok(w, err, nil)
+			return
+		}
+		ok(w, d.SetReverse(q.Name, q.On), nil)
 	})
 	mux.HandleFunc("GET /remote", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)

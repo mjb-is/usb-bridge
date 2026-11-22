@@ -40,6 +40,19 @@ The reason is shown after the state:
 * `server key changed`: the peer was reinstalled or replaced. If expected,
   `unpair` and pair again.
 * dial or timeout errors: network. usb-bridge keeps retrying (every 30 s at most).
+* `PEER is not connected: it has no address here`: the peer paired with this
+  machine and can only be reached through [reverse connect](reverse-connect.md).
+  Turn it on there (`usbbridge reverse THIS-NODE on`) and check its status
+  for the reason it cannot connect here.
+
+## Reverse connect shows an error
+
+On the machine with the device, `usbbridge status` shows why it cannot
+connect to the peer: `connection refused` (the peer's daemon is not running
+or the port is wrong), `i/o timeout` (blocked on the way: router port
+forward or firewall at the peer's end), `server key changed` (the peer was
+reinstalled: unpair and pair again), `this node is not paired` (the peer
+unpaired this machine).
 
 ## The device appears but does not work
 

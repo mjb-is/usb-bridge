@@ -33,6 +33,10 @@ const (
 	OpList  = "list"
 	OpUsbip = "usbip"
 	OpPair  = "pair"
+	// OpOffer (reverse connect): the dialling node leaves the connection open
+	// for the listening node, which later sends an ordinary request (list or
+	// usbip) on it. TLS runs from the dialler; requests run the other way.
+	OpOffer = "offer"
 )
 
 // MaxLine bounds a hello or reply line.

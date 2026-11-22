@@ -25,6 +25,10 @@ the operating systems already have, and adds what they lack:
   number, not the USB port.
 * **Built for poor links.** Tested over a 4G link with a minute-long outage
   every few minutes: a Zigbee coordinator stayed attached throughout.
+* **Works across the internet without a VPN.** The connection is already
+  encrypted and authenticated. If the machine with the device cannot accept
+  connections (4G, CGNAT, no port forward), [reverse connect](docs/manual/reverse-connect.md)
+  has it connect out instead, so only one side needs an open port.
 * **Linux and Windows**, x86-64 and arm64 (Raspberry Pi), sharing or using.
 
 > **Status: early development (0.1.0-dev).** It works and is tested (see

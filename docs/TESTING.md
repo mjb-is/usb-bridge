@@ -21,6 +21,10 @@ Unit and in-process tests cover:
   server restarts, re-import by the same peer replacing its dead session,
   unshare by busid or key, serial-less devices shared by port, unpair ending
   attachments and sessions, pre-auth connection limits.
+* Reverse connect: list and attach through connections the device node
+  opened, used connections replaced, turning it off and on, surviving a
+  restart of the receiving node, unpair on either side, the per-peer limit on
+  idle connections, refusal for peers without an address.
 * Windows tool output parsers (usbipd-win `state`, usbip-win2 `attach`).
 
 ## Live lab (test/lab, run on test VMs)
@@ -47,6 +51,7 @@ Unit and in-process tests cover:
 | Linux release + install.sh (hardened systemd unit) | virtual stick | service binds the device for sharing and releases it through sysfs; clean uninstall |
 | Arch Linux (kernel 7.2) as client, across two physical hosts | virtual stick + FTDI serial | 64 MB integrity match, serial echo match (0.9 ms) |
 | Arch Linux as server | its own QEMU tablet, to a Debian VM | device appears on the Debian VM (lsusb) |
+| Reverse connect, Linux → Linux, the device VM refuses all incoming connections (nftables, `test/lab/fw.sh`) | virtual stick | normal pairing towards it fails (proves the block); `pair --reverse` from it works; status shows the link on both sides; list and attach through the reverse link; 128 MB integrity match; 60 s full outage: stayed attached, 32 MB integrity match after; restart of either daemon: reattached by itself, integrity match; `reverse off`: list refused with advice |
 | Fedora 44 | n/a | usbip modules are in `kernel-modules-extra`, not installed by default; not tested further |
 
 ## User interfaces

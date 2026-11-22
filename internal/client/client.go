@@ -112,11 +112,18 @@ func (c *Client) PairCode() (daemon.PairCode, error) {
 	return p, c.do("POST", "/pair-code", nil, &p)
 }
 
-// Pair pairs with the node at addr and returns its name.
-func (c *Client) Pair(addr, code string) (string, error) {
+// Pair pairs with the node at addr and returns its name. With reverse, this
+// node also keeps connections open to that node so it can use this node's
+// shares without being able to connect here.
+func (c *Client) Pair(addr, code string, reverse bool) (string, error) {
 	var r daemon.NameReq
-	err := c.do("POST", "/pair", daemon.PairReq{Addr: addr, Code: code}, &r)
+	err := c.do("POST", "/pair", daemon.PairReq{Addr: addr, Code: code, Reverse: reverse}, &r)
 	return r.Name, err
+}
+
+// SetReverse turns reverse connect to a peer on or off.
+func (c *Client) SetReverse(peer string, on bool) error {
+	return c.do("POST", "/reverse", daemon.ReverseReq{Name: peer, On: on}, nil)
 }
 
 // Unpair forgets a peer.

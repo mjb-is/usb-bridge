@@ -5,6 +5,8 @@ package view
 import (
 	"strings"
 
+	"github.com/mjb-is/usb-bridge/internal/config"
+	"github.com/mjb-is/usb-bridge/internal/daemon"
 	"github.com/mjb-is/usb-bridge/internal/usbip"
 	"github.com/mjb-is/usb-bridge/internal/wire"
 )
@@ -77,6 +79,35 @@ func SplitNames(s string) []string {
 		}
 	}
 	return out
+}
+
+// LinkText describes reverse connect with a peer: "reverse out: connected",
+// "reverse in: connected", "reverse out: <error>", or "" when not in use.
+func LinkText(p config.Peer, links []daemon.LinkStatus) string {
+	var parts []string
+	seenOut := false
+	for _, l := range links {
+		if !strings.EqualFold(l.Peer, p.Name) {
+			continue
+		}
+		dir := "reverse in (it connects here)"
+		if l.Direction == "out" {
+			dir = "reverse out (connects to it)"
+			seenOut = true
+		}
+		switch {
+		case l.Waiting > 0:
+			parts = append(parts, dir+": connected")
+		case l.LastErr != "":
+			parts = append(parts, dir+": "+l.LastErr)
+		default:
+			parts = append(parts, dir+": connecting")
+		}
+	}
+	if p.Reverse && !seenOut {
+		parts = append(parts, "reverse out (connects to it): starting")
+	}
+	return strings.Join(parts, "; ")
 }
 
 // StateHelp explains an attachment state in a few words.

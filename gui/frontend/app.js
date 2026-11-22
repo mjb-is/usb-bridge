@@ -184,20 +184,32 @@ function renderPeers() {
   }
   list.innerHTML = peers.map((p, i) => `
     <div class="item ${p.name === selectedPeer ? "sel" : ""}" data-peer="${i}">
-      <div><div class="main">${esc(p.name)}</div><div class="sub">${esc(p.relation)}${p.addr ? " · " + esc(p.addr) : ""}</div></div>
-      <button class="btn secondary" data-unpair="${i}" title="Forget this machine">Unpair</button>
+      <div><div class="main">${esc(p.name)}</div><div class="sub">${esc(p.relation)}${p.addr ? " · " + esc(p.addr) : ""}</div>${p.link ? `<div class="sub">${esc(p.link)}</div>` : ""}</div>
+      <div class="row">
+        ${p.canReverse ? `<button class="btn secondary" data-reverse="${i}" title="${p.reverse ? "Stop connecting to this machine" : "Connect to this machine and let it use the devices shared here, for when it cannot reach this computer"}">${p.reverse ? "Reverse: on" : "Reverse: off"}</button>` : ""}
+        <button class="btn secondary" data-unpair="${i}" title="Forget this machine">Unpair</button>
+      </div>
     </div>`).join("");
   list.querySelectorAll("[data-peer]").forEach((el) => el.addEventListener("click", (e) => {
-    if (e.target.dataset.unpair !== undefined) return;
+    if (e.target.dataset.unpair !== undefined || e.target.dataset.reverse !== undefined) return;
     const p = peers[+el.dataset.peer];
     selectedPeer = p.name;
     renderPeers();
     if (!p.canList) {
       $("remote-title").textContent = "Shared with you";
-      $("remote-list").innerHTML = `<div class="sub">${esc(p.name)} paired with this computer to use its devices. To use devices on ${esc(p.name)}, pair the other way: show a code there and pair from here.</div>`;
+      $("remote-list").innerHTML = `<div class="sub">${esc(p.name)} paired with this computer to use its devices. To use devices on ${esc(p.name)}, pair the other way (show a code there and pair from here), or, if ${esc(p.name)} cannot be reached from here, turn on Reverse for this computer on ${esc(p.name)}.</div>`;
       return;
     }
     loadRemote(p.name);
+  }));
+  list.querySelectorAll("[data-reverse]").forEach((b) => b.addEventListener("click", () => {
+    const p = peers[+b.dataset.reverse];
+    if (p.reverse) {
+      act(() => api().SetReverse(p.name, false), `Reverse connect to ${p.name} is off`);
+      return;
+    }
+    confirmDialog(`Reverse connect to ${p.name}?`, `This computer keeps a connection open to ${p.name}, so ${p.name} can use the devices shared here even though it cannot connect to this computer. ${p.name} is allowed to use every device shared here without its own allow list.`, "Turn on",
+      () => act(() => api().SetReverse(p.name, true), `Reverse connect to ${p.name} is on`));
   }));
   list.querySelectorAll("[data-unpair]").forEach((b) => b.addEventListener("click", () => {
     const p = peers[+b.dataset.unpair];
@@ -273,15 +285,18 @@ $("btn-pair").addEventListener("click", () => {
     <p>Show a pairing code on the other machine first. After pairing you can use the devices it shares.</p>
     <label for="addr">Its address</label><input id="addr" placeholder="loft-pi.local or 192.168.1.20">
     <label for="code">Pairing code</label><input id="code" placeholder="XXXX-XXXX-XXXX" autocomplete="off">
+    <label class="check"><input type="checkbox" id="reverse"> Reverse connect: the other machine cannot reach this computer, so this computer connects to it and lets it use the devices shared here</label>
     <div class="row"><button class="btn secondary" id="cancel">Cancel</button><button class="btn" id="ok">Pair</button></div>`,
     () => {
       $("addr").focus();
       $("cancel").onclick = closeModal;
       const go = () => {
-        const addr = $("addr").value.trim(), code = $("code").value.trim();
+        const addr = $("addr").value.trim(), code = $("code").value.trim(), reverse = $("reverse").checked;
         if (!addr || !code) { toast("Enter both the address and the code", true); return; }
         closeModal();
-        act(() => api().Pair(addr, code), (name) => `Paired with ${name}. Open Peers to see what it shares.`);
+        act(() => api().Pair(addr, code, reverse), (name) => reverse
+          ? `Paired with ${name}. Reverse connect is on: ${name} can use the devices shared here.`
+          : `Paired with ${name}. Open Peers to see what it shares.`);
       };
       $("ok").onclick = go;
       $("code").addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });

@@ -47,6 +47,11 @@ type PeerRow struct {
 	Key      string `json:"key"`
 	Relation string `json:"relation"`
 	CanList  bool   `json:"canList"`
+	// Reverse: this machine connects to the peer and lets it use the devices
+	// shared here. CanReverse is false for peers with no address here.
+	Reverse    bool   `json:"reverse"`
+	CanReverse bool   `json:"canReverse"`
+	Link       string `json:"link"`
 }
 
 // ShareRow is a share with its allow list as text.
@@ -79,14 +84,18 @@ func (a *App) GetOverview() Overview {
 		Sessions: s.Sessions, Attachments: s.Attachments,
 	}
 	for _, p := range s.Peers {
+		in := connectsIn(p.Name, s.Links)
 		rel := "Uses this machine's devices"
-		if p.Addr != "" {
+		switch {
+		case p.Addr == "" && in:
+			rel = "Both ways (it connects here)"
+		case p.Addr != "" && p.Trusted:
+			rel = "Both ways"
+		case p.Addr != "":
 			rel = "This machine uses its devices"
-			if p.Trusted {
-				rel = "Both ways"
-			}
 		}
-		o.Peers = append(o.Peers, PeerRow{Name: p.Name, Addr: p.Addr, Key: identity.ShortFP(p.FP), Relation: rel, CanList: p.Addr != ""})
+		o.Peers = append(o.Peers, PeerRow{Name: p.Name, Addr: p.Addr, Key: identity.ShortFP(p.FP), Relation: rel,
+			CanList: p.Addr != "" || in, Reverse: p.Reverse, CanReverse: p.Addr != "", Link: view.LinkText(p, s.Links)})
 	}
 	for _, sh := range s.Shares {
 		o.Shares = append(o.Shares, ShareRow{Device: sh.Device, Allow: view.AllowText(sh.Allow)})
@@ -153,10 +162,23 @@ func (a *App) PairCode() (map[string]string, error) {
 	return map[string]string{"code": c.Code, "expires": c.Expires.Local().Format("15:04:05")}, nil
 }
 
-// Pair pairs with another machine and returns its name.
-func (a *App) Pair(addr, code string) (string, error) {
-	name, err := a.api.Pair(strings.TrimSpace(addr), strings.TrimSpace(code))
+// Pair pairs with another machine and returns its name. With reverse, this
+// machine also connects to it and lets it use the devices shared here.
+func (a *App) Pair(addr, code string, reverse bool) (string, error) {
+	name, err := a.api.Pair(strings.TrimSpace(addr), strings.TrimSpace(code), reverse)
 	return name, wrap(err)
+}
+
+// SetReverse turns reverse connect to a peer on or off.
+func (a *App) SetReverse(peer string, on bool) error { return wrap(a.api.SetReverse(peer, on)) }
+
+func connectsIn(peer string, links []daemon.LinkStatus) bool {
+	for _, l := range links {
+		if l.Direction == "in" && strings.EqualFold(l.Peer, peer) && l.Waiting > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Unpair forgets a peer.

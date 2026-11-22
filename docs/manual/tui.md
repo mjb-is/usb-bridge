@@ -30,7 +30,9 @@ sharing it.
 
 **3 Peers**: paired machines and how they are paired. `enter` lists the
 devices the selected peer shares with you; in that list `a` attaches one and
-`esc` goes back. `u` unpairs the selected peer (it asks first).
+`esc` goes back. `u` unpairs the selected peer (it asks first). `v` turns
+[reverse connect](reverse-connect.md) to the selected peer on or off; a line
+under the peer shows the state of its reverse link.
 
 **4 Attachments**: devices from other machines kept attached here, with
 their state and the reason when one is waiting. `d` detaches.
@@ -39,7 +41,9 @@ their state and the reason when one is waiting. `d` detaches.
 
 * `c` shows a one-time pairing code for another machine to use.
 * `p` opens a form for the address of another machine and the code it
-  showed you.
+  showed you. `tab` moves to the **Reverse connect** box and `space` ticks
+  it, for when this machine has the devices and the other machine cannot
+  connect to it.
 
 ![Pairing code](../images/tui-pairing-code.png)
 

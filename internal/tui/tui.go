@@ -25,7 +25,8 @@ type API interface {
 	Share(device string, allow []string) (string, error)
 	Unshare(device string) error
 	PairCode() (daemon.PairCode, error)
-	Pair(addr, code string) (string, error)
+	Pair(addr, code string, reverse bool) (string, error)
+	SetReverse(peer string, on bool) error
 	Unpair(name string) error
 	Attach(peer, device string) error
 	Detach(peer, device string) error
@@ -70,9 +71,13 @@ type Model struct {
 	msgErr  bool
 	err     error // daemon unreachable
 	inputs  []textinput.Model
-	focus   int
+	focus   int  // pair form: 0 address, 1 code, 2 reverse
+	reverse bool // pair form: reverse connect
 	busy    bool
 }
+
+// pairFields is the number of focusable items in the pair form.
+const pairFields = 3
 
 // New builds the model.
 func New(api API) Model {
@@ -304,7 +309,7 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.busy = true
 		return m, func() tea.Msg { c, err := m.api.PairCode(); return codeMsg{c, err} }
 	case "p":
-		m.mode, m.focus = modePairForm, 0
+		m.mode, m.focus, m.reverse = modePairForm, 0, false
 		for i := range m.inputs {
 			m.inputs[i].SetValue("")
 			m.inputs[i].Blur()
@@ -351,13 +356,25 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		p := m.status.Peers[m.cursor[tabPeers]]
 		switch s {
 		case "enter", "o":
-			if p.Addr == "" {
-				m.setMsg(p.Name+" paired with this machine; it uses our devices, we cannot list its devices", true)
+			if p.Addr == "" && !m.connectsIn(p.Name) {
+				m.setMsg(p.Name+" paired with this machine and has no address here; to use its devices, turn on reverse connect on "+p.Name, true)
 				return m, nil
 			}
 			m.busy = true
 			m.setMsg("asking "+p.Name+"...", false)
 			return m, m.loadRemote(p.Name)
+		case "v":
+			if p.Addr == "" {
+				m.setMsg("reverse connect is set on the machine that has the devices: "+p.Name+" connects here, not the other way", true)
+				return m, nil
+			}
+			on := !p.Reverse
+			text := "reverse connect to " + p.Name + " off"
+			if on {
+				text = "reverse connect to " + p.Name + " on: it can use this machine's shared devices"
+			}
+			m.busy = true
+			return m, action(text, func() error { return m.api.SetReverse(p.Name, on) })
 		case "u", "delete":
 			m.mode = modeConfirmUnpair
 			return m, nil
@@ -375,22 +392,45 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// connectsIn reports whether peer currently has reverse connections to us.
+func (m Model) connectsIn(peer string) bool {
+	for _, l := range m.status.Links {
+		if l.Direction == "in" && strings.EqualFold(l.Peer, peer) && l.Waiting > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (m Model) focusPair(f int) (Model, tea.Cmd) {
+	if m.focus < len(m.inputs) {
+		m.inputs[m.focus].Blur()
+	}
+	m.focus = (f + pairFields) % pairFields
+	if m.focus < len(m.inputs) {
+		m.inputs[m.focus].Focus()
+		return m, textinput.Blink
+	}
+	return m, nil
+}
+
 func (m Model) pairFormKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "esc":
 		m.mode = modeNormal
 		return m, nil
-	case "tab", "down", "shift+tab", "up":
-		m.inputs[m.focus].Blur()
-		m.focus = 1 - m.focus
-		m.inputs[m.focus].Focus()
-		return m, textinput.Blink
+	case "tab", "down":
+		return m.focusPair(m.focus + 1)
+	case "shift+tab", "up":
+		return m.focusPair(m.focus - 1)
+	case " ", "x":
+		if m.focus == 2 {
+			m.reverse = !m.reverse
+			return m, nil
+		}
 	case "enter":
 		if m.focus == 0 {
-			m.inputs[0].Blur()
-			m.focus = 1
-			m.inputs[1].Focus()
-			return m, textinput.Blink
+			return m.focusPair(1)
 		}
 		addr := strings.TrimSpace(m.inputs[0].Value())
 		code := strings.TrimSpace(m.inputs[1].Value())
@@ -400,11 +440,18 @@ func (m Model) pairFormKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.mode, m.busy = modeNormal, true
 		m.setMsg("pairing with "+addr+"...", false)
-		api := m.api
+		api, reverse := m.api, m.reverse
 		return m, func() tea.Msg {
-			name, err := api.Pair(addr, code)
-			return doneMsg{text: "paired with " + name, err: err}
+			name, err := api.Pair(addr, code, reverse)
+			text := "paired with " + name
+			if reverse {
+				text += "; reverse connect on: " + name + " can use this machine's shared devices"
+			}
+			return doneMsg{text: text, err: err}
 		}
+	}
+	if m.focus >= len(m.inputs) {
+		return m, nil
 	}
 	var cmd tea.Cmd
 	m.inputs[m.focus], cmd = m.inputs[m.focus].Update(k)
@@ -513,6 +560,9 @@ This machine:   s / enter    share or stop sharing the selected device
 Peers:          enter        list what the peer shares
                 a            attach the selected remote device
                 u            unpair the selected peer
+                v            reverse connect on/off (this machine
+                             connects to the peer and lets it use
+                             the devices shared here)
                 esc          back to the peer list
 Attachments:    d            detach
 
@@ -526,7 +576,7 @@ func (m Model) footer() string {
 		if m.remSel {
 			return "a attach   esc back   ? help   q quit"
 		}
-		return "enter list devices   u unpair   p pair   c pairing code   ? help   q quit"
+		return "enter list devices   u unpair   v reverse on/off   p pair   c code   ? help   q quit"
 	case tabAttach:
 		return "d detach   ? help   q quit"
 	}
@@ -534,10 +584,19 @@ func (m Model) footer() string {
 }
 
 func (m Model) viewPairForm() string {
+	box := "[ ]"
+	if m.reverse {
+		box = "[x]"
+	}
+	rev := box + " Reverse connect: the other machine cannot reach this one,\n    so this one connects to it and lets it use the devices shared here"
+	if m.focus == 2 {
+		rev = selStyle.Render(rev)
+	}
 	return boxStyle.Render("Pair with another machine\n\n" +
 		"Address  " + m.inputs[0].View() + "\n" +
 		"Code     " + m.inputs[1].View() + "\n\n" +
-		dimStyle.Render("Get the code on the other machine with c (TUI) or usbbridge pair-code.\nenter to continue, esc to cancel"))
+		rev + "\n\n" +
+		dimStyle.Render("Get the code on the other machine with c (TUI) or usbbridge pair-code.\ntab moves, space ticks the box, enter on the code pairs, esc cancels"))
 }
 
 func (m Model) viewTab() string {
@@ -593,13 +652,19 @@ func (m Model) viewTab() string {
 		}
 		for i, p := range s.Peers {
 			kind := "we use its devices"
-			if p.Addr == "" {
+			switch {
+			case p.Addr == "" && m.connectsIn(p.Name):
+				kind = "both ways (it connects in)"
+			case p.Addr == "":
 				kind = "uses our devices"
-			} else if p.Trusted {
+			case p.Trusted:
 				kind = "both ways"
 			}
 			line := fmt.Sprintf("%-18s %-24s %-19s %s", p.Name, view.Dash(p.Addr), identity.ShortFP(p.FP), kind)
 			b.WriteString(row(i == m.cursor[tabPeers] && !m.remSel, line) + "\n")
+			if lt := view.LinkText(p, s.Links); lt != "" {
+				b.WriteString(dimStyle.Render("    "+trunc(lt, w-6)) + "\n")
+			}
 		}
 		if m.remPeer != "" {
 			b.WriteString("\n" + titleStyle.Render("Shared by "+m.remPeer) + "\n")

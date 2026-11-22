@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -76,9 +77,17 @@ func (f *fakeAPI) Unshare(d string) error                     { f.rec("unshare "
 func (f *fakeAPI) PairCode() (daemon.PairCode, error) {
 	return daemon.PairCode{Code: "7KQD-9MXA-3TRW", Expires: time.Now().Add(10 * time.Minute)}, nil
 }
-func (f *fakeAPI) Pair(addr, code string) (string, error) {
-	f.rec("pair " + addr + " " + code)
+func (f *fakeAPI) Pair(addr, code string, reverse bool) (string, error) {
+	s := "pair " + addr + " " + code
+	if reverse {
+		s += " reverse"
+	}
+	f.rec(s)
 	return "office", f.pairErr
+}
+func (f *fakeAPI) SetReverse(p string, on bool) error {
+	f.rec(fmt.Sprintf("reverse %s %v", p, on))
+	return nil
 }
 func (f *fakeAPI) Unpair(n string) error    { f.rec("unpair " + n); return nil }
 func (f *fakeAPI) Attach(p, d string) error { f.rec("attach " + p + " " + d); return nil }
@@ -219,6 +228,39 @@ func TestPairForm(t *testing.T) {
 	m = drive(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	if f.last() != "pair 10.0.0.5 7kqd9mxa3trw" || m.msg != "paired with office" {
 		t.Fatalf("calls %v msg %q", f.calls, m.msg)
+	}
+}
+
+func TestReversePairAndToggle(t *testing.T) {
+	f := &fakeAPI{}
+	m := start(t, f)
+	m = drive(t, m, keys("p"))
+	for _, r := range "10.0.0.5" {
+		m = drive(t, m, keys(string(r)))
+	}
+	m = drive(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	for _, r := range "7kqd9mxa3trw" {
+		m = drive(t, m, keys(string(r)))
+	}
+	m = drive(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	m = drive(t, m, keys(" "))
+	if !m.reverse || !strings.Contains(m.View(), "[x] Reverse connect") {
+		t.Fatalf("reverse box not ticked:\n%s", m.View())
+	}
+	m = drive(t, m, tea.KeyMsg{Type: tea.KeyShiftTab})
+	m = drive(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if f.last() != "pair 10.0.0.5 7kqd9mxa3trw reverse" {
+		t.Fatalf("calls %v", f.calls)
+	}
+	m = drive(t, m, keys("3"))
+	m = drive(t, m, keys("v")) // homeserver has no address: refused with a reason
+	if !m.msgErr || strings.HasPrefix(f.last(), "reverse") {
+		t.Fatalf("reverse on a peer without address: %q %v", m.msg, f.calls)
+	}
+	m = drive(t, m, keys("j"))
+	m = drive(t, m, keys("v"))
+	if f.last() != "reverse office true" {
+		t.Fatalf("calls %v", f.calls)
 	}
 }
 

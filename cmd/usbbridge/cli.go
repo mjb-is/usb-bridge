@@ -43,7 +43,7 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 			if addr == "" {
 				addr = "(connects to us)"
 			}
-			fmt.Fprintf(tw, "  %s\t%s\t%s\n", pr.Name, addr, identity.ShortFP(pr.FP))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", pr.Name, addr, identity.ShortFP(pr.FP), view.LinkText(pr, s.Links))
 		}
 		fmt.Fprintf(tw, "\nShared devices (%d):\n", len(s.Shares))
 		for _, sh := range s.Shares {
@@ -117,14 +117,47 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		fmt.Printf("Valid until %s, for one use.\n", pc.Expires.Local().Format("15:04:05"))
 		fmt.Printf("On the other machine run:  usbbridge pair <this-host>%s %s\n", portSuffix(s.Listen), pc.Code)
 	case "pair":
-		if err := need(args, 2, "HOST[:PORT] CODE"); err != nil {
+		reverse := false
+		var rest []string
+		for _, a := range args {
+			if a == "--reverse" || a == "-reverse" {
+				reverse = true
+				continue
+			}
+			rest = append(rest, a)
+		}
+		if err := need(rest, 2, "HOST[:PORT] CODE"); err != nil {
 			return err
 		}
-		name, err := c.Pair(args[0], strings.Join(args[1:], ""))
+		name, err := c.Pair(rest[0], strings.Join(rest[1:], ""), reverse)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("Paired with %s. See what it shares: usbbridge remote %s\n", name, name)
+		if reverse {
+			fmt.Printf("Reverse connect is on: this node keeps a connection open to %s, and %s can use\n", name, name)
+			fmt.Println("this node's shared devices through it. See 'usbbridge status'.")
+		}
+	case "reverse":
+		if err := need(args, 2, "PEER on|off"); err != nil {
+			return err
+		}
+		var on bool
+		switch strings.ToLower(args[1]) {
+		case "on":
+			on = true
+		case "off":
+		default:
+			return fmt.Errorf("expected on or off, not %q", args[1])
+		}
+		if err := c.SetReverse(args[0], on); err != nil {
+			return err
+		}
+		if on {
+			fmt.Printf("Reverse connect to %s is on: %s can use this node's shared devices.\n", args[0], args[0])
+		} else {
+			fmt.Printf("Reverse connect to %s is off.\n", args[0])
+		}
 	case "unpair":
 		if err := need(args, 1, "PEER"); err != nil {
 			return err

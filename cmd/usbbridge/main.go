@@ -46,6 +46,13 @@ On the machine that wants to use it:
   attach PEER DEVICE           attach a remote device and keep it attached
   detach PEER DEVICE           detach it and stop reconnecting
 
+When the machine with the device cannot accept connections (behind NAT,
+on a mobile network), pair from it instead and add --reverse:
+  pair HOST[:PORT] CODE --reverse
+                               pair with HOST and keep a connection open to
+                               it, so HOST can use the devices shared here
+  reverse PEER on|off          turn that on or off for an existing peer
+
 Other:
   unpair PEER                  forget a peer
   service install|uninstall|start|stop

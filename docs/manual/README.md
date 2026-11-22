@@ -8,6 +8,8 @@
    * [Desktop app](gui.md) (Windows and Linux)
    * [Terminal UI](tui.md) (`usbbridge tui`, also over SSH)
    * [Command reference](commands.md): every `usbbridge` command and option.
+   * [Reverse connect](reverse-connect.md): when the machine with the device
+     cannot accept connections (4G, CGNAT, no port forward).
 4. [Configuration](configuration.md): `config.json`, ports, link timeout, files.
 5. [Security](security.md): pairing, trust, keys, what is exposed.
 6. [Devices and links](devices.md): what works well remotely, and on which links.

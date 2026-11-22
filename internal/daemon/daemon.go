@@ -62,6 +62,8 @@ type Daemon struct {
 	sessions map[*session]struct{}  // export sessions in progress
 	attach   map[string]*attachLoop // keyed by peer|device
 	perIP    map[string]int         // pre-auth connections per remote IP
+	standby  map[string][]*standby  // reverse: idle connections peers opened to us, by fingerprint
+	offers   map[string]*offerLoop  // reverse: loops keeping connections open to peers, by fingerprint
 	ln       net.Listener
 	runCtx   context.Context // lives as long as Run; attachment loops hang off it
 }
@@ -84,6 +86,8 @@ func New(store *config.Store, id *identity.Identity, host HostBackend, client Cl
 		sessions: map[*session]struct{}{},
 		attach:   map[string]*attachLoop{},
 		perIP:    map[string]int{},
+		standby:  map[string][]*standby{},
+		offers:   map[string]*offerLoop{},
 	}
 }
 
@@ -111,6 +115,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	go d.reconcileLoop(ctx)
 	d.syncAttachments()
+	d.syncOffers()
 
 	go func() {
 		<-ctx.Done()
@@ -191,15 +196,28 @@ func (d *Daemon) stopAll() {
 		loops = append(loops, l)
 	}
 	d.attach = map[string]*attachLoop{}
+	offers := make([]*offerLoop, 0, len(d.offers))
+	for _, o := range d.offers {
+		offers = append(offers, o)
+	}
+	d.offers = map[string]*offerLoop{}
 	d.mu.Unlock()
 	d.syncMu.Unlock()
 	for _, l := range loops {
 		l.stop()
 	}
+	for _, o := range offers {
+		o.stop()
+	}
 }
 
 func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
-	defer c.Close()
+	keep := false // true once the connection is handed over as a reverse standby
+	defer func() {
+		if !keep {
+			c.Close()
+		}
+	}()
 	preAuthHeld := true
 	defer func() {
 		if preAuthHeld {
@@ -248,6 +266,26 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 		reply(wire.Reply{Err: "this node is not paired with " + cfg.Name})
 		return
 	}
+	// Authorised: a long-lived connection gives its pre-auth slot back.
+	authorised := func() {
+		if preAuthHeld {
+			d.releasePreAuth(ip)
+			preAuthHeld = false
+		}
+	}
+	if h.Op == wire.OpOffer {
+		// The peer connects out to us so we can reach its shares through it.
+		// The connection is ours to keep (or close) from here on.
+		authorised()
+		keep = d.holdStandby(ctx, c, peer, remote, reply)
+		return
+	}
+	d.serveOp(ctx, c, h, peer, remote, reply, authorised)
+}
+
+// serveOp answers one request from an authenticated peer: on a connection the
+// peer opened to us, or on a standby connection we opened to it (reverse).
+func (d *Daemon) serveOp(ctx context.Context, c *tls.Conn, h wire.Hello, peer config.Peer, remote string, reply func(wire.Reply) error, authorised func()) {
 	switch h.Op {
 	case wire.OpList:
 		devs, err := d.sharedFor(peer)
@@ -268,9 +306,7 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 			return
 		}
 		defer func() { <-d.sessSlot }()
-		// Authorised: give the pre-auth slot back for the long-lived session.
-		d.releasePreAuth(ip)
-		preAuthHeld = false
+		authorised()
 		if err := reply(wire.Reply{OK: true}); err != nil {
 			return
 		}
@@ -812,18 +848,39 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 	}
 }
 
-// dialPeer opens a tunnel to a paired peer.
+// dialPeer opens a tunnel to a paired peer. A standby connection the peer
+// opened to us (reverse connect) is used first; otherwise the peer's address
+// is dialled. A peer without an address can only be reached through standby
+// connections, so wait a little for one to arrive.
 func (d *Daemon) dialPeer(ctx context.Context, name string) (*tls.Conn, config.Peer, error) {
 	cfg := d.Store.Get()
 	p, ok := cfg.PeerByName(name)
 	if !ok {
 		return nil, p, fmt.Errorf("no paired peer %q", name)
 	}
-	if p.Addr == "" {
-		return nil, p, fmt.Errorf("peer %q has no address (it paired with us, not the other way round)", name)
+	if c := d.takeStandby(p.FP); c != nil {
+		return c, p, nil
 	}
-	c, err := wire.Dial(ctx, p.Addr, wire.ClientTLS(d.ID, p.FP))
-	return c, p, err
+	if p.Addr != "" {
+		c, err := wire.Dial(ctx, p.Addr, wire.ClientTLS(d.ID, p.FP))
+		return c, p, err
+	}
+	wait := time.NewTimer(standbyWait)
+	defer wait.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, p, ctx.Err()
+		case <-wait.C:
+			return nil, p, fmt.Errorf("%s is not connected: it has no address here, so it must connect to this node (on %s: usbbridge reverse %s on)", p.Name, p.Name, cfg.Name)
+		case <-tick.C:
+			if c := d.takeStandby(p.FP); c != nil {
+				return c, p, nil
+			}
+		}
+	}
 }
 
 // RemoteList asks a peer for the devices it shares with us.
@@ -889,8 +946,11 @@ func (d *Daemon) attachFor(ctx context.Context, self *attachLoop, peer, device s
 func (d *Daemon) IssuePairCode() (string, time.Time, error) { return d.codes.Issue() }
 
 // Pair connects to addr and pairs using code. It returns the peer's name.
-// The other node will trust us; we do not trust it automatically.
-func (d *Daemon) Pair(ctx context.Context, addr, code string) (string, error) {
+// The other node will trust us; we do not trust it automatically, unless
+// reverse is set: then this node keeps connections open to the peer so the
+// peer can use this node's shares without being able to reach it, and trusts
+// it as if it had paired with a code from here.
+func (d *Daemon) Pair(ctx context.Context, addr, code string, reverse bool) (string, error) {
 	if pairing.Normalize(code) == "" {
 		return "", errors.New("that does not look like a pairing code (expected XXXX-XXXX-XXXX)")
 	}
@@ -924,27 +984,61 @@ func (d *Daemon) Pair(ctx context.Context, addr, code string) (string, error) {
 		for i := range cfg.Peers {
 			if cfg.Peers[i].FP == serverFP {
 				cfg.Peers[i].Name, cfg.Peers[i].Addr = r.Name, addr
+				if reverse {
+					cfg.Peers[i].Reverse, cfg.Peers[i].Trusted = true, true
+				}
 				return nil
 			}
 		}
-		cfg.Peers = append(cfg.Peers, config.Peer{Name: r.Name, FP: serverFP, Addr: addr})
+		cfg.Peers = append(cfg.Peers, config.Peer{Name: r.Name, FP: serverFP, Addr: addr, Reverse: reverse, Trusted: reverse})
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	d.Log.Info("paired", "peer", r.Name, "addr", addr, "fingerprint", identity.ShortFP(serverFP))
+	d.Log.Info("paired", "peer", r.Name, "addr", addr, "fingerprint", identity.ShortFP(serverFP), "reverse", reverse)
+	d.syncOffers()
 	return r.Name, nil
+}
+
+// SetReverse turns reverse connect to a peer on or off. On keeps connections
+// open to the peer so it can use this node's shares, and trusts it; off stops
+// connecting out but leaves the trust (unpair to remove that).
+func (d *Daemon) SetReverse(name string, on bool) error {
+	err := d.Store.Update(func(cfg *config.Config) error {
+		for i := range cfg.Peers {
+			p := &cfg.Peers[i]
+			if !strings.EqualFold(p.Name, name) {
+				continue
+			}
+			if on && p.Addr == "" {
+				return fmt.Errorf("no address for %s: this node can only connect out to a peer it paired with ('usbbridge pair HOST CODE --reverse')", p.Name)
+			}
+			p.Reverse = on
+			if on {
+				p.Trusted = true
+			}
+			return nil
+		}
+		return fmt.Errorf("no paired peer %q", name)
+	})
+	if err != nil {
+		return err
+	}
+	d.syncOffers()
+	return nil
 }
 
 // Unpair forgets a peer, removes it from allow lists, drops attachments to it
 // and ends sessions it holds.
 func (d *Daemon) Unpair(ctx context.Context, name string) error {
+	var fp string
 	err := d.Store.Update(func(cfg *config.Config) error {
 		p, ok := cfg.PeerByName(name)
 		if !ok {
 			return fmt.Errorf("no paired peer %q", name)
 		}
+		fp = p.FP
 		peers := cfg.Peers[:0]
 		for _, q := range cfg.Peers {
 			if q.FP != p.FP {
@@ -980,6 +1074,8 @@ func (d *Daemon) Unpair(ctx context.Context, name string) error {
 		return err
 	}
 	d.syncAttachments()
+	d.syncOffers()
+	d.dropStandby(fp)
 	d.enforceSessions()
 	return nil
 }

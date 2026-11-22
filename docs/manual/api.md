@@ -27,7 +27,9 @@ body returns `{"ok": true}`. Request bodies reject unknown fields.
   "listen": "[::]:3241",
   "version": "0.1.0",
   "shares": [{"device": "10c4:ea60:1c28...", "allow": ["homeserver"]}],
-  "peers": [{"name": "homeserver", "fingerprint": "sha256:...", "addr": "", "trusted": true}],
+  "peers": [{"name": "homeserver", "fingerprint": "sha256:...", "addr": "", "trusted": true},
+            {"name": "office", "fingerprint": "sha256:...", "addr": "office.example.org:3241", "trusted": true, "reverse": true}],
+  "links": [{"peer": "office", "direction": "out", "waiting": 2}],
   "attachments": [{
     "peer": "office-pc", "device": "046d:c52b", "state": "attached",
     "where": "vhci port 2 (local busid 5-1)", "last_error": "",
@@ -41,6 +43,11 @@ body returns `{"ok": true}`. Request bodies reject unknown fields.
 
 `attachments[].state`: `starting`, `connecting`, `attached`, `waiting`
 (see `last_error`), `lost`, `detached`.
+
+`links` describes [reverse connect](reverse-connect.md): `direction` is
+`out` when this node connects to the peer and `in` when the peer connects
+here; `waiting` is the number of idle connections open now (0 with a
+`last_error` while it cannot connect).
 
 ## GET /local
 
@@ -86,10 +93,19 @@ No body. Returns `{"code": "7KQD-9MXA-3TRW", "expires": "2026-11-21T07:15:53Z"}`
 ## POST /pair
 
 ```json
-{"addr": "loft-pi.local:3241", "code": "7KQD-9MXA-3TRW"}
+{"addr": "loft-pi.local:3241", "code": "7KQD-9MXA-3TRW", "reverse": false}
 ```
 
 Returns `{"name": "loft-pi"}`. May take a few seconds (it connects to the peer).
+`reverse` (optional) turns on reverse connect to the new peer.
+
+## POST /reverse
+
+```json
+{"name": "loft-pi", "on": true}
+```
+
+Turns reverse connect to a peer on or off.
 
 ## POST /unpair
 

@@ -39,6 +39,10 @@ type Peer struct {
 	// peers that paired with a code it issued; pairing outwards does not give
 	// the other side access to this node's devices.
 	Trusted bool `json:"trusted,omitempty"`
+	// Reverse makes this node keep connections open to the peer (at Addr) so
+	// the peer can use this node's shares even though it cannot reach this
+	// node: for a machine behind NAT or a mobile connection.
+	Reverse bool `json:"reverse,omitempty"`
 }
 
 // Attachment is a remote device this node wants attached locally.

@@ -39,6 +39,23 @@ use its shares that have no allow list. Pairing does **not** give the issuing
 node access to the other node's devices. To allow that, pair in the other
 direction too, or share with `--allow <name>`.
 
+The exception is **reverse connect** (`pair ... --reverse` or
+`reverse PEER on`). There the node with the devices pairs outwards because it
+cannot be reached, and asks for the other node to use its devices: so it also
+trusts that node. `reverse PEER off` stops connecting out but keeps the
+trust; `unpair` removes both.
+
+## Reverse connect
+
+With reverse connect the node with the devices opens the connections, but
+nothing else changes: the same TLS 1.3 with pinned keys (the connecting node
+checks the other node's key, the other node checks it is a paired peer), the
+same requests and the same access checks for every list and attach. A node
+accepts reverse connections only from paired peers, holds at most 4 idle
+ones per peer (64 in total) and replaces the oldest when a peer opens more.
+The node with the devices answers requests on those connections only while
+reverse connect to that peer is on.
+
 ## Access to devices
 
 * A device is only offered to a peer if it is shared and the peer is trusted
@@ -52,9 +69,9 @@ direction too, or share with `--allow <name>`.
 
 ## What is exposed
 
-* **TCP 3241** on the sharing node. Before a peer proves who it is, the
-  daemon limits unauthenticated connections (32 in total, 8 per address,
-  10 seconds each).
+* **TCP 3241** on the sharing node (on the using node instead, with reverse
+  connect). Before a peer proves who it is, the daemon limits unauthenticated
+  connections (32 in total, 8 per address, 10 seconds each).
 * **The control socket**: root, or members of the `usb-bridge` group on
   Linux; Administrators and SYSTEM on Windows. Anyone who can use it can
   share and attach devices, so add only trusted local users to the group.

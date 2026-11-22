@@ -45,14 +45,16 @@ systemd unit installed by `install.sh`.
 
 A full-screen terminal interface: tabs for Overview, This machine (share and
 unshare with `s`), Peers (list a peer's devices with `enter`, attach with
-`a`, unpair with `u`) and Attachments (detach with `d`). `c` shows a pairing
+`a`, unpair with `u`, reverse connect on or off with `v`) and Attachments
+(detach with `d`). `c` shows a pairing
 code, `p` pairs with another machine, `?` lists all keys, `q` quits. It
 refreshes every two seconds and works over SSH. See [Terminal UI](tui.md).
 
 ### `status`
 
-This node's name, key fingerprint, listen address, peers, shared devices,
-devices in use by peers, and attachments with their state:
+This node's name, key fingerprint, listen address, peers (with the state of
+any [reverse connect](reverse-connect.md) link), shared devices, devices in
+use by peers, and attachments with their state:
 
 | State | Meaning |
 |---|---|
@@ -90,10 +92,22 @@ cancels the previous one.
 
 ## On the machine that wants to use a device
 
-### `pair HOST[:PORT] CODE`
+### `pair HOST[:PORT] CODE [--reverse]`
 
 Pairs with the node at `HOST` using a code it issued. The other node will
 trust this one. Spaces, dashes and letter case in the code do not matter.
+
+With `--reverse` (run on the machine **with** the device, when it cannot
+accept connections): this node also keeps connections open to `HOST`, so
+`HOST` can use the devices shared here, and trusts it. See
+[Reverse connect](reverse-connect.md).
+
+### `reverse PEER on|off`
+
+Turns reverse connect to `PEER` on or off on the machine with the device.
+`PEER` must be one this node paired to (it needs the address). `on` also
+trusts `PEER`; `off` stops new connections but leaves the trust and any
+device in use. See [Reverse connect](reverse-connect.md).
 
 ### `remote PEER`
 

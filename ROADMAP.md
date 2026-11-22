@@ -3,6 +3,8 @@
 Rough order. Nothing here is promised; it is the plan.
 
 ## Done recently
+- **Reverse connect**: the machine with the device connects out, so only one
+  side needs to accept connections (4G/CGNAT sites work without a VPN).
 - **Terminal UI** (`usbbridge tui`).
 - **Desktop app** for Windows and Linux (`usbbridge-gui`).
 
@@ -17,8 +19,11 @@ Rough order. Nothing here is promised; it is the plan.
   usbip-win2 / usbipd-win prerequisites.
 - Discovery of machines on the local network (mDNS), so pairing does not
   need an address.
-- Direct connections across the internet without a VPN: QUIC with NAT hole
-  punching, and a small self-hostable relay for networks where that fails.
+- Connections where **neither** side can accept one (both behind CGNAT): QUIC
+  with NAT hole punching, a meeting point so the two find each other, and a
+  small self-hostable relay for networks where hole punching fails.
+- Option to accept only already paired keys on the internet-facing port
+  (listen for pairing only while a code is active).
 - Per-device "works well remotely" hints (fine: dongles, serial, printers;
   warn: webcams and storage over slow links).
 - Storage shared as a network block device (NBD/iSCSI) instead of raw USB,

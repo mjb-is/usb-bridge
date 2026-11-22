@@ -44,6 +44,18 @@ use which device. usb-bridge adds those around it.
 Bytes after the handshake are copied, never parsed, so every USB device class
 works the same way.
 
+### Reverse connect
+
+With [reverse connect](reverse-connect.md) the sharing node opens the TCP
+and TLS connection instead (pinning the using node's key) and sends the
+operation `offer`. The using node checks it is a paired peer, answers, and
+keeps the connection idle in a small pool, reading from it only to notice if
+it dies. When it needs that peer (to list or attach), it takes a connection
+from the pool and runs steps 2 to 5 on it exactly as above, in the same
+direction as usual: it sends the operation line, the sharing node answers.
+The sharing node keeps two idle connections per peer and opens a new one as
+soon as one is used.
+
 ## Staying attached
 
 * The using node keeps a loop per attachment: connect, attach, wait, and on
@@ -62,7 +74,7 @@ works the same way.
 |---|---|
 | `internal/usbip` | USB/IP handshake messages |
 | `internal/linuxusb` | sysfs: device list, usbip-host bind/export, vhci attach |
-| `internal/daemon` | the node: listener, sessions, attachments, control API, backends |
+| `internal/daemon` | the node: listener, sessions, attachments, reverse connect, control API, backends |
 | `internal/wire` | tunnel framing, TLS settings, socket options |
 | `internal/pairing` | pairing codes and proofs |
 | `internal/identity` | node key and certificate |

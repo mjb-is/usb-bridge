@@ -13,6 +13,14 @@ All notable changes are recorded here. The format follows
   peers must pair with it again.
 
 ### Added
+- Reverse connect, for a machine with devices that cannot accept connections
+  (4G/CGNAT, no port forward): `pair HOST CODE --reverse` and
+  `reverse PEER on|off`. It keeps two idle TLS connections open to the peer,
+  which uses them exactly like connections it opened itself. Same pinning,
+  access checks and link timeout; status, TUI (`v`, tick box in the pair
+  form) and desktop app (Reverse button and tick box) show the link state.
+  Control API: `POST /reverse`, `reverse` in `POST /pair`, `links` in
+  `GET /status`.
 - Licensed under GPL-3.0-or-later.
 - Desktop app `usbbridge-gui` for Windows and Linux (Wails): overview, local
   devices with share/unshare, peers with remote devices and attach,

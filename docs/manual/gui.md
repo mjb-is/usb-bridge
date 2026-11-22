@@ -33,7 +33,9 @@ service, and check the group membership or Administrator rights.
 * **Peers**: the machines paired with this one, and how ("Uses this
   machine's devices", "This machine uses its devices", "Both ways"). Choose
   one to see what it shares with you and **Attach** a device. **Unpair**
-  forgets it.
+  forgets it. **Reverse: on / off** (for machines this one paired to)
+  switches [reverse connect](reverse-connect.md), and a line under the peer
+  shows the state of its reverse link.
 * **Attachments**: devices from other machines kept plugged into this
   computer, their state (attached, waiting with the reason, reconnecting) and
   **Detach**.
@@ -47,6 +49,10 @@ service, and check the group membership or Administrator rights.
 * **Show pairing code** (bottom left) on the computer that will share.
 * **Pair with a machine** on the computer that will use the devices: enter
   the other computer's name or address and the code.
+* If it is the other way round (this computer has the devices but the other
+  computer cannot connect to it, for example on a 4G connection), pair from
+  this computer and tick **Reverse connect**. See
+  [Reverse connect](reverse-connect.md).
 
 See [Security](security.md) for what pairing allows.
 
