@@ -17,6 +17,19 @@ Rough order. Nothing here is promised; it is the plan.
 ## Next
 - Packages: `.deb`, `.rpm`, Windows installer (MSI) that also installs the
   usbip-win2 / usbipd-win prerequisites.
+- **Home Assistant OS add-on**, so a Home Assistant VM can use a Zigbee or
+  Z-Wave stick plugged into another machine and still live migrate between
+  Proxmox nodes (USB passthrough pins a VM to one host). Needs a privileged
+  add-on with the daemon, the HAOS kernel's USB/IP client module (vhci-hcd)
+  and a small settings page for pairing. HAOS 18.4 builds `CONFIG_USBIP_VHCI_HCD`
+  and `CONFIG_USBIP_HOST` as modules (8 ports) and ships the usbip tools, so
+  the add-on needs `kernel_modules: true` to load them.
+- Coral USB accelerator test, after the remote site trial: it changes USB ID when its
+  firmware loads (so the share must follow the new ID), and every detection
+  is several round trips. Measure Frigate inference time on the LAN and over
+  the internet against a local Coral before recommending it.
+- Prove live migration of a VM using an attached device (expected to behave
+  like a short link pause, which is already tested).
 - Discovery of machines on the local network (mDNS), so pairing does not
   need an address.
 - Connections where **neither** side can accept one (both behind CGNAT): QUIC
