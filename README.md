@@ -30,6 +30,9 @@ the operating systems already have, and adds what they lack:
   connections (4G, CGNAT, no port forward), [reverse connect](docs/manual/reverse-connect.md)
   has it connect out instead, so only one side needs an open port.
 * **Linux and Windows**, x86-64 and arm64 (Raspberry Pi), sharing or using.
+* **Home Assistant app.** Home Assistant OS can use a Zigbee or Z-Wave stick
+  plugged into another machine, so a Home Assistant VM needs no USB
+  passthrough ([Home Assistant](docs/manual/home-assistant.md)).
 
 > **Status: early development (0.1.0-dev).** It works and is tested (see
 > [docs/TESTING.md](docs/TESTING.md)), but the command line and config may

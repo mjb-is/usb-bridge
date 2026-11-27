@@ -6,6 +6,10 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Linux: devices attached from another machine are no longer listed as local
+  devices that could be shared (sharing one would loop it back).
+
 ### Changed
 - Node keys are ECDSA P-256 (were Ed25519), so small devices such as an
   ESP32-S3 can take part. Other key types are refused. A node started with an
@@ -13,6 +17,13 @@ All notable changes are recorded here. The format follows
   peers must pair with it again.
 
 ### Added
+- Web interface: `daemon --web ADDR [--web-allow IP,..]` serves the desktop
+  app's screens in a browser (only to loopback and the allowed addresses).
+  The desktop app and the web page share one front end (`internal/ui`).
+- Home Assistant app (separate repository `usb-bridge-ha`): the node runs in
+  Home Assistant OS, with its page in the sidebar through ingress. It loads
+  the USB/IP drivers and remounts `/sys` writable, so it works with
+  Protection mode on and without full access.
 - Reverse connect, for a machine with devices that cannot accept connections
   (4G/CGNAT, no port forward): `pair HOST CODE --reverse` and
   `reverse PEER on|off`. It keeps two idle TLS connections open to the peer,

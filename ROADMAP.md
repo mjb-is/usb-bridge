@@ -3,6 +3,9 @@
 Rough order. Nothing here is promised; it is the plan.
 
 ## Done recently
+- **Home Assistant app** (`usb-bridge-ha`): the desktop app's screens in the
+  Home Assistant sidebar; attach and share on Home Assistant OS, so a Home
+  Assistant VM no longer needs USB passthrough and can move between hosts.
 - **Reverse connect**: the machine with the device connects out, so only one
   side needs to accept connections (4G/CGNAT sites work without a VPN).
 - **Terminal UI** (`usbbridge tui`).
@@ -17,13 +20,10 @@ Rough order. Nothing here is promised; it is the plan.
 ## Next
 - Packages: `.deb`, `.rpm`, Windows installer (MSI) that also installs the
   usbip-win2 / usbipd-win prerequisites.
-- **Home Assistant OS add-on**, so a Home Assistant VM can use a Zigbee or
-  Z-Wave stick plugged into another machine and still live migrate between
-  Proxmox nodes (USB passthrough pins a VM to one host). Needs a privileged
-  add-on with the daemon, the HAOS kernel's USB/IP client module (vhci-hcd)
-  and a small settings page for pairing. HAOS 18.4 builds `CONFIG_USBIP_VHCI_HCD`
-  and `CONFIG_USBIP_HOST` as modules (8 ports) and ships the usbip tools, so
-  the add-on needs `kernel_modules: true` to load them.
+- **Home Assistant app: publish it.** Built and tested as a local app
+  (repository `usb-bridge-ha`); next: prebuilt images on a registry so it
+  installs from a repository URL, an icon, and a test with a real Zigbee
+  coordinator in Zigbee2MQTT and ZHA.
 - Coral USB accelerator test, after the remote site trial: it changes USB ID when its
   firmware loads (so the share must follow the new ID), and every detection
   is several round trips. Measure Frigate inference time on the LAN and over

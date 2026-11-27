@@ -48,6 +48,26 @@ func fakeTree(t *testing.T) *Sysfs {
 	return &Sysfs{Root: root}
 }
 
+// A device attached from another machine sits below vhci_hcd and must not be
+// offered for sharing (sharing it again would loop it back over the network).
+func TestDevicesSkipsAttached(t *testing.T) {
+	s := fakeTree(t)
+	vdev := filepath.Join(s.Root, "devices/platform/vhci_hcd.0/usb9/9-1")
+	for k, v := range map[string]string{"busnum": "9\n", "devnum": "2\n", "speed": "480\n", "idVendor": "46f4\n",
+		"idProduct": "0001\n", "bcdDevice": "0000\n", "bDeviceClass": "00\n", "bDeviceSubClass": "00\n",
+		"bDeviceProtocol": "00\n", "bConfigurationValue": "1\n", "bNumConfigurations": "1\n"} {
+		mk(t, filepath.Join(vdev, k), v)
+	}
+	os.Symlink(vdev, filepath.Join(s.Root, "bus/usb/devices", "9-1"))
+	devs, err := s.Devices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 1 || devs[0].BusID != "3-1" {
+		t.Fatalf("want only 3-1, got %+v", devs)
+	}
+}
+
 func TestDevices(t *testing.T) {
 	s := fakeTree(t)
 	devs, err := s.Devices()

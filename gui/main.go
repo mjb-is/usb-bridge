@@ -3,7 +3,6 @@
 package main
 
 import (
-	"embed"
 	"flag"
 	"fmt"
 	"os"
@@ -13,10 +12,8 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 
 	"github.com/mjb-is/usb-bridge/internal/paths"
+	"github.com/mjb-is/usb-bridge/internal/ui"
 )
-
-//go:embed all:frontend
-var assets embed.FS
 
 var version = "dev"
 
@@ -34,7 +31,7 @@ func main() {
 		Height:           720,
 		MinWidth:         820,
 		MinHeight:        520,
-		AssetServer:      &assetserver.Options{Assets: assets},
+		AssetServer:      &assetserver.Options{Assets: ui.Frontend()},
 		BackgroundColour: &options.RGBA{R: 246, G: 247, B: 249, A: 255},
 		OnStartup:        app.startup,
 		Bind:             []interface{}{app},

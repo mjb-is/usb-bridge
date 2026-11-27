@@ -24,7 +24,7 @@ Wherever a command takes `DEVICE`, you can write:
 
 ## Running the node
 
-### `daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug]`
+### `daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug] [--web ADDR [--web-allow IP,..]]`
 
 Runs the node in the foreground. Normally started by the service.
 
@@ -34,6 +34,8 @@ Runs the node in the foreground. Normally started by the service.
 | `--name NAME` | Node name on first start (default: host name). Letters, digits, `.`, `_`, `-`; up to 63 characters. |
 | `--link-timeout SECONDS` | How long a stalled link is kept before reconnecting (20 to 900, default 120). Saved. |
 | `--debug` | More detailed log. |
+| `--web ADDR` | Also serve the web interface (the desktop app's screens in a browser) on this address, for example `127.0.0.1:8099`. Used by the [Home Assistant app](home-assistant.md). Not saved. |
+| `--web-allow IP,..` | Addresses allowed to use the web interface besides loopback. Everything else gets "forbidden". The web interface controls the node fully, so never allow addresses you do not trust; put it behind something that logs users in (as Home Assistant does). |
 
 ### `service install | uninstall | start | stop` (Windows)
 

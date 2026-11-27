@@ -118,6 +118,9 @@ func (s *Sysfs) Devices() ([]LocalDevice, error) {
 		if err != nil {
 			continue // device vanished mid-scan or is half initialised
 		}
+		if strings.Contains(d.Path, "/vhci_hcd.") {
+			continue // attached from another machine: not ours to share
+		}
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].BusID < out[j].BusID })

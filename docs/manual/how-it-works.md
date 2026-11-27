@@ -79,4 +79,7 @@ soon as one is used.
 | `internal/pairing` | pairing codes and proofs |
 | `internal/identity` | node key and certificate |
 | `internal/config` | config file |
-| `cmd/usbbridge` | command line, daemon start-up, Windows service |
+| `internal/ui` | the graphical front end (HTML, CSS, JavaScript) and the methods it calls, shared by the desktop app (Wails bindings) and the web interface (`POST api/<Method>`) |
+| `internal/client`, `internal/view` | control API client and the display strings the CLI, TUI and GUI share |
+| `cmd/usbbridge` | command line, daemon start-up (and `--web`), Windows service |
+| `gui` | the desktop app: a Wails window around `internal/ui` |

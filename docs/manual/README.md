@@ -4,6 +4,7 @@
 2. Installing
    * [Linux](install-linux.md) (including Raspberry Pi)
    * [Windows](install-windows.md)
+   * [Home Assistant](home-assistant.md): the usb-bridge app for Home Assistant OS
 3. Using it
    * [Desktop app](gui.md) (Windows and Linux)
    * [Terminal UI](tui.md) (`usbbridge tui`, also over SSH)

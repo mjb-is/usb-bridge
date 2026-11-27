@@ -19,6 +19,7 @@ import (
 	"github.com/mjb-is/usb-bridge/internal/daemon"
 	"github.com/mjb-is/usb-bridge/internal/identity"
 	"github.com/mjb-is/usb-bridge/internal/paths"
+	"github.com/mjb-is/usb-bridge/internal/ui"
 	"github.com/mjb-is/usb-bridge/internal/wire"
 )
 
@@ -30,7 +31,9 @@ Usage: usbbridge [--dir DIR] <command> [arguments]
 
 Run on every machine:
   daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug]
-                               run the node (normally started as a service)
+         [--web ADDR [--web-allow IP,..]]
+                               run the node (normally started as a service);
+                               --web also serves the web interface
   status                       this node, its peers, shares and attachments
   tui                          full-screen terminal interface
 
@@ -120,6 +123,8 @@ func runDaemon(p paths.Paths, args []string) error {
 	name := fs.String("name", "", "node name on first run (default: host name)")
 	debug := fs.Bool("debug", false, "debug logging")
 	linkTimeout := fs.Int("link-timeout", 0, "seconds a stalled link is kept before reconnecting (default 120; saved)")
+	web := fs.String("web", "", "also serve the web interface on this address (for example 127.0.0.1:8099)")
+	webAllow := fs.String("web-allow", "", "comma separated addresses, besides loopback, allowed to use the web interface")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -194,6 +199,15 @@ func runDaemon(p paths.Paths, args []string) error {
 				log.Error("control API", "err", err)
 			}
 		}()
+		if *web != "" {
+			app := ui.New(p.Socket)
+			app.NoDaemon = "The usb-bridge service is starting or has stopped. Check the log."
+			go func() {
+				if err := ui.Serve(ctx, *web, strings.Split(*webAllow, ","), app, log); err != nil {
+					log.Error("web interface", "err", err)
+				}
+			}()
+		}
 		err = d.Run(ctx)
 		if err != nil {
 			log.Error("daemon stopped", "err", err)
