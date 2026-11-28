@@ -1,0 +1,263 @@
+// Node key, certificate, fingerprints, pairing codes and proofs.
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "mbedtls/asn1.h"
+#include "mbedtls/ecp.h"
+#include "mbedtls/md.h"
+#include "mbedtls/oid.h"
+#include "mbedtls/sha256.h"
+#include "mbedtls/x509_crt.h"
+#include "psa/crypto.h"
+#include "ub_pairing.h"
+
+// ---- random numbers ----
+
+static pthread_mutex_t rng_lock = PTHREAD_MUTEX_INITIALIZER;
+static mbedtls_entropy_context entropy;
+static mbedtls_ctr_drbg_context drbg;
+static int rng_ready;
+
+int ub_rng_init(void)
+{
+    pthread_mutex_lock(&rng_lock);
+    int ret = 0;
+    if (!rng_ready) {
+        mbedtls_entropy_init(&entropy);
+        mbedtls_ctr_drbg_init(&drbg);
+        static const char pers[] = "usb-bridge-esp32";
+        ret = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy, (const unsigned char *)pers,
+                                    sizeof(pers) - 1);
+        if (ret == 0) {
+            // TLS 1.3 in mbedTLS 3.x runs on PSA crypto.
+            ret = psa_crypto_init() == PSA_SUCCESS ? 0 : -1;
+        }
+        rng_ready = ret == 0;
+    }
+    pthread_mutex_unlock(&rng_lock);
+    return ret;
+}
+
+int ub_rng(void *ctx, unsigned char *out, size_t len)
+{
+    (void)ctx;
+    pthread_mutex_lock(&rng_lock);
+    int ret = mbedtls_ctr_drbg_random(&drbg, out, len);
+    pthread_mutex_unlock(&rng_lock);
+    return ret;
+}
+
+// ---- fingerprints ----
+
+void ub_fp_from_spki(const uint8_t *spki, size_t len, char out[UB_FP_LEN])
+{
+    static const char hex[] = "0123456789abcdef";
+    uint8_t sum[32];
+    mbedtls_sha256(spki, len, sum, 0);
+    memcpy(out, "sha256:", 7);
+    for (int i = 0; i < 32; i++) {
+        out[7 + 2 * i] = hex[sum[i] >> 4];
+        out[8 + 2 * i] = hex[sum[i] & 15];
+    }
+    out[7 + 64] = 0;
+}
+
+void ub_short_fp(const char *fp, char out[20])
+{
+    const char *h = strncmp(fp, "sha256:", 7) == 0 ? fp + 7 : fp;
+    size_t n = strnlen(h, 16);
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (i > 0 && i % 4 == 0) {
+            out[o++] = '-';
+        }
+        out[o++] = h[i];
+    }
+    out[o] = 0;
+}
+
+// ---- identity ----
+
+static int is_p256(mbedtls_pk_context *pk)
+{
+    return mbedtls_pk_get_type(pk) == MBEDTLS_PK_ECKEY &&
+           mbedtls_ecp_keypair_get_group_id(mbedtls_pk_ec(*pk)) == MBEDTLS_ECP_DP_SECP256R1;
+}
+
+int ub_identity_generate(ub_identity_t *id)
+{
+    memset(id, 0, sizeof(*id));
+    mbedtls_pk_init(&id->key);
+    mbedtls_x509_crt_init(&id->cert);
+    int ret = mbedtls_pk_setup(&id->key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
+    if (ret != 0) {
+        return ret;
+    }
+    return mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(id->key), ub_rng, NULL);
+}
+
+int ub_identity_load_key(ub_identity_t *id, const uint8_t *der, size_t len)
+{
+    memset(id, 0, sizeof(*id));
+    mbedtls_pk_init(&id->key);
+    mbedtls_x509_crt_init(&id->cert);
+    int ret = mbedtls_pk_parse_key(&id->key, der, len, NULL, 0, ub_rng, NULL);
+    if (ret != 0) {
+        return ret;
+    }
+    if (!is_p256(&id->key)) {
+        return MBEDTLS_ERR_PK_KEY_INVALID_FORMAT;
+    }
+    return 0;
+}
+
+int ub_identity_key_der(ub_identity_t *id, uint8_t *out, size_t cap)
+{
+    int n = mbedtls_pk_write_key_der(&id->key, out, cap);
+    if (n <= 0) {
+        return n < 0 ? n : -1;
+    }
+    // mbedTLS writes at the end of the buffer.
+    memmove(out, out + cap - (size_t)n, (size_t)n);
+    return n;
+}
+
+int ub_identity_make_cert(ub_identity_t *id, const char *name)
+{
+    mbedtls_x509write_cert w;
+    mbedtls_x509write_crt_init(&w);
+    mbedtls_x509_crt_free(&id->cert);
+    mbedtls_x509_crt_init(&id->cert);
+    char dn[128];
+    snprintf(dn, sizeof(dn), "CN=%s,O=usb-bridge node", name);
+    uint8_t serial[15];
+    int ret = ub_rng(NULL, serial, sizeof(serial));
+    serial[0] &= 0x7f; // positive
+    serial[0] |= 0x01; // and no leading zero byte
+    if (ret == 0) {
+        mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3);
+        mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
+        mbedtls_x509write_crt_set_subject_key(&w, &id->key);
+        mbedtls_x509write_crt_set_issuer_key(&w, &id->key);
+        ret = mbedtls_x509write_crt_set_subject_name(&w, dn);
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_issuer_name(&w, dn);
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_serial_raw(&w, serial, sizeof(serial));
+    }
+    if (ret == 0) {
+        // The clock may not be set on the device; peers ignore the dates.
+        ret = mbedtls_x509write_crt_set_validity(&w, "20250101000000", "20491231235959");
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_basic_constraints(&w, 0, -1);
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_key_usage(&w, MBEDTLS_X509_KU_DIGITAL_SIGNATURE);
+    }
+    if (ret == 0) {
+        mbedtls_asn1_sequence client = {0}, server = {0};
+        server.buf.tag = MBEDTLS_ASN1_OID;
+        server.buf.p = (unsigned char *)MBEDTLS_OID_SERVER_AUTH;
+        server.buf.len = MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH);
+        server.next = &client;
+        client.buf.tag = MBEDTLS_ASN1_OID;
+        client.buf.p = (unsigned char *)MBEDTLS_OID_CLIENT_AUTH;
+        client.buf.len = MBEDTLS_OID_SIZE(MBEDTLS_OID_CLIENT_AUTH);
+        ret = mbedtls_x509write_crt_set_ext_key_usage(&w, &server);
+    }
+    static uint8_t buf[1024];
+    static pthread_mutex_t buf_lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&buf_lock);
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_der(&w, buf, sizeof(buf), ub_rng, NULL);
+        if (ret > 0) {
+            ret = mbedtls_x509_crt_parse_der(&id->cert, buf + sizeof(buf) - ret, (size_t)ret);
+        }
+    }
+    pthread_mutex_unlock(&buf_lock);
+    mbedtls_x509write_crt_free(&w);
+    if (ret == 0) {
+        ub_fp_from_spki(id->cert.pk_raw.p, id->cert.pk_raw.len, id->fp);
+    }
+    return ret;
+}
+
+void ub_identity_free(ub_identity_t *id)
+{
+    mbedtls_x509_crt_free(&id->cert);
+    mbedtls_pk_free(&id->key);
+}
+
+// ---- pairing ----
+
+static const char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+int ub_pair_normalize(const char *s, char out[UB_CODE_CHARS + 1])
+{
+    size_t n = 0;
+    for (; *s; s++) {
+        char c = *s;
+        if (c >= 'a' && c <= 'z') {
+            c = (char)(c - 'a' + 'A');
+        }
+        if (c == '-' || c == ' ' || c == '\t') {
+            continue;
+        }
+        if (c == 'I' || c == 'L') {
+            c = '1';
+        } else if (c == 'O') {
+            c = '0';
+        }
+        if (c == 0 || strchr(alphabet, c) == NULL || n >= UB_CODE_CHARS) {
+            return -1;
+        }
+        out[n++] = c;
+    }
+    if (n != UB_CODE_CHARS) {
+        return -1;
+    }
+    out[n] = 0;
+    return 0;
+}
+
+int ub_pair_proof(const char *code, const char *role, const char *server_fp, const char *client_fp, char out[65])
+{
+    static const char hex[] = "0123456789abcdef";
+    char norm[UB_CODE_CHARS + 1];
+    if (ub_pair_normalize(code, norm) != 0) {
+        return -1;
+    }
+    char msg[256];
+    int n = snprintf(msg, sizeof(msg), "usb-bridge-pair-v1|%s|%s|%s", role, server_fp, client_fp);
+    if (n < 0 || (size_t)n >= sizeof(msg)) {
+        return -1;
+    }
+    uint8_t mac[32];
+    if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const unsigned char *)norm, UB_CODE_CHARS,
+                        (const unsigned char *)msg, (size_t)n, mac) != 0) {
+        return -1;
+    }
+    for (int i = 0; i < 32; i++) {
+        out[2 * i] = hex[mac[i] >> 4];
+        out[2 * i + 1] = hex[mac[i] & 15];
+    }
+    out[64] = 0;
+    return 0;
+}
+
+int ub_pair_equal(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    if (la != lb) {
+        return 0;
+    }
+    unsigned char d = 0;
+    for (size_t i = 0; i < la; i++) {
+        d |= (unsigned char)(a[i] ^ b[i]);
+    }
+    return d == 0;
+}

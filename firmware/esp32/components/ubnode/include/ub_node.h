@@ -1,0 +1,102 @@
+// The usb-bridge node as the ESP32 runs it: one identity, one paired peer
+// reached by reverse connect, one shared device from a device backend.
+// Portable: BSD sockets, pthreads and eventfd, so the same code runs on the
+// ESP32-S3 (lwIP, FreeRTOS pthreads) and on Linux for tests against a real
+// Go node.
+#pragma once
+
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "ub_backend.h"
+#include "ub_pairing.h"
+#include "ub_wire.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Persistent key/value storage (NVS on the ESP, files on Linux).
+typedef struct {
+    // Copies the value into buf (cap bytes); *len gets its length. 0, or -1
+    // when missing or too large.
+    int (*get)(void *ctx, const char *key, uint8_t *buf, size_t cap, size_t *len);
+    int (*set)(void *ctx, const char *key, const uint8_t *buf, size_t len);
+    int (*erase)(void *ctx, const char *key);
+    void *ctx;
+} ub_store_t;
+
+typedef struct {
+    char name[UB_NAME_MAX + 1];
+    char fp[UB_FP_LEN];
+    char host[128];
+    int port;
+    int reverse;
+} ub_peer_t;
+
+// Idle connections kept open to the peer (Go standbySlots).
+#define UB_STANDBY_SLOTS 2
+// Requests served at once (a list and a session, with room to spare).
+#define UB_MAX_SERVING 4
+#ifndef UB_THREAD_STACK
+#ifdef ESP_PLATFORM
+#define UB_THREAD_STACK (16 * 1024)
+#else
+// glibc's resolver and AddressSanitizer need far more than the ESP does.
+#define UB_THREAD_STACK (512 * 1024)
+#endif
+#endif
+
+typedef struct ub_node {
+    char name[UB_NAME_MAX + 1];
+    ub_identity_t id;
+    ub_store_t store;
+    ub_backend_t *backend;
+
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    ub_peer_t peer;
+    int have_peer;
+    char share_key[128]; // key of the last device seen, to list it unplugged
+    int running;
+    int idle;            // idle offered connections now
+    int serving;         // requests being served
+    char last_err[160];
+    struct ub_active *active; // the session holding the device, if any
+    ub_tls_t *slot_conn[UB_STANDBY_SLOTS];
+} ub_node_t;
+
+// Loads the identity (creating and storing a key on first start), builds
+// the certificate for name, and loads the stored peer.
+int ub_node_init(ub_node_t *n, const char *name, ub_store_t store, ub_backend_t *backend);
+
+// Pairs with the node at addr ("host", "host:port" or "[v6]:port") using a
+// code it issued; with reverse, stores the peer for reverse connect.
+// Returns 0 or -1 with a reason in err.
+int ub_node_pair(ub_node_t *n, const char *addr, const char *code, int reverse, char *err, size_t errcap);
+
+// Forgets the peer.
+int ub_node_unpair(ub_node_t *n);
+
+// Starts the reverse connect slots. Returns 0 or -1.
+int ub_node_start(ub_node_t *n);
+// Stops the slots and ends sessions (best effort, for tests and shutdown).
+void ub_node_stop(ub_node_t *n);
+
+typedef struct {
+    int have_peer;
+    ub_peer_t peer;
+    int idle;
+    int serving;
+    int session_active;
+    char last_err[160];
+} ub_node_status_t;
+void ub_node_status(ub_node_t *n, ub_node_status_t *st);
+
+// Splits "host[:port]" with a default port. Returns 0 or -1.
+int ub_split_host_port(const char *addr, int def_port, char *host, size_t hostcap, int *port);
+
+#ifdef __cplusplus
+}
+#endif

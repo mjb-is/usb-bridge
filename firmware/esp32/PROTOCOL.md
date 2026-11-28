@@ -1,0 +1,303 @@
+# usb-bridge wire protocol, as the ESP32 firmware implements it
+
+This is the protocol of the Go node (`internal/wire`, `internal/pairing`,
+`internal/identity`, `internal/usbip`, `internal/daemon`) written down so the
+C code in this directory can match it byte for byte. Where this file and the
+Go code disagree, the Go code is right and this file is out of date.
+
+The ESP32 is a **sharing node with reverse connect only**: it never listens,
+it always dials out to its one paired peer, and it never attaches devices.
+So the C side only implements the TLS *client*, the pairing *client*, the
+`offer` loop, and the *server* half of every request that arrives on an
+offered connection.
+
+## 1. Node identity
+
+* Key: ECDSA on P-256 (secp256r1). Any other key type is refused by every Go
+  node (`identity.CheckKey`), during the handshake on the dialling side and
+  right after it on the listening side.
+* Certificate: self signed X.509 v3, subject `CN=<node name>,
+  O=usb-bridge node`, key usage digitalSignature, extended key usage
+  serverAuth and clientAuth, basic constraints present (not a CA). The Go
+  node never validates the chain, dates or names: the certificate is only a
+  carrier for the public key. The ESP regenerates its certificate from the
+  stored key at every boot; only the key is stored (NVS, DER).
+* Fingerprint: `"sha256:" + lowercase hex(SHA-256(SubjectPublicKeyInfo DER))`.
+  For P-256 the SubjectPublicKeyInfo is 91 bytes: `SEQUENCE { SEQUENCE {
+  id-ecPublicKey, prime256v1 }, BIT STRING (04 || X || Y) }`. mbedTLS gives
+  the same bytes from `mbedtls_pk_write_pubkey_der` (own key) and
+  `mbedtls_x509_crt.pk_raw` (peer certificate).
+* Short form for display: the first 16 hex digits in groups of 4, joined by
+  `-` (`a63d-6d33-...`).
+
+## 2. TLS
+
+* TCP port 3241 by default (`config.DefaultPort`).
+* TLS 1.3 only, both directions. ALPN `usb-bridge/1` (the Go server lists
+  it; a client that offers no ALPN is also accepted, the ESP offers it).
+* Mutual: the Go listener requires a client certificate of any kind
+  (`RequireAnyClientCert`) and checks the key type and fingerprint itself.
+* The dialler (here always the ESP) accepts any certificate chain but
+  * refuses a peer key that is not P-256,
+  * when it has a pinned fingerprint, refuses any other key ("server key
+    changed").
+  The pin is checked inside the handshake (mbedTLS verify callback), like
+  Go's `VerifyConnection`.
+* mbedTLS notes: `mbedtls_ssl_set_hostname(ssl, NULL)` must be called (3.6.3
+  and later refuse a verifying client without it), and a CA chain must be
+  configured for `MBEDTLS_SSL_VERIFY_REQUIRED`; the firmware passes its own
+  certificate as a dummy CA and clears the "not trusted" flags in the verify
+  callback after its own checks. Go sends TLS 1.3 session tickets after the
+  handshake: `mbedtls_ssl_read` then returns
+  `MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET`, which is not an error.
+* Socket options on the Go side: TCP keepalive idle 20 s, interval 10 s, 10
+  probes, TCP_USER_TIMEOUT 120 s (link timeout). The ESP sets the same
+  keepalive values (lwIP supports them; it has no TCP_USER_TIMEOUT).
+* Dial timeout 15 s, handshake timeout 20 s (dialler). The listener allows
+  10 s from accept to the end of the hello (pre-auth limit).
+
+## 3. Hello and reply lines
+
+Inside TLS, before any USB/IP bytes, the client sends one JSON object
+terminated by `\n` and the server answers with one. Lines are read one byte
+at a time so nothing after the newline is consumed. Go bounds a line at
+256 KiB; the ESP bounds lines it *reads* at 4 KiB (they are tiny).
+
+Hello (client to server):
+
+```
+{"v":1,"op":"list"}
+{"v":1,"op":"usbip"}
+{"v":1,"op":"offer"}
+{"v":1,"op":"pair","name":"<client node name>","proof":"<64 hex>"}
+```
+
+`v` must be 1, otherwise the reply is `{"ok":false,"err":"unsupported
+protocol version N",...}`. Unknown fields are ignored on both sides (Go's
+`encoding/json`).
+
+Reply (server to client):
+
+```
+{"ok":true,"name":"<server node name>"}
+{"ok":false,"err":"<text>","name":"<server node name>"}
+{"ok":true,"name":"...","proof":"<64 hex>"}                (pair)
+{"ok":true,"name":"...","devices":[RemoteDevice,...]}      (list)
+```
+
+Field names and omission rules follow Go's struct tags: `ok` always,
+`err`, `name`, `proof`, `devices` omitted when empty.
+
+RemoteDevice (one shared device as the peer sees it):
+
+| field | type | notes |
+|---|---|---|
+| `busid` | string | `1-1` on the ESP |
+| `key` | string | `vid:pid` or `vid:pid:serial`, vid and pid as 4 lowercase hex digits |
+| `vid`, `pid` | string | 4 lowercase hex digits |
+| `manufacturer`, `product`, `serial` | string | omitted when empty |
+| `speed` | number | 1 low, 2 full, 3 high (kernel `enum usb_device_speed`) |
+| `class` | string | omitted when empty: `audio`, `comms` (0x02 and 0x0a), `hid`, `imaging`, `printer`, `storage`, `hub`, `video`, `wireless` (0xe0), `vendor` (0xff), from the device class or, when that is 0, the first interface's class |
+| `in_use` | bool | always present |
+| `present` | bool | always present |
+| `in_use_by` | string | `you` when the asking peer holds it, `another node` otherwise; omitted when free |
+
+A share whose device is unplugged is listed as `{"busid":"","key":"<share
+key>","vid":"","pid":"","speed":0,"in_use":false,"present":false}`.
+
+Node names: `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`. Both sides refuse an
+invalid name in a pair hello or pair reply.
+
+## 4. Pairing (ESP is the client)
+
+1. The Go node runs `pair-code`: 12 Crockford base32 characters
+   (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`), shown as `XXXX-XXXX-XXXX`, valid 10
+   minutes, one use, 3 wrong proofs per source address, 10 in total.
+2. Normalising what a person types: upper case; drop `-`, space and tab;
+   `I` and `L` become `1`, `O` becomes `0`; anything else outside the
+   alphabet, or a length other than 12, is invalid.
+3. The ESP dials with no pin, records the server fingerprint `S` from the
+   handshake, and with its own fingerprint `C` sends
+   `{"v":1,"op":"pair","name":"<esp name>","proof":P}` where
+
+   ```
+   P = hex(HMAC-SHA256(key = normalised code (12 ASCII bytes),
+                       msg = "usb-bridge-pair-v1|client|" + S + "|" + C))
+   ```
+
+   `S` and `C` are the full `sha256:<hex>` strings.
+4. The server replies `{"ok":true,"name":N,"proof":Q}` with
+   `Q = hex(HMAC-SHA256(code, "usb-bridge-pair-v1|server|" + S + "|" + C))`.
+   The ESP compares `Q` in constant time and checks `N` is a valid name; on
+   a mismatch it reports "server could not prove it knows the code" and
+   stores nothing.
+5. The ESP stores the peer: name `N`, fingerprint `S`, address `host:port`,
+   reverse on. The Go node stores the ESP as a **trusted** peer without an
+   address ("connects to us").
+
+## 5. Reverse connect (ESP offers, Go uses)
+
+* The ESP keeps **2** idle connections per peer (`standbySlots`). Each slot:
+  dial with the pin, send `{"v":1,"op":"offer"}`, read the reply (must be
+  `ok:true`), then wait with no timeout for one hello line from the peer.
+  The ESP sends nothing on an idle connection.
+* When a hello arrives, the slot hands the connection to a server thread and
+  dials a new idle connection at once.
+* Failures back off 1, 2, 4, 8, 15, 30 s (Go `backoff`), reset after a
+  request arrives.
+* The Go node holds at most 4 idle connections per peer (64 in total) and
+  closes the oldest beyond that. It takes the newest first.
+* On a used connection the Go node is the client again: it sends a normal
+  `list` or `usbip` hello and the ESP answers it as a server would
+  (`serveReverse`): the ESP refuses with `{"ok":false,"err":"this node no
+  longer offers devices to you"}` if the peer is no longer paired with
+  reverse on, and checks `v == 1`.
+* `list` closes the connection after the reply. Attaching by key runs a
+  `list` and then a `usbip` on two connections in quick succession, which is
+  why two slots are kept.
+
+## 6. The `usbip` operation
+
+After `{"ok":true,"name":...}` to a `usbip` hello the stream carries plain
+USB/IP, big endian, layouts from Linux `tools/usb/usbip/src/usbip_network.h`
+and `drivers/usb/usbip/usbip_common.h`. The server allows 30 s for the
+management request; after a successful import there is no deadline.
+
+### 6.1 Management (op) messages
+
+Op header, 8 bytes: `u16 version (0x0111), u16 code, u32 status`. The Go
+side does not check the version on read.
+
+| code | name | body |
+|---|---|---|
+| 0x8005 | OP_REQ_DEVLIST | none (status 0) |
+| 0x0005 | OP_REP_DEVLIST | `u32 count`, then per device a 312 byte device record followed by `bNumInterfaces` 4 byte interface records |
+| 0x8003 | OP_REQ_IMPORT | `char busid[32]` (status 0) |
+| 0x0003 | OP_REP_IMPORT | on status 0 one 312 byte device record, otherwise nothing |
+
+Device record (312 bytes):
+
+| offset | size | field |
+|---|---|---|
+| 0 | 256 | path, NUL padded (must leave a terminating NUL) |
+| 256 | 32 | busid, NUL padded (must leave a terminating NUL) |
+| 288 | 4 | busnum |
+| 292 | 4 | devnum |
+| 296 | 4 | speed |
+| 300 | 2 | idVendor |
+| 302 | 2 | idProduct |
+| 304 | 2 | bcdDevice |
+| 306 | 1 | bDeviceClass |
+| 307 | 1 | bDeviceSubClass |
+| 308 | 1 | bDeviceProtocol |
+| 309 | 1 | bConfigurationValue |
+| 310 | 1 | bNumConfigurations |
+| 311 | 1 | bNumInterfaces |
+
+Interface record (4 bytes): class, subclass, protocol, padding 0.
+
+Status: 0 OK, 1 NA, 2 DEV_BUSY, 3 DEV_ERR, 4 NODEV, 5 ERROR. A busid that is
+not shared to the peer and a busid that does not exist both get NODEV (no
+probing). The Go client checks the imported record's busid equals the one
+it asked for, then attaches with `devid = busnum << 16 | devnum` and the
+record's speed.
+
+The Go client never sends OP_REQ_DEVLIST (it uses the JSON `list`), but the
+Go server answers it, so the ESP does too. Any other code: the server logs
+and closes.
+
+Device list limit on the reading side: 1024 devices.
+
+If the same peer imports a device it already holds, its old session is
+assumed dead and is ended first (`takeOver`, up to 5 s).
+
+### 6.2 URB traffic (after OP_REP_IMPORT with status 0)
+
+The Go nodes pump these bytes between TLS and the kernel unchanged. On the
+ESP the firmware *is* the kernel stub (`drivers/usb/usbip/stub_*.c`), so it
+parses them. Every header is 48 bytes:
+
+Basic header (20 bytes): `u32 command, u32 seqnum, u32 devid, u32
+direction (0 out, 1 in), u32 ep (0..15)`.
+
+| command | name | remaining 28 bytes |
+|---|---|---|
+| 1 | CMD_SUBMIT | `u32 transfer_flags, s32 transfer_buffer_length, s32 start_frame, s32 number_of_packets, s32 interval, u8 setup[8]` |
+| 2 | CMD_UNLINK | `u32 unlink_seqnum`, 24 bytes padding |
+| 3 | RET_SUBMIT | `s32 status, s32 actual_length, s32 start_frame, s32 number_of_packets, s32 error_count`, 8 bytes padding |
+| 4 | RET_UNLINK | `s32 status`, 24 bytes padding |
+
+Payloads:
+
+* CMD_SUBMIT, direction out: `transfer_buffer_length` bytes of data follow
+  the header. Direction in: no data.
+* CMD_SUBMIT to an isochronous endpoint: after any data,
+  `number_of_packets` iso descriptors of 16 bytes: `u32 offset, u32 length,
+  u32 actual_length, s32 status`. For other endpoints `number_of_packets` is
+  ignored (Linux sends 0; the protocol document says 0xffffffff): the
+  firmware decides by the endpoint's type from the configuration
+  descriptor, as the Linux stub does with the real pipe type.
+* RET_SUBMIT, direction in: `actual_length` bytes of data follow. For
+  isochronous in, the packets' data is packed back to back (sum of
+  actual_length), then the iso descriptors. Direction out: no data (iso out:
+  descriptors only).
+* RET_SUBMIT and RET_UNLINK carry `devid`, `direction` and `ep` as 0, like
+  the Linux stub (`setup_base_pdu`); vhci matches on seqnum only.
+* RET_UNLINK carries the **CMD_UNLINK's** seqnum.
+
+Server rules (from the Linux stub):
+
+* A command whose `devid` is not the imported device's devid, an unknown
+  command, `ep > 15`, `direction > 1`, a negative length, or a length over
+  the firmware's bound (64 KiB) is a protocol error: the session ends.
+* CMD_UNLINK for a URB still pending: cancel it. When it completes, send
+  **RET_UNLINK** (seqnum of the unlink, status = the URB's final status,
+  normally -ECONNRESET) and **no** RET_SUBMIT for it.
+* CMD_UNLINK for a seqnum not pending (already given back): RET_UNLINK with
+  status 0 straight away.
+* Status values are **Linux** errno numbers, negated, whatever the C
+  library of the firmware uses: 0 OK, -32 EPIPE (stall), -71 EPROTO, -75
+  EOVERFLOW, -104 ECONNRESET (unlinked), -108 ESHUTDOWN, -19 ENODEV, -62
+  ETIME, -121 EREMOTEIO (short packet with URB_SHORT_NOT_OK), -22 EINVAL,
+  -12 ENOMEM. (newlib numbers differ: EOVERFLOW is 139 there.)
+* transfer_flags (Linux `URB_*`): 0x0001 SHORT_NOT_OK, 0x0002 ISO_ASAP,
+  0x0040 ZERO_PACKET, 0x0200 DIR_IN.
+* The vhci side handles SET_ADDRESS itself and never sends it. It does
+  send, on endpoint 0, requests the Linux stub intercepts instead of passing
+  to the device; the device backend must do the same:
+  * SET_CONFIGURATION (bmRequestType 0x00, bRequest 9): select that
+    configuration (the stub calls `usb_set_configuration`).
+  * SET_INTERFACE (0x01, 11): select the alternate setting.
+  * CLEAR_FEATURE(ENDPOINT_HALT) (0x02, 1, wValue 0): clear the halt on the
+    host side too (data toggle).
+  * Port reset: bmRequestType 0x23 (class, other), SET_FEATURE (3), wValue
+    4 (PORT_RESET): reset the device (the stub calls `usb_reset_device`),
+    then answer success.
+
+### 6.3 Seen on the wire (Linux 6.12 vhci-hcd, Go node, fake CDC device)
+
+Enumeration of a full speed device through vhci: GET_DESCRIPTOR(device, 64),
+GET_DESCRIPTOR(device, 18), GET_DESCRIPTOR(device qualifier) three times
+(a full speed only device must STALL it), GET_DESCRIPTOR(config, 9) then
+the full length, the string descriptors (language list, then each string
+with wLength 255), SET_CONFIGURATION(1), then class requests from the
+driver (cdc_acm: SET_LINE_CODING, SET_CONTROL_LINE_STATE). SET_ADDRESS
+and port reset never reach the server here. The kernel logs "vhci_device
+speed not set" for every full speed device; it is harmless. Closing the tty
+unlinks the driver's pending bulk and interrupt IN URBs, each answered by
+RET_UNLINK with -104.
+
+## 7. What the ESP does not implement
+
+* Listening for connections, and so the `pair` and `offer` server roles
+  (the ESP never issues pairing codes in this stage).
+* Allow lists: the one paired peer is trusted and the one device is shared.
+* Isochronous transfers in the USB host backend (rejected with -EINVAL).
+  The codec handles them.
+* Alternate settings other than 0 and configurations other than the one the
+  ESP-IDF host library chose at enumeration (both answered with a STALL).
+* Hubs: one device straight on the OTG port, busid `1-1`.
+* Cancelling one transfer: the ESP-IDF host library can only halt and flush
+  a whole endpoint, so an unlink flushes the endpoint and the backend
+  resubmits the other transfers that were queued on it. A control transfer
+  cannot be cancelled; its RET_UNLINK carries its real result.

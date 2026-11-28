@@ -1,0 +1,66 @@
+// Prints test vectors from the Go node's own packages, for the C tests.
+// Kept as .txt so it is not part of the Go module build; see
+// ../tests/README.txt for how to run it.
+package main
+
+import (
+	"encoding/hex"
+	"fmt"
+	"os"
+
+	"github.com/mjb-is/usb-bridge/internal/pairing"
+	"github.com/mjb-is/usb-bridge/internal/usbip"
+	"github.com/mjb-is/usb-bridge/internal/wire"
+)
+
+func main() {
+	for _, s := range []string{"7KQD-9MXA-3TRW", "7kqd 9mxa 3trw", "IL0O-abcd-efgh", "7KQD-9MXA-3TR", "7KQD-9MXA-3TRWX", "7KQD-9MXA-3TRU"} {
+		fmt.Printf("NORM %q %q\n", s, pairing.Normalize(s))
+	}
+	sfp := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	cfp := "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	fmt.Printf("CLIENT %s\n", pairing.ClientProof("7KQD-9MXA-3TRW", sfp, cfp))
+	fmt.Printf("SERVER %s\n", pairing.ServerProof("7kqd9mxa3trw", sfp, cfp))
+
+	var b writer
+	wire.WriteLine(&b, wire.Hello{V: 1, Op: "pair", Name: "esp-a<b>&c", Proof: "ab"})
+	fmt.Printf("HELLO %s", b.s)
+	b.s = ""
+	wire.WriteLine(&b, wire.Reply{OK: true, Name: "espfake", Devices: []wire.RemoteDevice{{
+		BusID: "1-1", Key: "1209:0001:FAKE0001", VID: "1209", PID: "0001",
+		Manufacturer: "usb-bridge", Product: "Fake CDC serial", Serial: "FAKE0001",
+		Speed: 2, Class: "comms", InUse: true, Present: true, InUseBy: "you",
+	}}})
+	fmt.Printf("LIST1 %s", b.s)
+	b.s = ""
+	wire.WriteLine(&b, wire.Reply{OK: true, Name: "espfake", Devices: []wire.RemoteDevice{{Key: "1209:0001:FAKE0001"}}})
+	fmt.Printf("LIST2 %s", b.s)
+	b.s = ""
+	wire.WriteLine(&b, wire.Reply{Err: "this node no longer offers devices to you", Name: "espfake"})
+	fmt.Printf("ERR %s", b.s)
+
+	b.s = ""
+	d := usbip.Device{Path: "/esp32s3/usb1/1-1", BusID: "1-1", BusNum: 1, DevNum: 2, Speed: 2,
+		IDVendor: 0x1209, IDProduct: 0x0001, BCDDevice: 0x0100, DeviceClass: 2,
+		ConfigurationValue: 1, NumConfigurations: 1,
+		Interfaces: []usbip.Interface{{Class: 2, SubClass: 2, Protocol: 1}, {Class: 0x0a}}}
+	var w bytesw
+	usbip.WriteRepDevlist(&w, []usbip.Device{d})
+	fmt.Printf("DEVLIST %s\n", hex.EncodeToString(w.b))
+	w.b = nil
+	d.NumInterfaces = 2
+	usbip.WriteRepImport(&w, usbip.StOK, &d)
+	fmt.Printf("IMPORT %s\n", hex.EncodeToString(w.b))
+	w.b = nil
+	usbip.WriteReqImport(&w, "1-1")
+	fmt.Printf("REQIMPORT %s\n", hex.EncodeToString(w.b))
+	os.Exit(0)
+}
+
+type writer struct{ s string }
+
+func (w *writer) Write(p []byte) (int, error) { w.s += string(p); return len(p), nil }
+
+type bytesw struct{ b []byte }
+
+func (w *bytesw) Write(p []byte) (int, error) { w.b = append(w.b, p...); return len(p), nil }
