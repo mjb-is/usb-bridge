@@ -1,0 +1,50 @@
+menu "usb-bridge"
+
+    config UB_NODE_NAME
+        string "Node name"
+        default ""
+        help
+            Name this node shows to its peer. Letters, digits, '.', '_' and
+            '-', up to 63 characters. Empty: "esp-" and the last six hex
+            digits of the Wi-Fi MAC address.
+
+    config UB_WIFI_SSID
+        string "Wi-Fi network (SSID)"
+        default ""
+        help
+            Placeholder until on device setup (SoftAP and Improv) exists. A
+            value stored in NVS (namespace "ubcfg", key "wifi_ssid") wins.
+
+    config UB_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+        help
+            NVS key "wifi_pass" in namespace "ubcfg" wins over this.
+
+    config UB_PAIR_ADDR
+        string "Peer to pair with on first start (host or host:port)"
+        default ""
+        help
+            The usb-bridge node that will use the shared device; it must be
+            reachable from here. Used only while no peer is stored. NVS key
+            "pair_addr" wins over this.
+
+    config UB_PAIR_CODE
+        string "Pairing code from 'usbbridge pair-code' on that peer"
+        default ""
+        help
+            Codes expire after 10 minutes, so for now this is mostly set
+            through NVS (key "pair_code"), which is erased after use.
+
+    config UB_FAKE_DEVICE
+        bool "Share a fake loopback serial device instead of the USB port"
+        default n
+        help
+            For testing the network side before a real stick is plugged in:
+            the peer sees a CDC ACM serial port that echoes what it receives.
+
+    config UB_DEBUG_LOG
+        bool "Debug log (every URB)"
+        default n
+
+endmenu
