@@ -67,4 +67,8 @@ build-host/ubnode_host --dir /tmp/esp --name espfake pair 127.0.0.1:3251 CODE
 build-host/ubnode_host --dir /tmp/esp --name espfake run &
 usbbridge --dir /tmp/home remote espfake
 usbbridge --dir /tmp/home attach espfake 1209:0001:FAKE0001   # appears as /dev/ttyACM0
+sudo python3 host/tools/loopback_test.py /dev/ttyACM0
 ```
+
+`kill -USR1` on `ubnode_host run` unplugs or plugs the fake device, to test
+the session ending and the peer attaching again.
