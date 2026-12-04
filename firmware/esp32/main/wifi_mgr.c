@@ -138,7 +138,9 @@ void wifi_ap_start(int min_seconds)
     ac.ap.ssid_len = (uint8_t)strlen(ap_ssid);
     ac.ap.authmode = WIFI_AUTH_OPEN;
     ac.ap.max_connection = 4;
-    ac.ap.channel = 1; // follows the station's channel once that is connected
+    // One radio: the access point must share the station's channel.
+    wifi_ap_record_t ai;
+    ac.ap.channel = sta_up && esp_wifi_sta_get_ap_info(&ai) == ESP_OK ? ai.primary : 1;
     esp_wifi_set_mode(WIFI_MODE_APSTA);
     if (esp_wifi_set_config(WIFI_IF_AP, &ac) != ESP_OK) {
         ESP_LOGE(TAG, "cannot start the setup network");
