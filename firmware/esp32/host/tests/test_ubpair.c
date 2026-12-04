@@ -7,6 +7,7 @@
 #include "testutil.h"
 #include "ub_node.h"
 #include "ub_pairing.h"
+#include "ub_pwhash.h"
 
 static const char *vectors;
 
@@ -221,6 +222,39 @@ static void test_codes(void)
     CHECK(strstr(err, "no active pairing code") != NULL);
 }
 
+static void hex32(const uint8_t *b, char out[65])
+{
+    for (int i = 0; i < 32; i++) {
+        snprintf(out + 2 * i, 3, "%02x", b[i]);
+    }
+}
+
+// PBKDF2 against RFC 7914 section 11 (first 32 bytes), and the stored form.
+static void test_pwhash(void)
+{
+    uint8_t dk[32];
+    char hx[65];
+    CHECK_EQ(ub_pbkdf2_sha256((const uint8_t *)"passwd", 6, (const uint8_t *)"salt", 4, 1, dk), 0);
+    hex32(dk, hx);
+    CHECK_STR(hx, "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc");
+    CHECK_EQ(ub_pbkdf2_sha256((const uint8_t *)"Password", 8, (const uint8_t *)"NaCl", 4, 80000, dk), 0);
+    hex32(dk, hx);
+    CHECK_STR(hx, "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56");
+
+    char h1[UB_PWHASH_LEN], h2[UB_PWHASH_LEN];
+    CHECK_EQ(ub_pwhash_make("correct horse", h1), 0);
+    CHECK_EQ(ub_pwhash_make("correct horse", h2), 0);
+    CHECK(strncmp(h1, "pbkdf2-sha256$10000$", 20) == 0);
+    CHECK(strcmp(h1, h2) != 0); // salted
+    CHECK_EQ(ub_pwhash_check("correct horse", h1), 1);
+    CHECK_EQ(ub_pwhash_check("correct horsf", h1), 0);
+    CHECK_EQ(ub_pwhash_check("", h1), 0);
+    CHECK_EQ(ub_pwhash_check("correct horse", "pbkdf2-sha256$0$00$00"), 0);
+    CHECK_EQ(ub_pwhash_check("correct horse", "garbage"), 0);
+    h1[strlen(h1) - 1] ^= 1;
+    CHECK_EQ(ub_pwhash_check("correct horse", h1), 0);
+}
+
 int main(int argc, char **argv)
 {
     vectors = argc > 1 ? argv[1] : "go_vectors.txt";
@@ -229,5 +263,6 @@ int main(int argc, char **argv)
     RUN(test_identity);
     RUN(test_split_host_port);
     RUN(test_codes);
+    RUN(test_pwhash);
     return t_summary("test_ubpair");
 }

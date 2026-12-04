@@ -1,0 +1,51 @@
+// The ESP's own web page: status, first setup, pairing, settings and
+// firmware update, served by esp_http_server on port 80 of every interface.
+//
+// API: POST api/<Method> with the arguments as a JSON array and the header
+// "X-Requested-With: usbbridge"; the answer is {"result":...} or
+// {"error":"..."}, as on the Go node's web page (internal/ui/web.go), and
+// the method names follow it where they fit (GetOverview, GetLocal,
+// PairCode, Pair, Unpair). Settings, pairing and updates need a login with
+// the page password (stored hashed in NVS).
+#pragma once
+
+#include "ub_node.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// NVS namespace of the settings main reads at start.
+#define UBWEB_NVS "ubcfg"
+
+typedef struct {
+    int sta_configured;  // a network is stored
+    int sta_connected;   // with an address
+    char sta_ssid[33];
+    int rssi;
+    char ip[16];
+    int ap_active;       // the setup access point is on
+    char ap_ssid[33];
+    int ap_clients;
+    int setup_window_s;  // seconds left of setup mode started with the button, or 0
+} ubweb_wifi_t;
+
+typedef struct {
+    ub_node_t *node;
+    const char *device_note;               // shown under the device, or NULL
+    void (*wifi_status)(ubweb_wifi_t *out); // from main's Wi-Fi manager
+} ubweb_config_t;
+
+// Starts the web server. Returns 0 or -1.
+int ubweb_start(const ubweb_config_t *cfg);
+
+// Starts or stops the captive portal DNS answers (every name resolves to
+// the access point's address) while the setup access point is on.
+void ubweb_captive_dns(int on);
+
+// Restarts after delay_ms, so a reply can go out first.
+void ubweb_restart_later(int delay_ms);
+
+#ifdef __cplusplus
+}
+#endif

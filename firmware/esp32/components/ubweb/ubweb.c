@@ -1,0 +1,915 @@
+// The ESP's web page and its API, see ubweb.h.
+#include "ubweb.h"
+
+#include <ctype.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+
+#include "cJSON.h"
+#include "esp_app_desc.h"
+#include "esp_http_server.h"
+#include "esp_netif.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "lwip/sockets.h"
+#include "nvs.h"
+#include "ub_log.h"
+#include "ub_pwhash.h"
+
+extern const char page_html_start[] asm("_binary_page_html_start");
+
+static ubweb_config_t cfg;
+
+#define KEY_PW "web_pw"
+#define MIN_PASSWORD 8
+#define SESSIONS 4
+#define SESSION_IDLE_S (24 * 3600)
+#define MAX_BODY 4096
+
+// ---- settings in NVS ----
+
+static int cfg_get(const char *key, char *out, size_t cap)
+{
+    nvs_handle_t h;
+    out[0] = 0;
+    if (nvs_open(UBWEB_NVS, NVS_READONLY, &h) != ESP_OK) {
+        return -1;
+    }
+    size_t n = cap;
+    esp_err_t e = nvs_get_str(h, key, out, &n);
+    nvs_close(h);
+    if (e != ESP_OK) {
+        out[0] = 0;
+    }
+    return e == ESP_OK ? 0 : -1;
+}
+
+static int cfg_set(const char *key, const char *val)
+{
+    nvs_handle_t h;
+    if (nvs_open(UBWEB_NVS, NVS_READWRITE, &h) != ESP_OK) {
+        return -1;
+    }
+    esp_err_t e = nvs_set_str(h, key, val);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK ? 0 : -1;
+}
+
+static int password_set(void)
+{
+    char h[UB_PWHASH_LEN];
+    return cfg_get(KEY_PW, h, sizeof(h)) == 0 && h[0];
+}
+
+// ---- restart ----
+
+static void restart_cb(void *arg) { esp_restart(); }
+
+void ubweb_restart_later(int delay_ms)
+{
+    static esp_timer_handle_t t;
+    if (t == NULL) {
+        esp_timer_create_args_t a = {.callback = restart_cb, .name = "ubrestart"};
+        if (esp_timer_create(&a, &t) != ESP_OK) {
+            esp_restart();
+        }
+    }
+    esp_timer_stop(t);
+    esp_timer_start_once(t, (uint64_t)delay_ms * 1000);
+}
+
+// ---- sessions (httpd runs handlers on one task; the lock is for safety) ----
+
+typedef struct {
+    char tok[33];
+    int64_t last;
+} session_t;
+
+static session_t sessions[SESSIONS];
+static pthread_mutex_t sess_lock = PTHREAD_MUTEX_INITIALIZER;
+static int login_failures;
+static int64_t login_locked_until;
+static char cookie_hdr[128];
+
+static int64_t now_s(void) { return esp_timer_get_time() / 1000000; }
+
+static int cookie_token(httpd_req_t *r, char tok[33])
+{
+    char c[256];
+    size_t l = httpd_req_get_hdr_value_len(r, "Cookie");
+    if (l == 0 || l >= sizeof(c) || httpd_req_get_hdr_value_str(r, "Cookie", c, sizeof(c)) != ESP_OK) {
+        return -1;
+    }
+    char *p = strstr(c, "ub_session=");
+    if (p == NULL) {
+        return -1;
+    }
+    p += strlen("ub_session=");
+    size_t n = strcspn(p, "; ");
+    if (n != 32) {
+        return -1;
+    }
+    memcpy(tok, p, 32);
+    tok[32] = 0;
+    return 0;
+}
+
+static int is_authed(httpd_req_t *r)
+{
+    char tok[33];
+    if (cookie_token(r, tok) != 0) {
+        return 0;
+    }
+    int ok = 0;
+    pthread_mutex_lock(&sess_lock);
+    for (int i = 0; i < SESSIONS; i++) {
+        if (sessions[i].tok[0] && now_s() - sessions[i].last < SESSION_IDLE_S) {
+            uint8_t d = 0;
+            for (int j = 0; j < 32; j++) {
+                d |= (uint8_t)(sessions[i].tok[j] ^ tok[j]);
+            }
+            if (d == 0) {
+                sessions[i].last = now_s();
+                ok = 1;
+            }
+        }
+    }
+    pthread_mutex_unlock(&sess_lock);
+    return ok;
+}
+
+static void start_session(httpd_req_t *r)
+{
+    uint8_t b[16];
+    ub_rng(NULL, b, sizeof(b));
+    char tok[33];
+    for (int i = 0; i < 16; i++) {
+        snprintf(tok + 2 * i, 3, "%02x", b[i]);
+    }
+    pthread_mutex_lock(&sess_lock);
+    int slot = 0;
+    for (int i = 1; i < SESSIONS; i++) {
+        if (sessions[i].last < sessions[slot].last) {
+            slot = i;
+        }
+    }
+    snprintf(sessions[slot].tok, sizeof(sessions[slot].tok), "%s", tok);
+    sessions[slot].last = now_s();
+    pthread_mutex_unlock(&sess_lock);
+    snprintf(cookie_hdr, sizeof(cookie_hdr), "ub_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400", tok);
+    httpd_resp_set_hdr(r, "Set-Cookie", cookie_hdr);
+}
+
+static void end_sessions(void)
+{
+    pthread_mutex_lock(&sess_lock);
+    memset(sessions, 0, sizeof(sessions));
+    pthread_mutex_unlock(&sess_lock);
+}
+
+// ---- where a request came from ----
+
+static uint32_t netif_addr(const char *key)
+{
+    esp_netif_t *n = esp_netif_get_handle_from_ifkey(key);
+    esp_netif_ip_info_t ip;
+    if (n == NULL || esp_netif_get_ip_info(n, &ip) != ESP_OK) {
+        return 0;
+    }
+    return ip.ip.addr;
+}
+
+// True when the request arrived on the setup access point.
+static int via_ap(httpd_req_t *r)
+{
+    int fd = httpd_req_to_sockfd(r);
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+    if (getsockname(fd, (struct sockaddr *)&ss, &sl) != 0) {
+        return 0;
+    }
+    uint32_t local = 0;
+    if (ss.ss_family == AF_INET) {
+        local = ((struct sockaddr_in *)&ss)->sin_addr.s_addr;
+    } else if (ss.ss_family == AF_INET6) {
+        struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&ss;
+        memcpy(&local, &s6->sin6_addr.s6_addr[12], 4); // v4 mapped
+    }
+    uint32_t ap = netif_addr("WIFI_AP_DEF");
+    return ap != 0 && local == ap;
+}
+
+// ---- replies ----
+
+static esp_err_t send_json(httpd_req_t *r, cJSON *obj)
+{
+    char *s = cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    esp_err_t e = httpd_resp_sendstr(r, s ? s : "{\"error\":\"out of memory\"}");
+    cJSON_free(s);
+    return e;
+}
+
+static esp_err_t reply_result(httpd_req_t *r, cJSON *result)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddItemToObject(o, "result", result ? result : cJSON_CreateNull());
+    return send_json(r, o);
+}
+
+static esp_err_t reply_error(httpd_req_t *r, const char *msg)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "error", msg);
+    return send_json(r, o);
+}
+
+// ---- status ----
+
+static void describe(const ub_devinfo_t *d, char *out, size_t cap)
+{
+    if (d->manufacturer[0] && d->product[0]) {
+        snprintf(out, cap, "%s %s", d->manufacturer, d->product);
+    } else if (d->product[0]) {
+        snprintf(out, cap, "%s", d->product);
+    } else {
+        ub_device_key(d, out, cap);
+    }
+}
+
+static const char *speed_text(int s)
+{
+    switch (s) {
+    case 1: return "1.5M";
+    case 2: return "12M";
+    case 3: return "480M";
+    default: return "-";
+    }
+}
+
+// The shared device as a Go DeviceRow, or NULL when nothing is plugged in.
+static cJSON *device_row(const ub_node_status_t *st)
+{
+    ub_node_t *n = cfg.node;
+    ub_devinfo_t devs[2];
+    int c = n->backend ? n->backend->ops->list(n->backend, devs, 2) : 0;
+    cJSON *o = cJSON_CreateObject();
+    if (c <= 0) {
+        cJSON_AddStringToObject(o, "busid", "");
+        cJSON_AddStringToObject(o, "key", n->share_key);
+        cJSON_AddStringToObject(o, "description", n->share_key[0] ? "unplugged" : "nothing plugged in");
+        cJSON_AddStringToObject(o, "class", "-");
+        cJSON_AddStringToObject(o, "speed", "-");
+        cJSON_AddBoolToObject(o, "shared", 1);
+        cJSON_AddStringToObject(o, "state", "-");
+        cJSON_AddBoolToObject(o, "present", 0);
+        return o;
+    }
+    char key[128], desc[160];
+    ub_device_key(&devs[0], key, sizeof(key));
+    describe(&devs[0], desc, sizeof(desc));
+    const char *cls = ub_class_text(&devs[0].dev);
+    cJSON_AddStringToObject(o, "busid", devs[0].dev.busid);
+    cJSON_AddStringToObject(o, "key", key);
+    cJSON_AddStringToObject(o, "description", desc);
+    cJSON_AddStringToObject(o, "class", cls && cls[0] ? cls : "-");
+    cJSON_AddStringToObject(o, "speed", speed_text((int)devs[0].dev.speed));
+    cJSON_AddBoolToObject(o, "shared", 1);
+    char state[96];
+    if (st->session_active) {
+        snprintf(state, sizeof(state), "in use by %s", st->have_peer ? st->peer.name : "the peer");
+    } else {
+        snprintf(state, sizeof(state), "-");
+    }
+    cJSON_AddStringToObject(o, "state", state);
+    cJSON_AddBoolToObject(o, "present", 1);
+    return o;
+}
+
+static cJSON *overview(httpd_req_t *r)
+{
+    ub_node_t *n = cfg.node;
+    ub_node_status_t st;
+    ub_node_status(n, &st);
+    ubweb_wifi_t w = {0};
+    if (cfg.wifi_status) {
+        cfg.wifi_status(&w);
+    }
+    int authed = is_authed(r);
+    const esp_app_desc_t *app = esp_app_get_description();
+    char sfp[20], listen[16];
+    ub_short_fp(n->id.fp, sfp);
+    snprintf(listen, sizeof(listen), st.listen_port ? ":%d" : "", st.listen_port);
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "reachable", 1);
+    cJSON_AddStringToObject(o, "name", n->name);
+    cJSON_AddStringToObject(o, "key", sfp);
+    cJSON_AddStringToObject(o, "version", app->version);
+    cJSON_AddStringToObject(o, "listen", listen);
+    cJSON_AddBoolToObject(o, "canShare", n->backend != NULL);
+    cJSON_AddBoolToObject(o, "canAttach", 0);
+
+    cJSON *peers = cJSON_AddArrayToObject(o, "peers");
+    if (st.have_peer) {
+        cJSON *p = cJSON_CreateObject();
+        char pfp[20], addr[160], link[200];
+        ub_short_fp(st.peer.fp, pfp);
+        addr[0] = 0;
+        if (st.peer.host[0]) {
+            snprintf(addr, sizeof(addr), strchr(st.peer.host, ':') ? "[%s]:%d" : "%s:%d", st.peer.host, st.peer.port);
+        }
+        if (!st.peer.reverse) {
+            snprintf(link, sizeof(link), "it connects here");
+        } else if (st.idle > 0) {
+            snprintf(link, sizeof(link), "connected (%d waiting connection%s)", st.idle, st.idle == 1 ? "" : "s");
+        } else if (st.last_err[0]) {
+            snprintf(link, sizeof(link), "not connected: %s", st.last_err);
+        } else {
+            snprintf(link, sizeof(link), "connecting");
+        }
+        cJSON_AddStringToObject(p, "name", st.peer.name);
+        cJSON_AddStringToObject(p, "addr", addr);
+        cJSON_AddStringToObject(p, "key", pfp);
+        cJSON_AddStringToObject(p, "relation", st.peer.reverse ? "Uses this node's device (this node connects to it)"
+                                                               : "Uses this node's device (it connects here)");
+        cJSON_AddBoolToObject(p, "reverse", st.peer.reverse);
+        cJSON_AddBoolToObject(p, "canReverse", st.peer.host[0] != 0);
+        cJSON_AddStringToObject(p, "link", link);
+        cJSON_AddStringToObject(p, "fingerprint", st.peer.fp);
+        cJSON_AddItemToArray(peers, p);
+    }
+    cJSON *dev = device_row(&st);
+    cJSON *shares = cJSON_AddArrayToObject(o, "shares");
+    cJSON *sh = cJSON_CreateObject();
+    cJSON *k = cJSON_GetObjectItem(dev, "key");
+    cJSON_AddStringToObject(sh, "device", k && cJSON_IsString(k) && k->valuestring[0] ? k->valuestring : "(the USB port)");
+    cJSON_AddStringToObject(sh, "allow", "the paired node");
+    cJSON_AddItemToArray(shares, sh);
+    cJSON_AddArrayToObject(o, "sessions");
+    cJSON_AddArrayToObject(o, "attachments");
+
+    cJSON *e = cJSON_AddObjectToObject(o, "esp");
+    cJSON_AddStringToObject(e, "fingerprint", n->id.fp);
+    cJSON_AddBoolToObject(e, "authed", authed);
+    cJSON_AddBoolToObject(e, "passwordSet", password_set());
+    cJSON_AddBoolToObject(e, "viaSetupAP", via_ap(r));
+    cJSON_AddItemToObject(e, "device", dev);
+    if (cfg.device_note) {
+        cJSON_AddStringToObject(e, "deviceNote", cfg.device_note);
+    }
+    cJSON_AddBoolToObject(e, "inUse", st.session_active);
+    cJSON *wi = cJSON_AddObjectToObject(e, "wifi");
+    cJSON_AddBoolToObject(wi, "configured", w.sta_configured);
+    cJSON_AddBoolToObject(wi, "connected", w.sta_connected);
+    cJSON_AddStringToObject(wi, "ssid", w.sta_ssid);
+    cJSON_AddNumberToObject(wi, "rssi", w.rssi);
+    cJSON_AddStringToObject(wi, "ip", w.ip);
+    cJSON_AddBoolToObject(wi, "apActive", w.ap_active);
+    cJSON_AddStringToObject(wi, "apSSID", w.ap_ssid);
+    cJSON_AddNumberToObject(wi, "apClients", w.ap_clients);
+    cJSON_AddNumberToObject(e, "setupWindow", w.setup_window_s);
+    cJSON *rv = cJSON_AddObjectToObject(e, "reverse");
+    cJSON_AddNumberToObject(rv, "idle", st.idle);
+    cJSON_AddNumberToObject(rv, "serving", st.serving);
+    cJSON_AddStringToObject(rv, "lastError", st.last_err);
+    // The active pairing code: for a logged in user, or for someone at the
+    // device (on its access point) during button setup mode.
+    if (st.code_valid_s > 0 && (authed || (w.setup_window_s > 0 && via_ap(r)))) {
+        cJSON *pc = cJSON_AddObjectToObject(e, "pairCode");
+        cJSON_AddStringToObject(pc, "code", st.code);
+        cJSON_AddNumberToObject(pc, "validSeconds", st.code_valid_s);
+    }
+    cJSON_AddNumberToObject(e, "uptime", (double)now_s());
+    cJSON_AddNumberToObject(e, "heapFree", (double)esp_get_free_heap_size());
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    cJSON_AddStringToObject(e, "partition", run ? run->label : "");
+    return o;
+}
+
+// ---- API methods ----
+
+enum { OPEN, AUTH, AUTH_OR_FIRST, AUTH_OR_AT_DEVICE };
+
+static const char *arg_str(cJSON *args, int i)
+{
+    cJSON *a = cJSON_GetArrayItem(args, i);
+    return a && cJSON_IsString(a) ? a->valuestring : NULL;
+}
+
+static esp_err_t m_overview(httpd_req_t *r, cJSON *args) { return reply_result(r, overview(r)); }
+
+static esp_err_t m_local(httpd_req_t *r, cJSON *args)
+{
+    ub_node_status_t st;
+    ub_node_status(cfg.node, &st);
+    cJSON *a = cJSON_CreateArray();
+    cJSON *d = device_row(&st);
+    if (cJSON_IsTrue(cJSON_GetObjectItem(d, "present"))) {
+        cJSON_AddItemToArray(a, d);
+    } else {
+        cJSON_Delete(d);
+    }
+    return reply_result(r, a);
+}
+
+static esp_err_t m_login(httpd_req_t *r, cJSON *args)
+{
+    const char *pw = arg_str(args, 0);
+    char stored[UB_PWHASH_LEN];
+    if (pw == NULL) {
+        return reply_error(r, "Login takes 1 argument");
+    }
+    if (cfg_get(KEY_PW, stored, sizeof(stored)) != 0 || !stored[0]) {
+        return reply_error(r, "no password is set yet: use first setup");
+    }
+    if (now_s() < login_locked_until) {
+        return reply_error(r, "too many wrong passwords: wait a minute");
+    }
+    if (!ub_pwhash_check(pw, stored)) {
+        if (++login_failures >= 5) {
+            login_failures = 0;
+            login_locked_until = now_s() + 60;
+        }
+        UB_LOGW("web: wrong password");
+        return reply_error(r, "wrong password");
+    }
+    login_failures = 0;
+    start_session(r);
+    return reply_result(r, cJSON_CreateTrue());
+}
+
+static esp_err_t m_logout(httpd_req_t *r, cJSON *args)
+{
+    char tok[33];
+    if (cookie_token(r, tok) == 0) {
+        pthread_mutex_lock(&sess_lock);
+        for (int i = 0; i < SESSIONS; i++) {
+            if (strcmp(sessions[i].tok, tok) == 0) {
+                memset(&sessions[i], 0, sizeof(sessions[i]));
+            }
+        }
+        pthread_mutex_unlock(&sess_lock);
+    }
+    httpd_resp_set_hdr(r, "Set-Cookie", "ub_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+    return reply_result(r, NULL);
+}
+
+static int store_password(const char *pw, char *err, size_t cap)
+{
+    if (strlen(pw) < MIN_PASSWORD) {
+        snprintf(err, cap, "the page password needs at least %d characters", MIN_PASSWORD);
+        return -1;
+    }
+    char h[UB_PWHASH_LEN];
+    if (ub_pwhash_make(pw, h) != 0 || cfg_set(KEY_PW, h) != 0) {
+        snprintf(err, cap, "storing the password failed");
+        return -1;
+    }
+    return 0;
+}
+
+static int valid_ssid(const char *s) { return s && strlen(s) >= 1 && strlen(s) <= 32; }
+static int valid_wifi_pass(const char *s) { return s && (strlen(s) == 0 || (strlen(s) >= 8 && strlen(s) <= 63)); }
+
+// Setup [ssid, wifiPassword, pagePassword, name]: first setup (or, logged
+// in, several settings at once). Empty values keep what is stored.
+static esp_err_t m_setup(httpd_req_t *r, cJSON *args)
+{
+    const char *ssid = arg_str(args, 0), *wpass = arg_str(args, 1), *ppass = arg_str(args, 2),
+               *name = arg_str(args, 3);
+    if (!ssid || !wpass || !ppass || !name) {
+        return reply_error(r, "Setup takes 4 text arguments");
+    }
+    int first = !password_set();
+    if (first && !ppass[0]) {
+        return reply_error(r, "choose a password for this page");
+    }
+    if (ssid[0] && (!valid_ssid(ssid) || !valid_wifi_pass(wpass))) {
+        return reply_error(r, "the Wi-Fi network name must have 1 to 32 characters and its password 8 to 63 (or none)");
+    }
+    if (name[0] && !ub_valid_name(name)) {
+        return reply_error(r, "a node name has letters, digits, '.', '_' and '-' (up to 63), starting with a letter or digit");
+    }
+    char err[96];
+    if (ppass[0] && store_password(ppass, err, sizeof(err)) != 0) {
+        return reply_error(r, err);
+    }
+    if (!first && ppass[0]) {
+        end_sessions(); // a new password logs everyone else out
+    }
+    int restart = 0;
+    if (ssid[0]) {
+        if (cfg_set("wifi_ssid", ssid) != 0 || cfg_set("wifi_pass", wpass) != 0) {
+            return reply_error(r, "storing the Wi-Fi settings failed");
+        }
+        restart = 1;
+    }
+    if (name[0] && strcmp(name, cfg.node->name) != 0) {
+        if (cfg_set("name", name) != 0) {
+            return reply_error(r, "storing the name failed");
+        }
+        restart = 1;
+    }
+    start_session(r);
+    UB_LOGI("web: setup saved%s", restart ? ", restarting" : "");
+    if (restart) {
+        ubweb_restart_later(1500);
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "restart", restart);
+    return reply_result(r, o);
+}
+
+static esp_err_t m_set_password(httpd_req_t *r, cJSON *args)
+{
+    const char *old = arg_str(args, 0), *pw = arg_str(args, 1);
+    char stored[UB_PWHASH_LEN], err[96];
+    if (!old || !pw) {
+        return reply_error(r, "SetPassword takes 2 arguments");
+    }
+    if (cfg_get(KEY_PW, stored, sizeof(stored)) != 0 || !ub_pwhash_check(old, stored)) {
+        return reply_error(r, "the current password is wrong");
+    }
+    if (store_password(pw, err, sizeof(err)) != 0) {
+        return reply_error(r, err);
+    }
+    end_sessions();
+    start_session(r);
+    return reply_result(r, NULL);
+}
+
+static esp_err_t m_pair_code(httpd_req_t *r, cJSON *args)
+{
+    char code[UB_CODE_DISPLAY];
+    int valid;
+    if (ub_node_pair_code(cfg.node, code, &valid) != 0) {
+        return reply_error(r, "could not make a code");
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "code", code);
+    cJSON_AddStringToObject(o, "expires", "");
+    cJSON_AddNumberToObject(o, "validSeconds", valid);
+    return reply_result(r, o);
+}
+
+static esp_err_t m_pair(httpd_req_t *r, cJSON *args)
+{
+    const char *addr = arg_str(args, 0), *code = arg_str(args, 1);
+    if (!addr || !code) {
+        return reply_error(r, "Pair takes 3 arguments");
+    }
+    char a[160], c[40], err[200];
+    // Trim spaces like the Go page does.
+    while (*addr == ' ') {
+        addr++;
+    }
+    snprintf(a, sizeof(a), "%s", addr);
+    for (int i = (int)strlen(a) - 1; i >= 0 && a[i] == ' '; i--) {
+        a[i] = 0;
+    }
+    snprintf(c, sizeof(c), "%s", code);
+    if (!a[0]) {
+        return reply_error(r, "enter the address of the other node");
+    }
+    // Always reverse: this node connects out and offers its device.
+    int rc = ub_node_pair(cfg.node, a, c, 1, err, sizeof(err));
+    memset(c, 0, sizeof(c));
+    if (rc != 0) {
+        return reply_error(r, err);
+    }
+    return reply_result(r, cJSON_CreateString(cfg.node->peer.name));
+}
+
+static esp_err_t m_unpair(httpd_req_t *r, cJSON *args)
+{
+    const char *name = arg_str(args, 0);
+    ub_node_status_t st;
+    ub_node_status(cfg.node, &st);
+    if (!name || !st.have_peer || strcasecmp(name, st.peer.name) != 0) {
+        char e[120];
+        snprintf(e, sizeof(e), "no paired peer \"%s\"", name ? name : "");
+        return reply_error(r, e);
+    }
+    if (ub_node_unpair(cfg.node) != 0) {
+        return reply_error(r, "forgetting the peer failed");
+    }
+    return reply_result(r, NULL);
+}
+
+static esp_err_t m_set_name(httpd_req_t *r, cJSON *args)
+{
+    const char *name = arg_str(args, 0);
+    if (!name || !ub_valid_name(name)) {
+        return reply_error(r, "a node name has letters, digits, '.', '_' and '-' (up to 63), starting with a letter or digit");
+    }
+    if (cfg_set("name", name) != 0) {
+        return reply_error(r, "storing the name failed");
+    }
+    ubweb_restart_later(1500);
+    return reply_result(r, NULL);
+}
+
+static esp_err_t m_set_wifi(httpd_req_t *r, cJSON *args)
+{
+    const char *ssid = arg_str(args, 0), *pass = arg_str(args, 1);
+    if (!valid_ssid(ssid) || !valid_wifi_pass(pass)) {
+        return reply_error(r, "the Wi-Fi network name must have 1 to 32 characters and its password 8 to 63 (or none)");
+    }
+    if (cfg_set("wifi_ssid", ssid) != 0 || cfg_set("wifi_pass", pass) != 0) {
+        return reply_error(r, "storing the Wi-Fi settings failed");
+    }
+    UB_LOGI("web: Wi-Fi network changed to %s, restarting", ssid);
+    ubweb_restart_later(1500);
+    return reply_result(r, NULL);
+}
+
+static esp_err_t m_scan(httpd_req_t *r, cJSON *args)
+{
+    wifi_scan_config_t sc = {.show_hidden = false};
+    if (esp_wifi_scan_start(&sc, true) != ESP_OK) {
+        return reply_error(r, "scanning failed (try again in a moment)");
+    }
+    uint16_t n = 24;
+    wifi_ap_record_t *recs = calloc(n, sizeof(*recs));
+    if (recs == NULL) {
+        return reply_error(r, "out of memory");
+    }
+    esp_wifi_scan_get_ap_records(&n, recs);
+    cJSON *a = cJSON_CreateArray();
+    for (int i = 0; i < n; i++) {
+        const char *ssid = (const char *)recs[i].ssid;
+        if (!ssid[0]) {
+            continue;
+        }
+        int dup = 0;
+        for (int j = 0; j < i; j++) {
+            dup |= strcmp(ssid, (const char *)recs[j].ssid) == 0; // strongest first: keep that one
+        }
+        if (dup) {
+            continue;
+        }
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "ssid", ssid);
+        cJSON_AddNumberToObject(o, "rssi", recs[i].rssi);
+        cJSON_AddBoolToObject(o, "secure", recs[i].authmode != WIFI_AUTH_OPEN);
+        cJSON_AddItemToArray(a, o);
+    }
+    free(recs);
+    return reply_result(r, a);
+}
+
+static esp_err_t m_reboot(httpd_req_t *r, cJSON *args)
+{
+    ubweb_restart_later(1000);
+    return reply_result(r, NULL);
+}
+
+typedef struct {
+    const char *name;
+    int nargs; // -1: any
+    int access;
+    esp_err_t (*fn)(httpd_req_t *r, cJSON *args);
+} method_t;
+
+static const method_t methods[] = {
+    {"GetOverview", 0, OPEN, m_overview},
+    {"GetLocal", 0, OPEN, m_local},
+    {"Login", 1, OPEN, m_login},
+    {"Logout", 0, OPEN, m_logout},
+    {"Setup", 4, AUTH_OR_FIRST, m_setup},
+    {"SetPassword", 2, AUTH, m_set_password},
+    {"PairCode", 0, AUTH_OR_AT_DEVICE, m_pair_code},
+    {"Pair", 3, AUTH, m_pair},
+    {"Unpair", 1, AUTH, m_unpair},
+    {"SetName", 1, AUTH, m_set_name},
+    {"SetWifi", 2, AUTH, m_set_wifi},
+    {"ScanWifi", 0, AUTH_OR_FIRST, m_scan},
+    {"Reboot", 0, AUTH, m_reboot},
+};
+
+static int csrf_ok(httpd_req_t *r)
+{
+    char v[16];
+    return httpd_req_get_hdr_value_str(r, "X-Requested-With", v, sizeof(v)) == ESP_OK && strcmp(v, "usbbridge") == 0;
+}
+
+static int allowed(httpd_req_t *r, int access)
+{
+    switch (access) {
+    case OPEN: return 1;
+    case AUTH: return is_authed(r);
+    case AUTH_OR_FIRST: return is_authed(r) || !password_set();
+    case AUTH_OR_AT_DEVICE: {
+        if (is_authed(r)) {
+            return 1;
+        }
+        ubweb_wifi_t w = {0};
+        if (cfg.wifi_status) {
+            cfg.wifi_status(&w);
+        }
+        return w.setup_window_s > 0 && via_ap(r);
+    }
+    }
+    return 0;
+}
+
+static esp_err_t api_handler(httpd_req_t *r)
+{
+    if (!csrf_ok(r)) {
+        httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "missing X-Requested-With");
+        return ESP_OK;
+    }
+    const char *name = r->uri + strlen("/api/");
+    const method_t *m = NULL;
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        if (strcmp(methods[i].name, name) == 0) {
+            m = &methods[i];
+        }
+    }
+    if (m == NULL) {
+        char e[96];
+        snprintf(e, sizeof(e), "unknown method \"%.40s\"", name);
+        return reply_error(r, e);
+    }
+    if (r->content_len > MAX_BODY) {
+        return reply_error(r, "bad request: too large");
+    }
+    char *body = calloc(1, r->content_len + 1);
+    if (body == NULL) {
+        return reply_error(r, "out of memory");
+    }
+    size_t got = 0;
+    while (got < r->content_len) {
+        int n = httpd_req_recv(r, body + got, r->content_len - got);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            free(body);
+            return ESP_FAIL;
+        }
+        got += (size_t)n;
+    }
+    cJSON *args = got ? cJSON_Parse(body) : cJSON_CreateArray();
+    // The body can hold passwords: clear it before freeing.
+    memset(body, 0, got);
+    free(body);
+    if (args == NULL || !cJSON_IsArray(args)) {
+        cJSON_Delete(args);
+        return reply_error(r, "bad request: the arguments must be a JSON array");
+    }
+    esp_err_t e;
+    if (m->nargs >= 0 && cJSON_GetArraySize(args) != m->nargs) {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "%s takes %d arguments, got %d", m->name, m->nargs, cJSON_GetArraySize(args));
+        e = reply_error(r, msg);
+    } else if (!allowed(r, m->access)) {
+        e = reply_error(r, password_set() ? "log in first" : "set a password first");
+    } else {
+        e = m->fn(r, args);
+    }
+    // Wipe strings that may be passwords or codes.
+    cJSON *it;
+    cJSON_ArrayForEach(it, args)
+    {
+        if (cJSON_IsString(it) && it->valuestring) {
+            memset(it->valuestring, 0, strlen(it->valuestring));
+        }
+    }
+    cJSON_Delete(args);
+    return e;
+}
+
+// ---- firmware update ----
+
+static esp_err_t ota_handler(httpd_req_t *r)
+{
+    if (!csrf_ok(r)) {
+        httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "missing X-Requested-With");
+        return ESP_OK;
+    }
+    if (!is_authed(r)) {
+        return reply_error(r, "log in first");
+    }
+    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    if (part == NULL) {
+        return reply_error(r, "no update partition");
+    }
+    if (r->content_len == 0 || r->content_len > part->size) {
+        return reply_error(r, "the file is empty or larger than the update partition");
+    }
+    esp_ota_handle_t h;
+    if (esp_ota_begin(part, r->content_len, &h) != ESP_OK) {
+        return reply_error(r, "cannot start the update");
+    }
+    UB_LOGI("web: firmware update, %u bytes into %s", (unsigned)r->content_len, part->label);
+    char *buf = malloc(4096);
+    size_t left = r->content_len;
+    esp_err_t err = buf ? ESP_OK : ESP_ERR_NO_MEM;
+    int checked = 0;
+    while (err == ESP_OK && left > 0) {
+        int n = httpd_req_recv(r, buf, left < 4096 ? left : 4096);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            err = ESP_FAIL;
+            break;
+        }
+        if (!checked) {
+            checked = 1;
+            if ((uint8_t)buf[0] != 0xE9) { // ESP image magic
+                err = ESP_ERR_INVALID_ARG;
+                break;
+            }
+        }
+        err = esp_ota_write(h, buf, (size_t)n);
+        left -= (size_t)n;
+    }
+    free(buf);
+    if (err != ESP_OK) {
+        esp_ota_abort(h);
+        UB_LOGW("web: update failed (%s)", esp_err_to_name(err));
+        return reply_error(r, err == ESP_ERR_INVALID_ARG ? "that is not an ESP32 firmware image (use usbbridge-esp32.bin)"
+                                                         : "the upload failed");
+    }
+    err = esp_ota_end(h);
+    if (err == ESP_OK) {
+        err = esp_ota_set_boot_partition(part);
+    }
+    if (err != ESP_OK) {
+        UB_LOGW("web: update rejected (%s)", esp_err_to_name(err));
+        return reply_error(r, err == ESP_ERR_OTA_VALIDATE_FAILED ? "the image did not validate (wrong chip or damaged file)"
+                                                                 : "could not switch to the new firmware");
+    }
+    UB_LOGI("web: update written to %s, restarting", part->label);
+    ubweb_restart_later(1500);
+    return reply_result(r, cJSON_CreateString(part->label));
+}
+
+// ---- pages ----
+
+static esp_err_t page_handler(httpd_req_t *r)
+{
+    httpd_resp_set_type(r, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(r, "X-Frame-Options", "DENY");
+    return httpd_resp_send(r, page_html_start, (ssize_t)strlen(page_html_start)); // EMBED_TXTFILES adds a NUL
+}
+
+// Anything else: on the setup access point, send the browser to the page
+// (captive portal checks such as /generate_204 land here); else 404.
+static esp_err_t not_found(httpd_req_t *r, httpd_err_code_t code)
+{
+    if (via_ap(r)) {
+        char loc[40];
+        uint32_t a = netif_addr("WIFI_AP_DEF");
+        snprintf(loc, sizeof(loc), "http://" IPSTR "/", IP2STR((esp_ip4_addr_t *)&a));
+        httpd_resp_set_status(r, "302 Found");
+        httpd_resp_set_hdr(r, "Location", loc);
+        httpd_resp_send(r, "", 0);
+        return ESP_OK;
+    }
+    httpd_resp_send_err(r, HTTPD_404_NOT_FOUND, "not found");
+    return ESP_OK;
+}
+
+int ubweb_start(const ubweb_config_t *c)
+{
+    cfg = *c;
+    httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
+    hc.stack_size = 12288; // Pair runs a TLS handshake on this task
+    hc.max_open_sockets = 5;
+    hc.lru_purge_enable = true;
+    hc.uri_match_fn = httpd_uri_match_wildcard;
+    hc.recv_wait_timeout = 10;
+    hc.send_wait_timeout = 10;
+    httpd_handle_t srv;
+    if (httpd_start(&srv, &hc) != ESP_OK) {
+        UB_LOGE("web: cannot start the server");
+        return -1;
+    }
+    static const httpd_uri_t uris[] = {
+        {.uri = "/", .method = HTTP_GET, .handler = page_handler},
+        {.uri = "/index.html", .method = HTTP_GET, .handler = page_handler},
+        {.uri = "/api/ota", .method = HTTP_POST, .handler = ota_handler},
+        {.uri = "/api/*", .method = HTTP_POST, .handler = api_handler},
+    };
+    for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
+        httpd_register_uri_handler(srv, &uris[i]);
+    }
+    httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, not_found);
+    UB_LOGI("web: page on port %d", hc.server_port);
+    return 0;
+}

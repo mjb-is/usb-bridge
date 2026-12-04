@@ -12,8 +12,9 @@ menu "usb-bridge"
         string "Wi-Fi network (SSID)"
         default ""
         help
-            Placeholder until on device setup (SoftAP and Improv) exists. A
-            value stored in NVS (namespace "ubcfg", key "wifi_ssid") wins.
+            Usually left empty: the device then opens its setup network and
+            web page. A value stored in NVS (namespace "ubcfg", key
+            "wifi_ssid", which the web page writes) wins.
 
     config UB_WIFI_PASSWORD
         string "Wi-Fi password"
@@ -46,5 +47,22 @@ menu "usb-bridge"
     config UB_DEBUG_LOG
         bool "Debug log (every URB)"
         default n
+
+    config UB_LED_GPIO
+        int "GPIO of the WS2812 RGB light (-1: none)"
+        default 48
+        range -1 48
+        help
+            48 on ESP32-S3-DevKitC-1 v1.0 and most N16R8 clones, 38 on
+            DevKitC-1 v1.1.
+
+    config UB_BUTTON_GPIO
+        int "GPIO of the setup button, active low (-1: none)"
+        default 0
+        range -1 48
+        help
+            The BOOT button. Held 3 s: setup mode (setup network for 10
+            minutes and a pairing code). Held 10 s: also clears the page
+            password.
 
 endmenu

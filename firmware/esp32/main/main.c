@@ -1,18 +1,19 @@
-// usb-bridge sharing node on the ESP32-S3: Wi-Fi, node identity in NVS,
-// first pairing, then reverse connect to the peer and share one device.
+// usb-bridge sharing node on the ESP32-S3: settings and node identity in
+// NVS, Wi-Fi (with a setup access point), the web page, the light and
+// button, pairing, then sharing one device with the one paired peer.
 #include <stdio.h>
 #include <string.h>
 
-#include "esp_event.h"
+#include "app.h"
+#include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_system.h"
 #include "esp_mac.h"
-#include "esp_netif.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_timer.h"
 #include "esp_vfs_eventfd.h"
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/event_groups.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -21,11 +22,12 @@
 #include "ub_log.h"
 #include "ub_node.h"
 #include "ub_usbhost.h"
+#include "ubweb.h"
 
 static const char *TAG = "usb-bridge";
 
 #define NVS_NODE "ubridge" // node key, peer, last shared device
-#define NVS_CFG "ubcfg"    // settings (Wi-Fi, first pairing)
+#define NVS_CFG UBWEB_NVS  // settings (Wi-Fi, name, page password, first pairing)
 
 // ---- logging ----
 
@@ -110,57 +112,77 @@ static void erase_setting(const char *key)
     }
 }
 
-// ---- Wi-Fi (station) ----
+// ---- state for the light, and the button ----
 
-static EventGroupHandle_t wifi_events;
-#define WIFI_UP BIT0
+static ub_node_t node;
+static ub_backend_t *backend;
 
-static void wifi_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+static led_state_t led_state(void)
 {
-    if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)) {
-        xEventGroupClearBits(wifi_events, WIFI_UP);
-        esp_wifi_connect(); // retries for ever; the node backs off on its own
-    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        ip_event_got_ip_t *e = data;
-        ESP_LOGI(TAG, "Wi-Fi up, address " IPSTR, IP2STR(&e->ip_info.ip));
-        xEventGroupSetBits(wifi_events, WIFI_UP);
+    ubweb_wifi_t w;
+    wifi_status(&w);
+    ub_node_status_t st;
+    ub_node_status(&node, &st);
+    if (backend == NULL) {
+        return LED_ERROR;
     }
+    if (w.ap_active) {
+        return LED_SETUP;
+    }
+    if (!w.sta_connected) {
+        return LED_CONNECTING;
+    }
+    if (!st.have_peer) {
+        return LED_UNPAIRED;
+    }
+    if (st.session_active) {
+        return LED_ATTACHED;
+    }
+    if (st.peer.reverse && st.idle == 0) {
+        return st.last_err[0] ? LED_ERROR : LED_CONNECTING;
+    }
+    return LED_IDLE;
 }
 
-static int wifi_start(void)
+static void on_hold(int seconds)
 {
-    char ssid[33], pass[65];
-    setting("wifi_ssid", CONFIG_UB_WIFI_SSID, ssid, sizeof(ssid));
-    setting("wifi_pass", CONFIG_UB_WIFI_PASSWORD, pass, sizeof(pass));
-    if (!ssid[0]) {
-        ESP_LOGE(TAG, "no Wi-Fi network set (menuconfig: usb-bridge, or NVS ubcfg/wifi_ssid)");
-        return -1;
+    if (seconds >= 10) {
+        ESP_LOGW(TAG, "button: page password cleared; run first setup on the page");
+        erase_setting("web_pw");
     }
-    wifi_events = xEventGroupCreate();
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_handler, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_handler, NULL));
-    wifi_config_t wc = {0};
-    memcpy(wc.sta.ssid, ssid, strlen(ssid));
-    memcpy(wc.sta.password, pass, strlen(pass));
-    memset(pass, 0, sizeof(pass));
-    wc.sta.threshold.authmode = wc.sta.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE)); // latency over power: serial sticks are chatty
-    ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_LOGI(TAG, "connecting to Wi-Fi %s", ssid);
-    xEventGroupWaitBits(wifi_events, WIFI_UP, pdFALSE, pdTRUE, portMAX_DELAY);
-    return 0;
+    // Setup mode: the setup network for 10 minutes, and a pairing code that
+    // the page shows to devices on that network.
+    wifi_setup_window(600);
+    char code[UB_CODE_DISPLAY];
+    int valid;
+    ub_node_pair_code(&node, code, &valid);
+    ESP_LOGI(TAG, "button: setup mode for 10 minutes");
+}
+
+// ---- firmware update check ----
+
+// After an update the new image runs once "pending": it must show that it
+// works (joins Wi-Fi, or without a network just keeps running), else the
+// device restarts into the previous image.
+static int pending_verify;
+
+static void check_update(int sta_configured, int sta_up)
+{
+    if (!pending_verify) {
+        return;
+    }
+    int64_t up = esp_timer_get_time() / 1000000;
+    if ((sta_up && up >= 15) || (!sta_configured && up >= 60)) {
+        esp_ota_mark_app_valid_cancel_rollback();
+        pending_verify = 0;
+        ESP_LOGI(TAG, "new firmware works: kept");
+    } else if (up >= 180) {
+        ESP_LOGE(TAG, "new firmware did not get on the network: going back to the previous one");
+        esp_ota_mark_app_invalid_rollback_and_reboot();
+    }
 }
 
 // ---- main ----
-
-static ub_node_t node;
 
 void app_main(void)
 {
@@ -178,23 +200,32 @@ void app_main(void)
     esp_vfs_eventfd_config_t efd = ESP_VFS_EVENTD_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_vfs_eventfd_register(&efd));
 
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    esp_ota_img_states_t ost;
+    if (run && esp_ota_get_state_partition(run, &ost) == ESP_OK && ost == ESP_OTA_IMG_PENDING_VERIFY) {
+        pending_verify = 1;
+        ESP_LOGW(TAG, "running new firmware from %s: checking it works", run->label);
+    }
+    ESP_LOGI(TAG, "firmware %s", esp_app_get_description()->version);
+
     char name[UB_NAME_MAX + 1];
     setting("name", CONFIG_UB_NODE_NAME, name, sizeof(name));
-    if (!name[0]) {
+    if (!name[0] || !ub_valid_name(name)) {
         uint8_t mac[6];
         esp_read_mac(mac, ESP_MAC_WIFI_STA);
         snprintf(name, sizeof(name), "esp-%02x%02x%02x", mac[3], mac[4], mac[5]);
     }
 
 #if CONFIG_UB_FAKE_DEVICE
-    ub_backend_t *backend = ub_fake_cdc_new();
+    backend = ub_fake_cdc_new();
+    const char *note = "Test build: this shares a fake loopback serial device, not the USB port.";
     ESP_LOGW(TAG, "sharing the fake loopback device, not the USB port");
 #else
-    ub_backend_t *backend = ub_usbhost_start();
+    backend = ub_usbhost_start();
+    const char *note = NULL;
 #endif
     if (backend == NULL) {
         ESP_LOGE(TAG, "no device backend");
-        return;
     }
 
     ub_store_t store = {nvs_get, nvs_set, nvs_erase, NULL};
@@ -202,43 +233,65 @@ void app_main(void)
         ESP_LOGE(TAG, "node start failed");
         return;
     }
-    if (wifi_start() != 0) {
-        return;
-    }
+    indicator_start(CONFIG_UB_LED_GPIO, CONFIG_UB_BUTTON_GPIO, led_state, on_hold);
 
-    if (!node.have_peer) {
-        char addr[128], code[32];
-        setting("pair_addr", CONFIG_UB_PAIR_ADDR, addr, sizeof(addr));
-        setting("pair_code", CONFIG_UB_PAIR_CODE, code, sizeof(code));
-        if (!addr[0] || !code[0]) {
-            ESP_LOGW(TAG, "not paired: set a peer address and pairing code (menuconfig or NVS ubcfg)");
-        }
-        for (int attempt = 0; addr[0] && code[0] && attempt < 5 && !node.have_peer; attempt++) {
-            char e[200];
-            if (ub_node_pair(&node, addr, code, 1, e, sizeof(e)) == 0) {
-                erase_setting("pair_code"); // one use
-                break;
-            }
-            ESP_LOGW(TAG, "pairing with %s failed: %s", addr, e);
-            if (strstr(e, "peer:") != NULL) {
-                break; // the peer said no (wrong or expired code): retrying will not help
-            }
-            vTaskDelay(pdMS_TO_TICKS(5000));
-        }
-        memset(code, 0, sizeof(code));
-    }
+    char ssid[33], pass[65];
+    setting("wifi_ssid", CONFIG_UB_WIFI_SSID, ssid, sizeof(ssid));
+    setting("wifi_pass", CONFIG_UB_WIFI_PASSWORD, pass, sizeof(pass));
+    wifi_init(name, ssid, pass);
+    memset(pass, 0, sizeof(pass));
 
+    ubweb_config_t wc = {.node = &node, .device_note = note, .wifi_status = wifi_status};
+    ubweb_start(&wc);
+    ub_node_listen(&node, UB_DEFAULT_PORT);
     if (ub_node_start(&node) != 0) {
         ESP_LOGE(TAG, "cannot start reverse connect");
-        return;
     }
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(60000));
-        ub_node_status_t st;
-        ub_node_status(&node, &st);
-        ESP_LOGI(TAG, "peer %s: %d waiting connections, %s%s%s; free heap %u internal, %u total",
-                 st.have_peer ? st.peer.name : "(none)", st.idle, st.session_active ? "device in use" : "device free",
-                 st.last_err[0] ? ", last error: " : "", st.last_err,
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)esp_get_free_heap_size());
+
+    if (ssid[0] && !wifi_wait_ip(30000)) {
+        ESP_LOGW(TAG, "cannot join %s yet: setup network on as well", ssid);
+        wifi_ap_start(0);
+    }
+
+    int first_pair_done = 0;
+    for (int t = 0;; t++) {
+        ubweb_wifi_t w;
+        wifi_status(&w);
+        wifi_tick();
+        check_update(w.sta_configured, w.sta_connected);
+
+        // First pairing from NVS or menuconfig (before the page existed;
+        // still handy for scripted installs).
+        if (!first_pair_done && w.sta_connected) {
+            first_pair_done = 1;
+            char addr[128], code[32];
+            setting("pair_addr", CONFIG_UB_PAIR_ADDR, addr, sizeof(addr));
+            setting("pair_code", CONFIG_UB_PAIR_CODE, code, sizeof(code));
+            for (int attempt = 0; !node.have_peer && addr[0] && code[0] && attempt < 5; attempt++) {
+                char e[200];
+                if (ub_node_pair(&node, addr, code, 1, e, sizeof(e)) == 0) {
+                    break;
+                }
+                ESP_LOGW(TAG, "pairing with %s failed: %s", addr, e);
+                if (strstr(e, "peer:") != NULL) {
+                    break; // the peer said no (wrong or expired code): retrying will not help
+                }
+                vTaskDelay(pdMS_TO_TICKS(5000));
+            }
+            if (code[0]) {
+                erase_setting("pair_code"); // one use
+            }
+            memset(code, 0, sizeof(code));
+        }
+
+        if (t % 60 == 59) {
+            ub_node_status_t st;
+            ub_node_status(&node, &st);
+            ESP_LOGI(TAG, "peer %s: %d waiting connections, %s%s%s; Wi-Fi %s %d dBm; free heap %u internal, %u total",
+                     st.have_peer ? st.peer.name : "(none)", st.idle, st.session_active ? "device in use" : "device free",
+                     st.last_err[0] ? ", last error: " : "", st.last_err, w.sta_connected ? w.ip : "down", w.rssi,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)esp_get_free_heap_size());
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }

@@ -64,12 +64,18 @@ target_include_directories(ubnode PUBLIC ${C}/ubnode/include)
 target_link_libraries(ubnode PUBLIC ubpair ubproto)
 ub_target(ubnode)
 
+# Only the portable part of the web component (password hashes).
+add_library(ubwebpw STATIC ${C}/ubweb/ub_pwhash.c)
+target_include_directories(ubwebpw PUBLIC ${C}/ubweb/include)
+target_link_libraries(ubwebpw PUBLIC ubpair)
+ub_target(ubwebpw)
+
 add_executable(test_ubproto tests/test_ubproto.c)
 target_link_libraries(test_ubproto ubproto ubfake)
 ub_target(test_ubproto)
 
 add_executable(test_ubpair tests/test_ubpair.c)
-target_link_libraries(test_ubpair ubnode ubpair)
+target_link_libraries(test_ubpair ubnode ubpair ubwebpw)
 ub_target(test_ubpair)
 
 add_executable(ubnode_host ubnode_host.c)

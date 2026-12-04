@@ -1,0 +1,184 @@
+// Wi-Fi: the station on the stored network, and the open setup access
+// point "usb-bridge-XXXXXX" for first setup, when the stored network cannot
+// be joined, and in setup mode from the button.
+#include <stdio.h>
+#include <string.h>
+
+#include "app.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+
+static const char *TAG = "usb-bridge";
+
+static esp_netif_t *sta_if, *ap_if;
+static EventGroupHandle_t events;
+#define GOT_IP BIT0
+
+static char sta_ssid[33];
+static int sta_configured;
+static volatile int sta_up;
+static char ip_str[16];
+static char ap_ssid[33];
+static volatile int ap_on;
+static int64_t ap_until, window_until;
+static esp_timer_handle_t retry_timer;
+static int fails;
+static const int backoff_s[] = {1, 2, 4, 8, 15, 30};
+
+static int64_t now_s(void) { return esp_timer_get_time() / 1000000; }
+
+static int ap_clients(void)
+{
+    wifi_sta_list_t l;
+    if (!ap_on || esp_wifi_ap_get_sta_list(&l) != ESP_OK) {
+        return 0;
+    }
+    return l.num;
+}
+
+static void retry_cb(void *arg) { esp_wifi_connect(); }
+
+static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        if (sta_configured) {
+            esp_wifi_connect();
+        }
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        sta_up = 0;
+        ip_str[0] = 0;
+        xEventGroupClearBits(events, GOT_IP);
+        if (sta_configured) {
+            // Trying to join scans every channel, which upsets phones on the
+            // setup access point: slow down while someone uses it.
+            int nb = (int)(sizeof(backoff_s) / sizeof(backoff_s[0]));
+            int wait = ap_clients() > 0 ? 30 : backoff_s[fails < nb ? fails : nb - 1];
+            fails++;
+            esp_timer_stop(retry_timer);
+            esp_timer_start_once(retry_timer, (uint64_t)wait * 1000000);
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *e = data;
+        snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&e->ip_info.ip));
+        ESP_LOGI(TAG, "Wi-Fi up, address %s", ip_str);
+        fails = 0;
+        sta_up = 1;
+        xEventGroupSetBits(events, GOT_IP);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
+        ESP_LOGI(TAG, "setup network: a device joined");
+    }
+}
+
+void wifi_init(const char *hostname, const char *ssid, const char *pass)
+{
+    events = xEventGroupCreate();
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    sta_if = esp_netif_create_default_wifi_sta();
+    ap_if = esp_netif_create_default_wifi_ap();
+    esp_netif_set_hostname(sta_if, hostname);
+    wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&ic));
+    // Settings live in our own NVS namespace; keep the driver's copy in RAM.
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, handler, NULL));
+    esp_timer_create_args_t ta = {.callback = retry_cb, .name = "wifiretry"};
+    ESP_ERROR_CHECK(esp_timer_create(&ta, &retry_timer));
+
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+    snprintf(ap_ssid, sizeof(ap_ssid), "usb-bridge-%02X%02X%02X", mac[3], mac[4], mac[5]);
+
+    sta_configured = ssid && ssid[0];
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    if (sta_configured) {
+        snprintf(sta_ssid, sizeof(sta_ssid), "%s", ssid);
+        wifi_config_t wc = {0};
+        memcpy(wc.sta.ssid, ssid, strnlen(ssid, sizeof(wc.sta.ssid)));
+        memcpy(wc.sta.password, pass, strnlen(pass, sizeof(wc.sta.password)));
+        wc.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+        wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN; // strongest access point of the network
+        wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
+        memset(&wc, 0, sizeof(wc));
+    }
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE)); // latency over power: serial sticks are chatty
+    ESP_ERROR_CHECK(esp_wifi_start());
+    if (sta_configured) {
+        ESP_LOGI(TAG, "connecting to Wi-Fi %s", ssid);
+    } else {
+        ESP_LOGW(TAG, "no Wi-Fi network set up: open the setup network %s", ap_ssid);
+        wifi_ap_start(0);
+    }
+}
+
+int wifi_wait_ip(int ms)
+{
+    return (xEventGroupWaitBits(events, GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(ms)) & GOT_IP) != 0;
+}
+
+void wifi_ap_start(int min_seconds)
+{
+    int64_t until = now_s() + min_seconds;
+    if (until > ap_until) {
+        ap_until = until;
+    }
+    if (ap_on) {
+        return;
+    }
+    wifi_config_t ac = {0};
+    memcpy(ac.ap.ssid, ap_ssid, strlen(ap_ssid));
+    ac.ap.ssid_len = (uint8_t)strlen(ap_ssid);
+    ac.ap.authmode = WIFI_AUTH_OPEN;
+    ac.ap.max_connection = 4;
+    ac.ap.channel = 1; // follows the station's channel once that is connected
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    if (esp_wifi_set_config(WIFI_IF_AP, &ac) != ESP_OK) {
+        ESP_LOGE(TAG, "cannot start the setup network");
+        return;
+    }
+    ap_on = 1;
+    ubweb_captive_dns(1);
+    ESP_LOGI(TAG, "setup network %s on (open): join it and the setup page opens, or browse to 192.168.4.1", ap_ssid);
+}
+
+void wifi_setup_window(int seconds)
+{
+    window_until = now_s() + seconds;
+    wifi_ap_start(seconds);
+}
+
+void wifi_tick(void)
+{
+    if (ap_on && sta_up && now_s() >= ap_until && now_s() >= window_until && ap_clients() == 0) {
+        ubweb_captive_dns(0);
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        ap_on = 0;
+        ESP_LOGI(TAG, "setup network off");
+    }
+}
+
+void wifi_status(ubweb_wifi_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    o->sta_configured = sta_configured;
+    o->sta_connected = sta_up;
+    snprintf(o->sta_ssid, sizeof(o->sta_ssid), "%s", sta_ssid);
+    snprintf(o->ip, sizeof(o->ip), "%s", ip_str);
+    wifi_ap_record_t ai;
+    if (sta_up && esp_wifi_sta_get_ap_info(&ai) == ESP_OK) {
+        o->rssi = ai.rssi;
+    }
+    o->ap_active = ap_on;
+    snprintf(o->ap_ssid, sizeof(o->ap_ssid), "%s", ap_ssid);
+    o->ap_clients = ap_clients();
+    int64_t left = window_until - now_s();
+    o->setup_window_s = left > 0 ? (int)left : 0;
+}

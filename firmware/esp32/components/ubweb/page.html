@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>usb-bridge</title>
+<style>
+:root {
+  --bg: #f4f5f7; --card: #ffffff; --text: #1d2330; --muted: #5d6677; --line: #e2e5ea;
+  --accent: #2f6fde; --accent-text: #ffffff; --ok: #1d8a4e; --warn: #b26a00; --bad: #c8312c;
+  --field: #ffffff; --chip: #eef1f5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c; --card: #1d2128; --text: #e6e9ee; --muted: #9aa3b2; --line: #2d333d;
+    --accent: #5b93f0; --accent-text: #0d1117; --ok: #4cc27f; --warn: #e0a640; --bad: #ef6a64;
+    --field: #15181d; --chip: #262b33;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { padding: 18px 16px 6px; max-width: 760px; margin: 0 auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+header h1 { font-size: 20px; margin: 0; font-weight: 650; }
+header .sub { color: var(--muted); font-size: 13px; }
+main { max-width: 760px; margin: 0 auto; padding: 8px 16px 40px; display: grid; gap: 14px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+.card h2 { font-size: 15px; margin: 0 0 10px; font-weight: 650; }
+.grid { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; }
+.grid dt { color: var(--muted); }
+.grid dd { margin: 0; word-break: break-word; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--chip); font-size: 13px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.ok .dot { background: var(--ok); } .warn .dot { background: var(--warn); } .bad .dot { background: var(--bad); }
+.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; }
+label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+input, select { width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--field); color: var(--text); font: inherit; }
+input[type=file] { padding: 7px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+button { padding: 9px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--chip); color: var(--text); font: inherit; cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button.danger { color: var(--bad); }
+button:disabled { opacity: .55; cursor: default; }
+.msg { margin-top: 10px; font-size: 14px; min-height: 1em; }
+.msg.err { color: var(--bad); } .msg.good { color: var(--ok); }
+.code { font: 600 28px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 2px; margin: 6px 0; }
+.hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-top: 10px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 620px) { .two { grid-template-columns: 1fr; } }
+.hidden { display: none !important; }
+progress { width: 100%; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1 id="title">usb-bridge</h1>
+    <div class="sub" id="subtitle">loading</div>
+  </div>
+  <div style="flex:1"></div>
+  <span class="pill" id="state"><span class="dot"></span><span id="stateText">...</span></span>
+  <button id="logout" class="hidden">Log out</button>
+</header>
+<main>
+
+<section class="card hidden" id="setupCard">
+  <h2>First setup</h2>
+  <p class="hint" id="setupHint">Choose the Wi-Fi network this device should join and a password for this page.</p>
+  <label for="sNet">Wi-Fi network</label>
+  <div class="row" style="margin-top:0">
+    <select id="sNet" style="flex:1"><option value="">(keep the current network)</option></select>
+    <button id="sScan">Scan</button>
+  </div>
+  <input id="sNetOther" class="hidden" placeholder="Network name" autocomplete="off" style="margin-top:8px">
+  <label for="sWpass">Wi-Fi password</label>
+  <input id="sWpass" type="password" autocomplete="off">
+  <label for="sName">Name of this device</label>
+  <input id="sName" autocomplete="off" spellcheck="false">
+  <label for="sPass">Password for this page (8 characters or more)</label>
+  <input id="sPass" type="password" autocomplete="new-password">
+  <label for="sPass2">Same password again</label>
+  <input id="sPass2" type="password" autocomplete="new-password">
+  <div class="row"><button class="primary" id="sSave">Save</button></div>
+  <div class="msg" id="sMsg"></div>
+</section>
+
+<section class="card hidden" id="loginCard">
+  <h2>Log in</h2>
+  <p class="hint">Settings, pairing and updates need the password chosen at first setup.</p>
+  <label for="lPass">Password</label>
+  <input id="lPass" type="password" autocomplete="current-password">
+  <div class="row"><button class="primary" id="lGo">Log in</button></div>
+  <div class="msg" id="lMsg"></div>
+  <p class="hint">Forgotten? Hold the BOOT button for 10 seconds (the light turns white), then run first setup again on this page.</p>
+</section>
+
+<section class="card hidden" id="codeAtDevice">
+  <h2>Pairing code</h2>
+  <div class="code mono" id="adCode"></div>
+  <p class="hint">On the other usb-bridge node run <span class="mono" id="adCmd"></span>. The code is valid for <span id="adLeft"></span>.</p>
+</section>
+
+<div class="two">
+  <section class="card">
+    <h2>This device</h2>
+    <dl class="grid">
+      <dt>Name</dt><dd id="dName"></dd>
+      <dt>Key</dt><dd class="mono" id="dKey"></dd>
+      <dt>Firmware</dt><dd id="dVer"></dd>
+      <dt>Wi-Fi</dt><dd id="dWifi"></dd>
+      <dt>Address</dt><dd id="dIp"></dd>
+      <dt>Setup network</dt><dd id="dAp"></dd>
+    </dl>
+  </section>
+  <section class="card">
+    <h2>Shared USB device</h2>
+    <dl class="grid">
+      <dt>Device</dt><dd id="uDesc"></dd>
+      <dt>Key</dt><dd class="mono" id="uKey"></dd>
+      <dt>State</dt><dd id="uState"></dd>
+    </dl>
+    <p class="hint" id="uNote"></p>
+  </section>
+</div>
+
+<section class="card">
+  <h2>Paired node</h2>
+  <div id="pNone" class="hint">Not paired yet.</div>
+  <dl class="grid hidden" id="pInfo">
+    <dt>Name</dt><dd id="pName"></dd>
+    <dt>Key</dt><dd class="mono" id="pKey"></dd>
+    <dt>Address</dt><dd id="pAddr"></dd>
+    <dt>How</dt><dd id="pRel"></dd>
+    <dt>Connection</dt><dd id="pLink"></dd>
+  </dl>
+  <div class="row hidden authOnly" id="pForgetRow"><button class="danger" id="pForget">Forget this node</button></div>
+  <div class="msg" id="pMsg"></div>
+</section>
+
+<section class="card hidden authOnly" id="pairCard">
+  <h2>Pair with a usb-bridge node</h2>
+  <p class="hint">Pairing replaces the node this device is paired with now.</p>
+  <div class="two">
+    <div>
+      <h2 style="font-size:14px">This device connects to the node</h2>
+      <p class="hint">On the other node run <span class="mono">usbbridge pair-code</span>, then enter its address and the code here. Works when the other node is reachable from this network.</p>
+      <label for="aAddr">Address of the other node (host or host:port)</label>
+      <input id="aAddr" placeholder="192.168.1.20" autocomplete="off" spellcheck="false">
+      <label for="aCode">Pairing code</label>
+      <input id="aCode" class="mono" placeholder="XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false">
+      <div class="row"><button class="primary" id="aGo">Pair</button></div>
+      <div class="msg" id="aMsg"></div>
+    </div>
+    <div>
+      <h2 style="font-size:14px">The node connects to this device</h2>
+      <p class="hint">Show a code here, then on the other node run the command below. That node must be able to reach this device's address.</p>
+      <div class="row" style="margin-top:4px"><button id="bGo">Show a pairing code</button></div>
+      <div class="hidden" id="bShow">
+        <div class="code mono" id="bCode"></div>
+        <div class="mono" id="bCmd" style="word-break:break-all"></div>
+        <p class="hint">Valid for <span id="bLeft"></span>, once.</p>
+      </div>
+      <div class="msg" id="bMsg"></div>
+    </div>
+  </div>
+</section>
+
+<section class="card hidden authOnly">
+  <h2>Settings</h2>
+  <div class="two">
+    <div>
+      <label for="nName">Device name</label>
+      <input id="nName" autocomplete="off" spellcheck="false">
+      <div class="row"><button id="nGo">Rename and restart</button></div>
+      <p class="hint">The paired node keeps showing the old name until it pairs again.</p>
+      <div class="msg" id="nMsg"></div>
+    </div>
+    <div>
+      <label for="wNet">Wi-Fi network</label>
+      <div class="row" style="margin-top:0">
+        <select id="wNet" style="flex:1"></select>
+        <button id="wScan">Scan</button>
+      </div>
+      <input id="wNetOther" class="hidden" placeholder="Network name" autocomplete="off" style="margin-top:8px">
+      <label for="wPass">Wi-Fi password</label>
+      <input id="wPass" type="password" autocomplete="off">
+      <div class="row"><button id="wGo">Save and restart</button></div>
+      <div class="msg" id="wMsg"></div>
+    </div>
+  </div>
+  <details>
+    <summary>Change the page password</summary>
+    <label for="cOld">Current password</label>
+    <input id="cOld" type="password" autocomplete="current-password">
+    <label for="cNew">New password (8 characters or more)</label>
+    <input id="cNew" type="password" autocomplete="new-password">
+    <div class="row"><button id="cGo">Change password</button></div>
+    <div class="msg" id="cMsg"></div>
+  </details>
+</section>
+
+<section class="card hidden authOnly">
+  <h2>Firmware</h2>
+  <p class="hint">Upload <span class="mono">usbbridge-esp32.bin</span>. The device restarts into it and goes back to the current firmware by itself if the new one does not come up.</p>
+  <input id="fFile" type="file" accept=".bin">
+  <progress id="fProg" class="hidden" max="100" value="0"></progress>
+  <div class="row"><button id="fGo">Update</button><span style="flex:1"></span><button class="danger" id="rGo">Restart</button></div>
+  <div class="msg" id="fMsg"></div>
+</section>
+
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let ov = null, firstLoad = true, codeTimer = null;
+
+function call(m, ...args) {
+  return fetch("api/" + m, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "usbbridge" }, body: JSON.stringify(args) })
+    .then((r) => r.json())
+    .then((j) => ("error" in j ? Promise.reject(j.error) : j.result));
+}
+function show(el, on) { (typeof el === "string" ? $(el) : el).classList.toggle("hidden", !on); }
+function msg(id, text, kind) { const e = $(id); e.textContent = text || ""; e.className = "msg" + (kind ? " " + kind : ""); }
+function busy(btn, on) { $(btn).disabled = on; }
+function mins(s) { const m = Math.floor(s / 60), r = s % 60; return m + ":" + String(r).padStart(2, "0"); }
+function host() { return (ov && ov.esp.wifi.ip) || location.hostname; }
+function pairCmd(code) {
+  const port = ov && ov.listen && ov.listen !== ":3241" ? ov.listen : "";
+  return "usbbridge pair " + host() + port + " " + code;
+}
+
+function setState(cls, text) { $("state").className = "pill " + cls; $("stateText").textContent = text; }
+
+function render() {
+  const e = ov.esp, w = e.wifi, peer = ov.peers[0];
+  document.title = ov.name + " (usb-bridge)";
+  $("title").textContent = ov.name;
+  $("subtitle").textContent = "usb-bridge sharing node, firmware " + ov.version;
+  $("dName").textContent = ov.name;
+  $("dKey").textContent = ov.key;
+  $("dVer").textContent = ov.version + (e.partition ? " (" + e.partition + ")" : "");
+  $("dWifi").textContent = !w.configured ? "not set up" : w.connected ? w.ssid + " (" + w.rssi + " dBm)" : "connecting to " + (w.ssid || "the stored network");
+  $("dIp").textContent = w.ip || "-";
+  $("dAp").textContent = w.apActive ? w.apSSID + " (" + w.apClients + " connected)" + (e.setupWindow ? ", " + mins(e.setupWindow) + " left" : "") : "off";
+
+  const d = e.device;
+  $("uDesc").textContent = d.description + (d.class && d.class !== "-" ? " (" + d.class + ", " + d.speed + ")" : "");
+  $("uKey").textContent = d.key || "-";
+  $("uState").textContent = !d.present ? "not plugged in" : e.inUse ? "attached by " + (peer ? peer.name : "the peer") : "free";
+  $("uNote").textContent = e.deviceNote || "";
+
+  show("pNone", !peer); show("pInfo", !!peer); show("pForgetRow", !!peer && e.authed);
+  if (peer) {
+    $("pName").textContent = peer.name;
+    $("pKey").textContent = peer.key;
+    $("pAddr").textContent = peer.addr || "(it connects here)";
+    $("pRel").textContent = peer.relation;
+    $("pLink").textContent = peer.link;
+  }
+
+  if (!w.connected && w.apActive) setState("warn", "setup network on");
+  else if (!w.connected) setState("warn", "connecting to Wi-Fi");
+  else if (!peer) setState("warn", "not paired");
+  else if (e.inUse) setState("ok", "device attached");
+  else if (peer.reverse && e.reverse.idle === 0) setState(e.reverse.lastError ? "bad" : "warn", e.reverse.lastError ? "cannot reach " + peer.name : "connecting");
+  else setState("ok", "paired, ready");
+
+  const needSetup = !e.passwordSet;
+  show("setupCard", needSetup || (e.authed && e.viaSetupAP && !w.connected));
+  show("loginCard", e.passwordSet && !e.authed);
+  show("logout", e.authed);
+  document.querySelectorAll(".authOnly").forEach((el) => { if (el.id !== "pForgetRow") show(el, e.authed); });
+  $("setupHint").textContent = e.passwordSet
+    ? "Pick the Wi-Fi network this device should join. Leave the page password empty to keep it."
+    : "Choose the Wi-Fi network this device should join (or keep the current one) and a password for this page.";
+
+  show("codeAtDevice", !e.authed && !!e.pairCode);
+  if (e.pairCode) {
+    $("adCode").textContent = e.pairCode.code;
+    $("adCmd").textContent = pairCmd(e.pairCode.code);
+    $("adLeft").textContent = mins(e.pairCode.validSeconds);
+    if (e.authed) showCode(e.pairCode);
+  } else if (e.authed) {
+    show("bShow", false);
+  }
+
+  if (firstLoad) {
+    firstLoad = false;
+    $("sName").value = ov.name;
+    $("nName").value = ov.name;
+    fillNets("wNet", [], w.ssid);
+    if (needSetup && w.apActive && !w.connected) scan("sNet", "sScan", "sMsg");
+  }
+}
+
+function refresh() {
+  return call("GetOverview").then((o) => { ov = o; render(); }).catch((e) => { setState("bad", "no answer"); });
+}
+
+function fillNets(sel, nets, current) {
+  const s = $(sel), keep = sel === "sNet";
+  s.innerHTML = "";
+  const add = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; s.appendChild(o); };
+  if (keep) add("", "(keep the current network)");
+  else if (current) add(current, current + " (current)");
+  for (const n of nets) if (!(n.ssid === current && !keep)) add(n.ssid, n.ssid + "  " + n.rssi + " dBm" + (n.secure ? "" : ", open"));
+  add("\u0001other", "Other network...");
+  s.onchange = () => show(sel + "Other", s.value === "\u0001other");
+  show(sel + "Other", s.value === "\u0001other");
+}
+function netValue(sel) { const v = $(sel).value; return v === "\u0001other" ? $(sel + "Other").value.trim() : v; }
+
+function scan(sel, btn, out) {
+  busy(btn, true); msg(out, "Scanning...");
+  return call("ScanWifi").then((nets) => {
+    fillNets(sel, nets, ov ? ov.esp.wifi.ssid : "");
+    if (sel === "sNet" && nets.length && !(ov && ov.esp.wifi.configured)) $(sel).value = nets[0].ssid;
+    msg(out, nets.length ? "" : "No networks found.");
+  }).catch((e) => msg(out, e, "err")).finally(() => busy(btn, false));
+}
+
+function restarting(out, text) {
+  msg(out, text, "good");
+  setTimeout(() => { const t = setInterval(() => refresh().then(() => { if (ov) clearInterval(t); }), 3000); }, 4000);
+}
+
+$("sScan").onclick = () => scan("sNet", "sScan", "sMsg");
+$("wScan").onclick = () => scan("wNet", "wScan", "wMsg");
+
+$("sSave").onclick = () => {
+  const pw = $("sPass").value, pw2 = $("sPass2").value, ssid = netValue("sNet");
+  if (pw !== pw2) return msg("sMsg", "The two passwords differ.", "err");
+  busy("sSave", true); msg("sMsg", "Saving...");
+  call("Setup", ssid, ssid ? $("sWpass").value : "", pw, $("sName").value.trim()).then((r) => {
+    $("sPass").value = $("sPass2").value = $("sWpass").value = "";
+    if (r.restart) restarting("sMsg", ssid ? "Saved. The device restarts and joins " + ssid + ". Connect back to that network and open this device's address there (your router lists it as " + ($("sName").value.trim() || ov.name) + ")." : "Saved. Restarting...");
+    else { msg("sMsg", "Saved.", "good"); refresh(); }
+  }).catch((e) => msg("sMsg", e, "err")).finally(() => busy("sSave", false));
+};
+
+$("lGo").onclick = () => {
+  busy("lGo", true); msg("lMsg", "Checking...");
+  call("Login", $("lPass").value).then(() => { $("lPass").value = ""; msg("lMsg", ""); firstLoad = true; refresh(); })
+    .catch((e) => msg("lMsg", e, "err")).finally(() => busy("lGo", false));
+};
+$("lPass").onkeydown = (ev) => { if (ev.key === "Enter") $("lGo").click(); };
+$("logout").onclick = () => call("Logout").then(refresh);
+
+$("pForget").onclick = () => {
+  const p = ov.peers[0];
+  if (!p || !confirm("Forget " + p.name + "? It can no longer use the device until it pairs again.")) return;
+  call("Unpair", p.name).then(() => { msg("pMsg", "Forgotten.", "good"); refresh(); }).catch((e) => msg("pMsg", e, "err"));
+};
+
+$("aGo").onclick = () => {
+  busy("aGo", true); msg("aMsg", "Pairing...");
+  call("Pair", $("aAddr").value, $("aCode").value, true).then((name) => {
+    $("aCode").value = ""; msg("aMsg", "Paired with " + name + ". This device now connects to it.", "good"); refresh();
+  }).catch((e) => msg("aMsg", e, "err")).finally(() => busy("aGo", false));
+};
+
+function showCode(pc) {
+  show("bShow", true);
+  $("bCode").textContent = pc.code;
+  $("bCmd").textContent = pairCmd(pc.code);
+  $("bLeft").textContent = mins(pc.validSeconds);
+}
+$("bGo").onclick = () => {
+  busy("bGo", true); msg("bMsg", "");
+  call("PairCode").then((pc) => { showCode(pc); refresh(); }).catch((e) => msg("bMsg", e, "err")).finally(() => busy("bGo", false));
+};
+
+$("nGo").onclick = () => {
+  const n = $("nName").value.trim();
+  call("SetName", n).then(() => restarting("nMsg", "Renamed to " + n + ". Restarting...")).catch((e) => msg("nMsg", e, "err"));
+};
+$("wGo").onclick = () => {
+  const ssid = netValue("wNet");
+  if (!ssid) return msg("wMsg", "Pick a network.", "err");
+  if (!confirm("Switch to " + ssid + " and restart? If it cannot join, the device opens its setup network again.")) return;
+  call("SetWifi", ssid, $("wPass").value).then(() => { $("wPass").value = ""; restarting("wMsg", "Saved. Restarting on " + ssid + "..."); })
+    .catch((e) => msg("wMsg", e, "err"));
+};
+$("cGo").onclick = () => {
+  call("SetPassword", $("cOld").value, $("cNew").value).then(() => { $("cOld").value = $("cNew").value = ""; msg("cMsg", "Password changed.", "good"); })
+    .catch((e) => msg("cMsg", e, "err"));
+};
+$("rGo").onclick = () => {
+  if (!confirm("Restart the device? The attached device drops for a few seconds.")) return;
+  call("Reboot").then(() => restarting("fMsg", "Restarting...")).catch((e) => msg("fMsg", e, "err"));
+};
+$("fGo").onclick = () => {
+  const f = $("fFile").files[0];
+  if (!f) return msg("fMsg", "Choose the firmware file first.", "err");
+  const x = new XMLHttpRequest();
+  x.open("POST", "api/ota");
+  x.setRequestHeader("X-Requested-With", "usbbridge");
+  x.setRequestHeader("Content-Type", "application/octet-stream");
+  show("fProg", true); busy("fGo", true); msg("fMsg", "Uploading...");
+  x.upload.onprogress = (ev) => { if (ev.lengthComputable) $("fProg").value = (100 * ev.loaded) / ev.total; };
+  x.onload = () => {
+    busy("fGo", false);
+    let j = {};
+    try { j = JSON.parse(x.responseText); } catch (e) { j = { error: "unexpected answer" }; }
+    if ("error" in j) { show("fProg", false); msg("fMsg", j.error, "err"); }
+    else restarting("fMsg", "Written to " + j.result + ". Restarting into the new firmware...");
+  };
+  x.onerror = () => { busy("fGo", false); show("fProg", false); msg("fMsg", "The upload failed.", "err"); };
+  x.send(f);
+};
+
+refresh();
+setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 3000);
+</script>
+</body>
+</html>
