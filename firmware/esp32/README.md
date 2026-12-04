@@ -72,3 +72,29 @@ sudo python3 host/tools/loopback_test.py /dev/ttyACM0
 
 `kill -USR1` on `ubnode_host run` unplugs or plugs the fake device, to test
 the session ending and the peer attaching again.
+
+## Throughput
+
+`host/tools/loopback_test.py` measures two things: `bulk` writes 4 KiB and
+waits for the echo before the next block (bound by round trips), `stream`
+writes and reads at once (bound by how much the host driver keeps in
+flight). Linux `cdc_acm` keeps 16 bulk IN URBs of 128 bytes queued for a
+full speed device, so a serial stick moves at most about 2 KiB per network
+round trip, whatever the firmware does.
+
+On the test board (DevKitC clone, PCB antenna, RSSI -70 to -74 dBm, ping
+times 1 to 100 ms, 20 to 30 ms on average) with the fake device:
+
+| | bulk | stream |
+|---|---|---|
+| first hardware test | 20 to 23 KiB/s | (fake device dropped data) |
+| replies batched, larger windows | 42 to 50 KiB/s | 65 KiB/s |
+
+What changed: the session answers a burst of commands with one write (one
+TLS record, one or two TCP segments) instead of a record per URB; it reads
+everything already received before answering; lwIP windows are 32 KiB (were
+5.7 KiB), the Wi-Fi block ack windows are larger, and Wi-Fi and lwIP buffers
+may use PSRAM. Wi-Fi power save was already off. The rest is the radio
+link: a Zigbee or Z-Wave stick at 115200 baud needs about 12 KiB/s, and a
+board with a better signal gets proportionally more (the same code on Linux
+over a wired link moves about 1.4 MB/s).

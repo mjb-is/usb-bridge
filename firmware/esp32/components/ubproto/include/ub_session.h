@@ -23,6 +23,9 @@ typedef void (*ub_notify_fn)(void *arg);
 
 // Most URBs pending at once; more are failed with -ENOMEM.
 #define UB_SESSION_MAX_PENDING 128
+// Replies are gathered and written together up to this many bytes (one TLS
+// record at the default mbedTLS output size of 16 KiB).
+#define UB_SESSION_OUT_BATCH (16 * 1024)
 
 typedef struct ub_session ub_session_t;
 

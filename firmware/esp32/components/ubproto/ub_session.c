@@ -37,7 +37,11 @@ struct ub_session {
     ub_urb_t *done;
     int gone; // the device was unplugged
 
-
+    // Replies gathered for one write: on Wi-Fi every TLS record and TCP
+    // segment costs a frame and often a round trip, so a flush sends all
+    // its replies in one write.
+    uint8_t *out;
+    size_t out_len, out_cap;
 
     ub_session_stats_t stats;
 };
@@ -101,14 +105,54 @@ static void pending_remove(ub_session_t *s, ub_urb_t *u)
     }
 }
 
+// Sends what is gathered in out. UB_OK or UB_ERR_IO.
+static int out_send(ub_session_t *s)
+{
+    if (s->out_len == 0) {
+        return UB_OK;
+    }
+    int r = s->write(s->io, s->out, s->out_len) < 0 ? UB_ERR_IO : UB_OK;
+    s->out_len = 0;
+    return r;
+}
+
+// Makes room for n more bytes in out and returns where they go, or NULL.
+static uint8_t *out_reserve(ub_session_t *s, size_t n)
+{
+    // Past this, send what is there first rather than grow without bound.
+    if (s->out_len > 0 && s->out_len + n > UB_SESSION_OUT_BATCH) {
+        if (out_send(s) != UB_OK) {
+            return NULL;
+        }
+    }
+    if (s->out_len + n > s->out_cap) {
+        size_t cap = s->out_cap ? s->out_cap : 4096;
+        while (cap < s->out_len + n) {
+            cap *= 2;
+        }
+        uint8_t *p = realloc(s->out, cap);
+        if (p == NULL) {
+            return NULL;
+        }
+        s->out = p;
+        s->out_cap = cap;
+    }
+    uint8_t *p = s->out + s->out_len;
+    s->out_len += n;
+    return p;
+}
+
 static int send_ret_unlink(ub_session_t *s, uint32_t seqnum, int32_t status)
 {
     ub_urb_header_t h = {.command = UB_RET_UNLINK, .seqnum = seqnum};
     h.u.ret_unlink.status = status;
-    uint8_t b[UB_URB_HEADER_SIZE];
-    ub_urb_header_encode(b, sizeof(b), &h);
+    uint8_t *b = out_reserve(s, UB_URB_HEADER_SIZE);
+    if (b == NULL) {
+        return UB_ERR_IO;
+    }
+    ub_urb_header_encode(b, UB_URB_HEADER_SIZE, &h);
     s->stats.ret_unlinks++;
-    return s->write(s->io, b, sizeof(b)) < 0 ? UB_ERR_IO : UB_OK;
+    return UB_OK;
 }
 
 static int send_ret_submit(ub_session_t *s, ub_urb_t *u)
@@ -136,9 +180,9 @@ static int send_ret_submit(ub_session_t *s, ub_urb_t *u)
         }
     }
     size_t n = UB_URB_HEADER_SIZE + data + (iso ? (size_t)u->num_iso * UB_ISO_DESC_SIZE : 0);
-    uint8_t *b = malloc(n);
+    uint8_t *b = out_reserve(s, n);
     if (b == NULL) {
-        return UB_ERR_NOMEM;
+        return UB_ERR_IO;
     }
     ub_urb_header_t h = {.command = UB_RET_SUBMIT, .seqnum = u->seqnum};
     h.u.ret_submit.status = u->status;
@@ -170,12 +214,11 @@ static int send_ret_submit(ub_session_t *s, ub_urb_t *u)
         }
     }
     s->stats.ret_submits++;
-    int r = s->write(s->io, b, n) < 0 ? UB_ERR_IO : UB_OK;
-    free(b);
-    return r;
+    return UB_OK;
 }
 
-int ub_session_flush(ub_session_t *s)
+// Moves the replies of completed URBs into out.
+static int drain_done(ub_session_t *s)
 {
     pthread_mutex_lock(&s->lock);
     ub_urb_t *list = s->done;
@@ -208,6 +251,13 @@ int ub_session_flush(ub_session_t *s)
         urb_free(u);
     }
     return rc;
+}
+
+int ub_session_flush(ub_session_t *s)
+{
+    int rc = drain_done(s);
+    int w = out_send(s);
+    return rc != UB_OK ? rc : w;
 }
 
 int ub_session_pending(ub_session_t *s) { return s->npending; }
@@ -286,11 +336,12 @@ static int handle_unlink(ub_session_t *s, const ub_urb_header_t *h)
     }
     // Not pending (already given back, or completed just now): flush its
     // RET_SUBMIT first, then report that there was nothing to unlink.
-    rc = ub_session_flush(s);
-    if (rc != UB_OK) {
-        return rc;
+    rc = drain_done(s);
+    if (rc == UB_OK) {
+        rc = send_ret_unlink(s, h->seqnum, 0);
     }
-    return send_ret_unlink(s, h->seqnum, 0);
+    int w = out_send(s);
+    return rc != UB_OK ? rc : w;
 }
 
 // Checks a decoded header and starts receiving its payload.
@@ -473,6 +524,7 @@ void ub_session_free(ub_session_t *s)
         urb_free(u);
         u = n;
     }
+    free(s->out);
     pthread_mutex_destroy(&s->lock);
     free(s);
 }

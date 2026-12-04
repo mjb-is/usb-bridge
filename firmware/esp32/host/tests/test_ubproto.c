@@ -522,6 +522,78 @@ static void test_session_limits(void)
     sess_close(&x);
 }
 
+// Counts writes, to check a flush sends its replies together.
+static int writes;
+static int counting_write(void *io, const uint8_t *p, size_t n)
+{
+    writes++;
+    return sink_write(io, p, n);
+}
+
+// The fake device holds bulk OUT data it has no room for (as a device NAKs)
+// instead of dropping it, and a flush answers everything in one write.
+static void test_session_flow_control(void)
+{
+    sess_t x;
+    memset(&x, 0, sizeof(x));
+    x.b = ub_fake_cdc_new();
+    x.s = ub_session_new(x.b, counting_write, &x.sink, notify, NULL);
+    ub_devinfo_t info;
+    CHECK_EQ(x.b->ops->open(x.b, "1-1", &info, ub_session_complete, x.s), UB_ST_OK);
+    x.devid = ub_devid(&info.dev);
+    ub_session_opened(x.s, x.devid);
+
+    enum { TOTAL = 20000 };
+    static uint8_t cmd[48 + TOTAL];
+    submit_cmd(cmd, 1, x.devid, UB_DIR_OUT, 2, TOTAL, NULL);
+    for (int i = 0; i < TOTAL; i++) {
+        cmd[48 + i] = (uint8_t)(i * 7 + 3);
+    }
+    CHECK_EQ(ub_session_feed(x.s, cmd, sizeof(cmd)), UB_OK);
+    CHECK_EQ(ub_session_flush(x.s), UB_OK);
+    CHECK_EQ(x.sink.len, 0); // more than the ring holds: not complete yet
+    CHECK_EQ(ub_session_pending(x.s), 1);
+
+    // Read it all back through 64 byte IN URBs, 40 at a time.
+    uint8_t back[TOTAL];
+    size_t got = 0;
+    int out_done = 0;
+    uint32_t seq = 2;
+    while (got < TOTAL) {
+        for (int i = 0; i < 40; i++) {
+            submit_cmd(cmd, seq++, x.devid, UB_DIR_IN, 2, 64, NULL);
+            CHECK_EQ(ub_session_feed(x.s, cmd, 48), UB_OK);
+        }
+        writes = 0;
+        CHECK_EQ(ub_session_flush(x.s), UB_OK);
+        CHECK_EQ(writes, 1);
+        ub_urb_header_t h;
+        uint8_t data[64];
+        size_t dl;
+        while (x.sink.len >= 48) {
+            ub_urb_header_decode(x.sink.buf, x.sink.len, &h);
+            if (pop_reply(&x.sink, &h, data, sizeof(data), &dl, h.seqnum != 1) != 0) {
+                CHECK(0);
+                break;
+            }
+            if (h.seqnum == 1) {
+                CHECK_EQ(h.u.ret_submit.actual_length, TOTAL);
+                out_done = 1;
+            } else if (dl > 0 && got + dl <= TOTAL) {
+                memcpy(back + got, data, dl);
+                got += dl;
+            }
+        }
+        if (seq > 2000) {
+            break;
+        }
+    }
+    CHECK_EQ(got, TOTAL);
+    CHECK(out_done);
+    CHECK(memcmp(back, cmd + 48, TOTAL) == 0);
+    sess_close(&x);
+}
+
 static void test_session_unplug(void)
 {
     sess_t x;
@@ -719,6 +791,7 @@ int main(int argc, char **argv)
     RUN(test_session_bytewise);
     RUN(test_session_malformed);
     RUN(test_session_limits);
+    RUN(test_session_flow_control);
     RUN(test_session_unplug);
     RUN(test_fake_backend);
     RUN(test_hello_parse);

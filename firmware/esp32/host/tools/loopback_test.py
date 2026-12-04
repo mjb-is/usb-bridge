@@ -6,15 +6,41 @@ vhci, the Go node, TLS, the ESP (or ubnode_host) and the fake device.
   sudo python3 loopback_test.py [/dev/ttyACM0]
 
 Runs 50 short messages of varying length, then 2 MB of pseudo random data
-in 4 KB blocks, checking every byte.
+in 4 KB blocks (each block waits for its echo: latency bound), then 2 MB
+streamed (writing and reading at once: throughput bound), checking every
+byte.
 """
 import os
 import random
 import select
 import sys
 import termios
+import threading
 import time
 import tty
+
+
+def stream(fd, total):
+    """Writes total bytes while a reader checks the echo. Returns (ok, KiB/s)."""
+    data = random.Random(7).randbytes(total)
+    got = bytearray()
+
+    def reader():
+        deadline = time.time() + 120
+        while len(got) < total and time.time() < deadline:
+            r, _, _ = select.select([fd], [], [], 0.5)
+            if r:
+                got.extend(os.read(fd, 65536))
+
+    t = threading.Thread(target=reader)
+    start = time.time()
+    t.start()
+    sent = 0
+    while sent < total:
+        sent += os.write(fd, data[sent:sent + 4096])
+    t.join()
+    el = time.time() - start
+    return bytes(got) == data, total / el / 1024
 
 
 def read_exact(fd, n, timeout):
@@ -59,8 +85,11 @@ def main():
             bad += 1
     el = time.time() - start
     print(f"bulk: {blocks - bad}/{blocks} blocks of {size} bytes intact, {blocks * size / el / 1024:.0f} KiB/s each way")
+
+    sok, rate = stream(fd, blocks * size)
+    print(f"stream: {blocks * size} bytes {'intact' if sok else 'CORRUPT'}, {rate:.0f} KiB/s each way")
     os.close(fd)
-    return 0 if ok == 50 and bad == 0 else 1
+    return 0 if ok == 50 and bad == 0 and sok else 1
 
 
 if __name__ == "__main__":

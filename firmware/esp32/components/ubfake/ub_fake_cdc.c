@@ -44,6 +44,7 @@ typedef struct {
     uint8_t ring[RING];
     size_t head, count;
     ub_urb_t *in_q;   // bulk IN URBs waiting for data (FIFO)
+    ub_urb_t *out_q;  // bulk OUT URBs waiting for ring space (a real device NAKs)
     ub_urb_t *int_q;  // interrupt IN URBs (never complete on their own)
 } fake_t;
 
@@ -126,9 +127,33 @@ static void complete(fake_t *f, ub_urb_t *u, int32_t status, int32_t actual)
     f->done(f->done_arg, u);
 }
 
-// Copies ring data into waiting bulk IN URBs. Called with the lock held.
+// Moves bulk OUT data into the ring while there is room; an OUT URB
+// completes once all its bytes are in (actual_length counts them).
+static void take_out(fake_t *f)
+{
+    while (f->out_q && f->count < RING) {
+        ub_urb_t *u = f->out_q;
+        size_t left = (size_t)(u->length - u->actual_length);
+        size_t space = RING - f->count;
+        size_t n = left < space ? left : space;
+        for (size_t i = 0; i < n; i++) {
+            f->ring[(f->head + f->count + i) % RING] = u->buf[u->actual_length + i];
+        }
+        f->count += n;
+        u->actual_length += (int32_t)n;
+        if (u->actual_length < u->length) {
+            break;
+        }
+        f->out_q = u->backend_priv;
+        complete(f, u, 0, u->length);
+    }
+}
+
+// Copies ring data into waiting bulk IN URBs, refilling the ring from
+// waiting OUT URBs. Called with the lock held.
 static void feed_in(fake_t *f)
 {
+    take_out(f);
     while (f->in_q && f->count > 0) {
         ub_urb_t *u = f->in_q;
         f->in_q = u->backend_priv;
@@ -139,6 +164,7 @@ static void feed_in(fake_t *f)
         f->head = (f->head + n) % RING;
         f->count -= n;
         complete(f, u, 0, (int32_t)n);
+        take_out(f);
     }
 }
 
@@ -259,16 +285,8 @@ static int fake_submit(ub_backend_t *b, ub_urb_t *u)
         int st = control(f, u, &actual);
         complete(f, u, st, st == 0 ? (u->dir == UB_DIR_IN ? actual : u->length) : 0);
     } else if (u->ep == 2 && u->dir == UB_DIR_OUT) {
-        size_t space = RING - f->count;
-        size_t n = (size_t)u->length < space ? (size_t)u->length : space;
-        for (size_t i = 0; i < n; i++) {
-            f->ring[(f->head + f->count + i) % RING] = u->buf[i];
-        }
-        f->count += n;
-        if (n < (size_t)u->length) {
-            UB_LOGW("fake cdc: loopback buffer full, %u bytes dropped", (unsigned)((size_t)u->length - n));
-        }
-        complete(f, u, 0, u->length);
+        u->actual_length = 0;
+        enqueue(&f->out_q, u);
         feed_in(f);
     } else if (u->ep == 2 && u->dir == UB_DIR_IN) {
         enqueue(&f->in_q, u);
@@ -289,6 +307,8 @@ static void fake_unlink(ub_backend_t *b, ub_urb_t *u)
     // Only URBs still queued here can be cancelled; others already completed.
     if (dequeue(&f->in_q, u) || dequeue(&f->int_q, u)) {
         complete(f, u, -UB_LINUX_ECONNRESET, 0);
+    } else if (dequeue(&f->out_q, u)) {
+        complete(f, u, -UB_LINUX_ECONNRESET, u->actual_length); // what went in stays in
     }
     pthread_mutex_unlock(&f->lock);
 }
@@ -297,9 +317,9 @@ static void fake_close(ub_backend_t *b)
 {
     fake_t *f = (fake_t *)b;
     pthread_mutex_lock(&f->lock);
-    ub_urb_t *queues[2] = {f->in_q, f->int_q};
-    f->in_q = f->int_q = NULL;
-    for (int q = 0; q < 2; q++) {
+    ub_urb_t *queues[3] = {f->in_q, f->int_q, f->out_q};
+    f->in_q = f->int_q = f->out_q = NULL;
+    for (int q = 0; q < 3; q++) {
         ub_urb_t *u = queues[q];
         while (u) {
             ub_urb_t *next = u->backend_priv;

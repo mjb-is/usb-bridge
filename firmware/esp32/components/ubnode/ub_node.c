@@ -405,16 +405,33 @@ static void run_session(ub_node_t *n, ub_tls_t *t, ub_session_t *s, int wakefd)
         return;
     }
     ub_tls_set_nonblock(t, 1);
+    int reads = 0; // reads since the last flush
     for (;;) {
-        if (ub_session_flush(s) != UB_OK) {
-            UB_LOGW("session: write failed");
-            break;
+        // Commands usually come in bursts (a driver resubmitting its URBs):
+        // take in what is already here before answering, so the replies go
+        // out in one write. Bounded, so a busy peer still gets answers.
+        if (reads == 0 || reads >= 32) {
+            if (ub_session_flush(s) != UB_OK) {
+                UB_LOGW("session: write failed");
+                break;
+            }
+            reads = 0;
         }
         if (ub_session_device_gone(s)) {
             UB_LOGI("session: device unplugged, ending");
             break;
         }
-        if (ub_tls_pending(t) == 0) {
+        if (reads > 0 && ub_tls_pending(t) == 0) {
+            // Anything more already in the socket? If not, flush first.
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(t->fd, &rfds);
+            struct timeval zero = {0, 0};
+            if (select(t->fd + 1, &rfds, NULL, NULL, &zero) != 1) {
+                reads = 0;
+                continue;
+            }
+        } else if (ub_tls_pending(t) == 0) {
             fd_set rfds;
             FD_ZERO(&rfds);
             FD_SET(t->fd, &rfds);
@@ -439,6 +456,7 @@ static void run_session(ub_node_t *n, ub_tls_t *t, ub_session_t *s, int wakefd)
         }
         int r = ub_tls_read(t, buf, 4096);
         if (r == UB_TLS_AGAIN) {
+            reads = 0; // flush before waiting
             continue;
         }
         if (r <= 0) {
@@ -450,6 +468,7 @@ static void run_session(ub_node_t *n, ub_tls_t *t, ub_session_t *s, int wakefd)
             UB_LOGW("session: protocol error %d, ending", fr);
             break;
         }
+        reads++;
     }
     free(buf);
     (void)n;
