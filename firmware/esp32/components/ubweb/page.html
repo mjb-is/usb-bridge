@@ -6,66 +6,113 @@
 <title>usb-bridge</title>
 <style>
 :root {
-  --bg: #f4f5f7; --card: #ffffff; --text: #1d2330; --muted: #5d6677; --line: #e2e5ea;
+  --bg: #f3f5f8; --card: #ffffff; --text: #1b2230; --muted: #5d6677; --line: #e1e5eb;
   --accent: #2f6fde; --accent-text: #ffffff; --ok: #1d8a4e; --warn: #b26a00; --bad: #c8312c;
-  --field: #ffffff; --chip: #eef1f5;
+  --ok-bg: #e3f4ea; --warn-bg: #fbf0dc; --bad-bg: #fbe4e3; --code-bg: #eaf1fd;
+  --field: #ffffff; --chip: #eef1f5; --shadow: 0 1px 2px rgba(20, 30, 50, .06);
+  --band: #18233a; --band-text: #ffffff; --band-muted: #a9b6cc;
+  --s-ready: #2fbf71; --s-attached: #22b8cf; --s-connecting: #f0a530; --s-unpaired: #8a94a6; --s-error: #ef5350; --s-setup: #5b8def;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #14171c; --card: #1d2128; --text: #e6e9ee; --muted: #9aa3b2; --line: #2d333d;
+    --bg: #12151a; --card: #1c2027; --text: #e6e9ee; --muted: #9aa3b2; --line: #2c323c;
     --accent: #5b93f0; --accent-text: #0d1117; --ok: #4cc27f; --warn: #e0a640; --bad: #ef6a64;
-    --field: #15181d; --chip: #262b33;
+    --ok-bg: #17301f; --warn-bg: #33280f; --bad-bg: #3a1a19; --code-bg: #1b2a44;
+    --field: #14171c; --chip: #262b33; --shadow: none;
+    --band: #0b1020; --band-text: #e9eef7; --band-muted: #8f9bb3;
   }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-header { padding: 18px 16px 6px; max-width: 760px; margin: 0 auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-header h1 { font-size: 20px; margin: 0; font-weight: 650; }
-header .sub { color: var(--muted); font-size: 13px; }
-main { max-width: 760px; margin: 0 auto; padding: 8px 16px 40px; display: grid; gap: 14px; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
-.card h2 { font-size: 15px; margin: 0 0 10px; font-weight: 650; }
-.grid { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 0 16px; }
+header { background: var(--band); color: var(--band-text); padding: 14px 0 14px; }
+header .top { display: flex; align-items: flex-start; gap: 12px; justify-content: space-between; }
+header .label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--band-muted); }
+header h1 { font-size: 22px; margin: 1px 0 0; font-weight: 650; overflow-wrap: anywhere; }
+header .sub { color: var(--band-muted); font-size: 13px; }
+header #logout { flex: none; background: transparent; color: var(--band-text); border-color: var(--band-muted); min-height: 34px; padding: 5px 12px; font-size: 13px; }
+.pill { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 5px 12px 5px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; color: #fff; background: rgba(255, 255, 255, .1); border: 1px solid var(--s-unpaired); }
+.pill .dot { background: var(--s-unpaired); }
+.pill.ready { border-color: var(--s-ready); } .pill.ready .dot { background: var(--s-ready); }
+.pill.attached { border-color: var(--s-attached); } .pill.attached .dot { background: var(--s-attached); }
+.pill.connecting { border-color: var(--s-connecting); } .pill.connecting .dot { background: var(--s-connecting); }
+.pill.error { border-color: var(--s-error); } .pill.error .dot { background: var(--s-error); }
+.pill.setup { border-color: var(--s-setup); } .pill.setup .dot { background: var(--s-setup); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+nav { position: sticky; top: 0; z-index: 5; background: var(--card); border-bottom: 1px solid var(--line); box-shadow: var(--shadow); }
+nav .bar { max-width: 760px; margin: 0 auto; padding: 0 6px; display: flex; }
+nav .tabs { display: flex; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+nav .tabs::-webkit-scrollbar { display: none; }
+nav a { flex: none; display: flex; align-items: center; min-height: 48px; padding: 0 11px; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 15px; border-bottom: 3px solid transparent; border-top: 3px solid transparent; white-space: nowrap; }
+nav a[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+main { max-width: 760px; margin: 0 auto; padding: 16px 16px 48px; display: grid; gap: 14px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; box-shadow: var(--shadow); }
+.card h2 { font-size: 13px; margin: 0 0 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 14px; margin: 0; }
 .grid dt { color: var(--muted); }
-.grid dd { margin: 0; word-break: break-word; }
-.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--chip); font-size: 13px; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-.ok .dot { background: var(--ok); } .warn .dot { background: var(--warn); } .bad .dot { background: var(--bad); }
+.grid dd { margin: 0; overflow-wrap: anywhere; }
+.muted { color: var(--muted); }
 .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; }
 label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
-input, select { width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--field); color: var(--text); font: inherit; }
+input, select { width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--field); color: var(--text); font: inherit; min-width: 0; }
 input[type=file] { padding: 7px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
-button { padding: 9px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--chip); color: var(--text); font: inherit; cursor: pointer; }
+button { min-height: 42px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--chip); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
 button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-button.danger { color: var(--bad); }
+button.danger { background: transparent; color: var(--bad); border-color: var(--bad); }
 button:disabled { opacity: .55; cursor: default; }
-.msg { margin-top: 10px; font-size: 14px; min-height: 1em; }
-.msg.err { color: var(--bad); } .msg.good { color: var(--ok); }
-.code { font: 600 28px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 2px; margin: 6px 0; }
+.msg { margin-top: 10px; font-size: 14px; }
+.msg:empty { display: none; }
+.msg.err { padding: 9px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad); }
+.msg.info { padding: 9px 12px; border-radius: 8px; background: var(--chip); }
+.toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 11px 18px; border-radius: 10px; background: var(--ok); color: #fff; font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, .2); z-index: 10; }
+.codebox { margin-top: 10px; padding: 14px; border-radius: 10px; background: var(--code-bg); border: 1px solid var(--accent); }
+.code { font: 700 28px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 2px; overflow-wrap: anywhere; }
+.cmd { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.cmd .mono { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 8px 10px; border-radius: 6px; background: var(--card); border: 1px solid var(--line); }
+.cmd button { flex: none; min-height: 36px; padding: 0 12px; font-size: 13px; }
 .hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
-details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-top: 10px; }
-.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-@media (max-width: 620px) { .two { grid-template-columns: 1fr; } }
-.hidden { display: none !important; }
+h3 { font-size: 14px; margin: 0 0 6px; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+@media (max-width: 620px) { .two { grid-template-columns: minmax(0, 1fr); } }
+.banner { display: block; padding: 11px 14px; border-radius: 10px; background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn); font-weight: 600; text-decoration: none; }
+.hidden, .offtab { display: none !important; }
 progress { width: 100%; }
 </style>
 </head>
 <body>
 <header>
-  <div>
-    <h1 id="title">usb-bridge</h1>
-    <div class="sub" id="subtitle">loading</div>
+  <div class="wrap">
+    <div class="top">
+      <div style="min-width:0">
+        <div class="label">usb-bridge</div>
+        <h1 id="title">usb-bridge</h1>
+        <div class="sub" id="subtitle">loading</div>
+      </div>
+      <button id="logout" class="hidden">Log out</button>
+    </div>
+    <div class="pill" id="state"><span class="dot"></span><span id="stateText">...</span></div>
   </div>
-  <div style="flex:1"></div>
-  <span class="pill" id="state"><span class="dot"></span><span id="stateText">...</span></span>
-  <button id="logout" class="hidden">Log out</button>
 </header>
+<div class="toast hidden" id="toast" role="status"></div>
+<nav>
+  <div class="bar">
+    <div class="tabs" role="tablist">
+      <a href="#status" data-for="status" role="tab">Status</a>
+      <a href="#pair" data-for="pair" role="tab">Pairing</a>
+      <a href="#settings" data-for="settings" role="tab">Settings</a>
+      <a href="#firmware" data-for="firmware" role="tab">Firmware</a>
+      <a href="#login" data-for="login" role="tab">Log in</a>
+    </div>
+  </div>
+</nav>
 <main>
 
-<section class="card hidden" id="setupCard">
-  <h2>First setup</h2>
-  <p class="hint" id="setupHint">Choose the Wi-Fi network this device should join and a password for this page.</p>
+<a class="banner hidden" id="pwBanner" href="#settings">You are using the default password. Change it in Settings.</a>
+
+<section class="card hidden" id="setupCard" data-tab="status">
+  <h2>Join a Wi-Fi network</h2>
+  <p class="hint">Pick the network this device should join. It restarts and joins it; the setup network then closes.</p>
   <label for="sNet">Wi-Fi network</label>
   <div class="row" style="margin-top:0">
     <select id="sNet" style="flex:1"><option value="">(keep the current network)</option></select>
@@ -76,40 +123,39 @@ progress { width: 100%; }
   <input id="sWpass" type="password" autocomplete="off">
   <label for="sName">Name of this device</label>
   <input id="sName" autocomplete="off" spellcheck="false">
-  <label for="sPass">Password for this page (8 characters or more)</label>
-  <input id="sPass" type="password" autocomplete="new-password">
-  <label for="sPass2">Same password again</label>
-  <input id="sPass2" type="password" autocomplete="new-password">
   <div class="row"><button class="primary" id="sSave">Save</button></div>
   <div class="msg" id="sMsg"></div>
 </section>
 
-<section class="card hidden" id="loginCard">
+<section class="card hidden" id="loginCard" data-tab="login">
   <h2>Log in</h2>
-  <p class="hint">Settings, pairing and updates need the password chosen at first setup.</p>
+  <p class="hint">Settings, pairing and updates need the page password. On a new device it is <span class="mono">admin</span>.</p>
   <label for="lPass">Password</label>
   <input id="lPass" type="password" autocomplete="current-password">
   <div class="row"><button class="primary" id="lGo">Log in</button></div>
   <div class="msg" id="lMsg"></div>
-  <p class="hint">Forgotten? Hold the BOOT button for 10 seconds (the light turns white), then run first setup again on this page.</p>
+  <p class="hint">Forgotten? Hold the BOOT button for 10 seconds (the light turns white): the password goes back to <span class="mono">admin</span>.</p>
 </section>
 
-<section class="card hidden" id="codeAtDevice">
+<section class="card hidden" id="codeAtDevice" data-tab="status">
   <h2>Pairing code</h2>
-  <div class="code mono" id="adCode"></div>
-  <p class="hint">On the other usb-bridge node run <span class="mono" id="adCmd"></span>. The code is valid for <span id="adLeft"></span>.</p>
+  <p class="hint">On the other usb-bridge node run the command below. The code is valid for <span id="adLeft"></span>, once.</p>
+  <div class="codebox">
+    <div class="code" id="adCode"></div>
+    <div class="cmd"><span class="mono" id="adCmd"></span><button data-copy="adCmd">Copy</button></div>
+  </div>
 </section>
 
-<div class="two">
+<div class="two" data-tab="status">
   <section class="card">
     <h2>This device</h2>
     <dl class="grid">
       <dt>Name</dt><dd id="dName"></dd>
-      <dt>Key</dt><dd class="mono" id="dKey"></dd>
-      <dt>Firmware</dt><dd id="dVer"></dd>
-      <dt>Wi-Fi</dt><dd id="dWifi"></dd>
       <dt>Address</dt><dd id="dIp"></dd>
-      <dt>Setup network</dt><dd id="dAp"></dd>
+      <dt>Wi-Fi</dt><dd><span id="dWifi"></span> <span class="muted" id="dSig"></span></dd>
+      <dt>Firmware</dt><dd><span id="dVer"></span> <span class="muted" id="dSlot"></span></dd>
+      <dt>Key</dt><dd class="mono" id="dKey"></dd>
+      <dt>Setup net</dt><dd><span id="dAp"></span> <span class="muted" id="dApMore"></span></dd>
     </dl>
   </section>
   <section class="card">
@@ -123,7 +169,7 @@ progress { width: 100%; }
   </section>
 </div>
 
-<section class="card">
+<section class="card" data-tab="status">
   <h2>Paired node</h2>
   <div id="pNone" class="hint">Not paired yet.</div>
   <dl class="grid hidden" id="pInfo">
@@ -133,16 +179,16 @@ progress { width: 100%; }
     <dt>How</dt><dd id="pRel"></dd>
     <dt>Connection</dt><dd id="pLink"></dd>
   </dl>
-  <div class="row hidden authOnly" id="pForgetRow"><button class="danger" id="pForget">Forget this node</button></div>
+  <div class="row hidden" id="pForgetRow"><button class="danger" id="pForget">Forget this node</button></div>
   <div class="msg" id="pMsg"></div>
 </section>
 
-<section class="card hidden authOnly" id="pairCard">
+<section class="card hidden authOnly" id="pairCard" data-tab="pair">
   <h2>Pair with a usb-bridge node</h2>
   <p class="hint">Pairing replaces the node this device is paired with now.</p>
-  <div class="two">
+  <div class="two" style="margin-top:14px">
     <div>
-      <h2 style="font-size:14px">This device connects to the node</h2>
+      <h3>This device connects to the node</h3>
       <p class="hint">On the other node run <span class="mono">usbbridge pair-code</span>, then enter its address and the code here. Works when the other node is reachable from this network.</p>
       <label for="aAddr">Address of the other node (host or host:port)</label>
       <input id="aAddr" placeholder="192.168.1.20" autocomplete="off" spellcheck="false">
@@ -152,12 +198,12 @@ progress { width: 100%; }
       <div class="msg" id="aMsg"></div>
     </div>
     <div>
-      <h2 style="font-size:14px">The node connects to this device</h2>
+      <h3>The node connects to this device</h3>
       <p class="hint">Show a code here, then on the other node run the command below. That node must be able to reach this device's address.</p>
-      <div class="row" style="margin-top:4px"><button id="bGo">Show a pairing code</button></div>
-      <div class="hidden" id="bShow">
-        <div class="code mono" id="bCode"></div>
-        <div class="mono" id="bCmd" style="word-break:break-all"></div>
+      <div class="row"><button class="primary" id="bGo">Show a pairing code</button></div>
+      <div class="codebox hidden" id="bShow">
+        <div class="code" id="bCode"></div>
+        <div class="cmd"><span class="mono" id="bCmd"></span><button data-copy="bCmd">Copy</button></div>
         <p class="hint">Valid for <span id="bLeft"></span>, once.</p>
       </div>
       <div class="msg" id="bMsg"></div>
@@ -165,57 +211,68 @@ progress { width: 100%; }
   </div>
 </section>
 
-<section class="card hidden authOnly">
-  <h2>Settings</h2>
-  <div class="two">
-    <div>
-      <label for="nName">Device name</label>
-      <input id="nName" autocomplete="off" spellcheck="false">
-      <div class="row"><button id="nGo">Rename and restart</button></div>
-      <p class="hint">The paired node keeps showing the old name until it pairs again.</p>
-      <div class="msg" id="nMsg"></div>
-    </div>
-    <div>
-      <label for="wNet">Wi-Fi network</label>
-      <div class="row" style="margin-top:0">
-        <select id="wNet" style="flex:1"></select>
-        <button id="wScan">Scan</button>
-      </div>
-      <input id="wNetOther" class="hidden" placeholder="Network name" autocomplete="off" style="margin-top:8px">
-      <label for="wPass">Wi-Fi password</label>
-      <input id="wPass" type="password" autocomplete="off">
-      <div class="row"><button id="wGo">Save and restart</button></div>
-      <div class="msg" id="wMsg"></div>
-    </div>
-  </div>
-  <div class="row"><button id="apGo">Open the setup network for 10 minutes</button></div>
-  <p class="hint">Same as holding the BOOT button for 3 seconds: a phone can then join <span id="apName">the setup network</span> and see this page and a pairing code.</p>
-  <div class="msg" id="apMsg"></div>
-  <details>
-    <summary>Change the page password</summary>
-    <label for="cOld">Current password</label>
-    <input id="cOld" type="password" autocomplete="current-password">
-    <label for="cNew">New password (8 characters or more)</label>
-    <input id="cNew" type="password" autocomplete="new-password">
-    <div class="row"><button id="cGo">Change password</button></div>
-    <div class="msg" id="cMsg"></div>
-  </details>
+<section class="card hidden authOnly" data-tab="settings">
+  <h2>Device name</h2>
+  <label for="nName">Name</label>
+  <input id="nName" autocomplete="off" spellcheck="false">
+  <div class="row"><button class="primary" id="nGo">Rename and restart</button></div>
+  <p class="hint">The paired node keeps showing the old name until it pairs again.</p>
+  <div class="msg" id="nMsg"></div>
 </section>
 
-<section class="card hidden authOnly">
-  <h2>Firmware</h2>
+<section class="card hidden authOnly" data-tab="settings">
+  <h2>Wi-Fi</h2>
+  <label for="wNet">Network</label>
+  <div class="row" style="margin-top:0">
+    <select id="wNet" style="flex:1"></select>
+    <button id="wScan">Scan</button>
+  </div>
+  <input id="wNetOther" class="hidden" placeholder="Network name" autocomplete="off" style="margin-top:8px">
+  <label for="wPass">Password</label>
+  <input id="wPass" type="password" autocomplete="off">
+  <div class="row"><button class="primary" id="wGo">Save and restart</button></div>
+  <div class="msg" id="wMsg"></div>
+</section>
+
+<section class="card hidden authOnly" data-tab="settings">
+  <h2>Setup network</h2>
+  <p class="hint">Same as holding the BOOT button for 3 seconds: a phone can then join <span id="apName">the setup network</span> and see this page and a pairing code.</p>
+  <div class="row"><button class="primary" id="apGo">Open it for 10 minutes</button></div>
+  <div class="msg" id="apMsg"></div>
+</section>
+
+<section class="card hidden authOnly" id="pwCard" data-tab="settings">
+  <h2>Page password</h2>
+  <label for="cOld">Current password</label>
+  <input id="cOld" type="password" autocomplete="current-password">
+  <label for="cNew">New password (8 characters or more)</label>
+  <input id="cNew" type="password" autocomplete="new-password">
+  <div class="row"><button class="primary" id="cGo">Change password</button></div>
+  <div class="msg" id="cMsg"></div>
+</section>
+
+<section class="card hidden authOnly" data-tab="firmware">
+  <h2>Firmware update</h2>
   <p class="hint">Upload <span class="mono">usbbridge-esp32.bin</span>. The device restarts into it and goes back to the current firmware by itself if the new one does not come up.</p>
-  <input id="fFile" type="file" accept=".bin">
+  <div class="row"><input id="fFile" type="file" accept=".bin"></div>
   <progress id="fProg" class="hidden" max="100" value="0"></progress>
-  <div class="row"><button id="fGo">Update</button><span style="flex:1"></span><button class="danger" id="rGo">Restart</button></div>
+  <div class="row"><button class="primary" id="fGo">Update</button></div>
   <div class="msg" id="fMsg"></div>
+</section>
+
+<section class="card hidden authOnly" data-tab="firmware">
+  <h2>Restart</h2>
+  <p class="hint">The attached device drops for a few seconds and comes back by itself.</p>
+  <div class="row"><button class="danger" id="rGo">Restart</button></div>
+  <div class="msg" id="rMsg"></div>
 </section>
 
 </main>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-let ov = null, firstLoad = true, codeTimer = null;
+let ov = null, firstLoad = true;
+const AUTH_TABS = ["pair", "settings", "firmware"];
 
 function call(m, ...args) {
   return fetch("api/" + m, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "usbbridge" }, body: JSON.stringify(args) })
@@ -223,7 +280,29 @@ function call(m, ...args) {
     .then((j) => ("error" in j ? Promise.reject(j.error) : j.result));
 }
 function show(el, on) { (typeof el === "string" ? $(el) : el).classList.toggle("hidden", !on); }
-function msg(id, text, kind) { const e = $(id); e.textContent = text || ""; e.className = "msg" + (kind ? " " + kind : ""); }
+let toastTimer = null;
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text; show(t, true);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => show(t, false), 3500);
+}
+// Inline message under a form: "err" (red box), "info" (grey box); "good" is a toast.
+function msg(id, text, kind) {
+  const e = $(id);
+  if (kind === "good") { toast(text); text = ""; kind = ""; }
+  e.textContent = text || ""; e.className = "msg" + (kind ? " " + kind : "");
+}
+// Copy buttons: navigator.clipboard needs HTTPS, so fall back to a hidden textarea.
+document.querySelectorAll("button[data-copy]").forEach((b) => b.onclick = () => {
+  const text = $(b.dataset.copy).textContent;
+  const done = () => { b.textContent = "Copied"; setTimeout(() => (b.textContent = "Copy"), 1500); };
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(done);
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand("copy"); done(); } catch (e) { /* select it for a manual copy */ }
+  ta.remove();
+});
 function busy(btn, on) { $(btn).disabled = on; }
 function mins(s) { const m = Math.floor(s / 60), r = s % 60; return m + ":" + String(r).padStart(2, "0"); }
 function host() { return (ov && ov.esp.wifi.ip) || location.hostname; }
@@ -231,6 +310,36 @@ function pairCmd(code) {
   const port = ov && ov.listen && ov.listen !== ":3241" ? ov.listen : "";
   return "usbbridge pair " + host() + port + " " + code;
 }
+function signal(rssi) { return rssi >= -60 ? "strong" : rssi >= -70 ? "fair" : "weak"; }
+
+// ---- tabs: the URL hash names the tab; Status is the default ----
+function tabsAvailable() {
+  const e = ov && ov.esp;
+  if (!e) return ["status"];
+  return e.authed ? ["status", "pair", "settings", "firmware"] : ["status", "login"];
+}
+function currentTab() {
+  const want = location.hash.slice(1) || "status", avail = tabsAvailable();
+  if (avail.includes(want)) return want;
+  // A logged in page asked for while logged out: show the login, then that page.
+  if (AUTH_TABS.includes(want) && avail.includes("login")) return "login";
+  return "status";
+}
+function applyTabs() {
+  const avail = tabsAvailable(), tab = currentTab();
+  document.querySelectorAll("nav a[data-for]").forEach((a) => {
+    show(a, avail.includes(a.dataset.for));
+    a.setAttribute("aria-selected", String(a.dataset.for === tab));
+  });
+  document.querySelectorAll("[data-tab]").forEach((el) => el.classList.toggle("offtab", el.dataset.tab !== tab));
+}
+window.addEventListener("hashchange", () => { applyTabs(); window.scrollTo(0, 0); });
+// The banner goes to the password form on Settings.
+$("pwBanner").onclick = (ev) => {
+  ev.preventDefault();
+  location.hash = "#settings";
+  setTimeout(() => { $("pwCard").scrollIntoView({ block: "start" }); $("cOld").focus(); }, 0);
+};
 
 function setState(cls, text) { $("state").className = "pill " + cls; $("stateText").textContent = text; }
 
@@ -238,14 +347,17 @@ function render() {
   const e = ov.esp, w = e.wifi, peer = ov.peers[0];
   document.title = ov.name + " (usb-bridge)";
   $("title").textContent = ov.name;
-  $("subtitle").textContent = "usb-bridge sharing node, firmware " + ov.version;
+  $("subtitle").textContent = "Sharing node, firmware " + ov.version;
   $("dName").textContent = ov.name;
   $("dKey").textContent = ov.key;
-  $("dVer").textContent = ov.version + (e.partition ? " (" + e.partition + (e.firmwareState === "checking" ? ", new: checking it works" : "") + ")" : "");
-  $("dWifi").textContent = !w.configured ? "not set up" : w.connected ? w.ssid + " (" + w.rssi + " dBm)" : "connecting to " + (w.ssid || "the stored network");
+  $("dVer").textContent = ov.version;
+  $("dSlot").textContent = e.partition ? (e.firmwareState === "checking" ? e.partition + ", new: checking it works" : e.partition) : "";
+  $("dWifi").textContent = !w.configured ? "not set up" : w.connected ? w.ssid : "connecting to " + (w.ssid || "the stored network");
+  $("dSig").textContent = w.connected ? w.rssi + " dBm, " + signal(w.rssi) : "";
   $("dIp").textContent = w.ip || "-";
+  $("dAp").textContent = w.apActive ? w.apSSID : "off";
+  $("dApMore").textContent = w.apActive ? w.apClients + " joined" + (e.setupWindow ? ", " + mins(e.setupWindow) + " left" : "") : "";
   $("apName").textContent = w.apSSID;
-  $("dAp").textContent = w.apActive ? w.apSSID + " (" + w.apClients + " connected)" + (e.setupWindow ? ", " + mins(e.setupWindow) + " left" : "") : "off";
 
   const d = e.device;
   $("uDesc").textContent = d.description + (d.class && d.class !== "-" ? " (" + d.class + ", " + d.speed + ")" : "");
@@ -262,21 +374,21 @@ function render() {
     $("pLink").textContent = peer.link;
   }
 
-  if (!w.connected && w.apActive) setState("warn", "setup network on");
-  else if (!w.connected) setState("warn", "connecting to Wi-Fi");
-  else if (!peer) setState("warn", "not paired");
-  else if (e.inUse) setState("ok", "device attached");
-  else if (peer.reverse && e.reverse.idle === 0) setState(e.reverse.lastError ? "bad" : "warn", e.reverse.lastError ? "cannot reach " + peer.name : "connecting");
-  else setState("ok", "paired, ready");
+  // Colours follow the device's light.
+  if (!w.connected && w.apActive) setState("setup", "Setup network on");
+  else if (!w.connected) setState("connecting", "Connecting to Wi-Fi");
+  else if (!peer) setState("unpaired", "Not paired");
+  else if (e.inUse) setState("attached", "Attached by " + peer.name);
+  else if (peer.reverse && e.reverse.idle === 0) setState(e.reverse.lastError ? "error" : "connecting", e.reverse.lastError ? "Cannot reach " + peer.name : "Connecting to " + peer.name);
+  else setState("ready", "Paired with " + peer.name + ", ready");
 
-  const needSetup = !e.passwordSet;
-  show("setupCard", needSetup || (e.authed && e.viaSetupAP && !w.connected));
-  show("loginCard", e.passwordSet && !e.authed);
+  // Joining a network: logged in on the setup network while not on Wi-Fi.
+  const needWifi = e.authed && !w.connected;
+  show("setupCard", needWifi);
+  show("loginCard", !e.authed);
   show("logout", e.authed);
-  document.querySelectorAll(".authOnly").forEach((el) => { if (el.id !== "pForgetRow") show(el, e.authed); });
-  $("setupHint").textContent = e.passwordSet
-    ? "Pick the Wi-Fi network this device should join. Leave the page password empty to keep it."
-    : "Choose the Wi-Fi network this device should join (or keep the current one) and a password for this page.";
+  show("pwBanner", e.authed && e.defaultPassword);
+  document.querySelectorAll(".authOnly").forEach((el) => show(el, e.authed));
 
   show("codeAtDevice", !e.authed && !!e.pairCode);
   if (e.pairCode) {
@@ -287,18 +399,19 @@ function render() {
   } else if (e.authed) {
     show("bShow", false);
   }
+  applyTabs();
 
-  if (firstLoad) {
+  if (firstLoad && e.authed) {
     firstLoad = false;
     $("sName").value = ov.name;
     $("nName").value = ov.name;
     fillNets("wNet", [], w.ssid);
-    if (needSetup && w.apActive && !w.connected) scan("sNet", "sScan", "sMsg");
+    if (needWifi && w.apActive) scan("sNet", "sScan", "sMsg");
   }
 }
 
 function refresh() {
-  return call("GetOverview").then((o) => { ov = o; render(); }).catch((e) => { setState("bad", "no answer"); });
+  return call("GetOverview").then((o) => { ov = o; render(); }).catch(() => setState("error", "No answer from the device"));
 }
 
 function fillNets(sel, nets, current) {
@@ -324,7 +437,7 @@ function scan(sel, btn, out) {
 }
 
 function restarting(out, text) {
-  msg(out, text, "good");
+  msg(out, text, "info");
   setTimeout(() => { const t = setInterval(() => refresh().then(() => { if (ov) clearInterval(t); }), 3000); }, 4000);
 }
 
@@ -332,11 +445,10 @@ $("sScan").onclick = () => scan("sNet", "sScan", "sMsg");
 $("wScan").onclick = () => scan("wNet", "wScan", "wMsg");
 
 $("sSave").onclick = () => {
-  const pw = $("sPass").value, pw2 = $("sPass2").value, ssid = netValue("sNet");
-  if (pw !== pw2) return msg("sMsg", "The two passwords differ.", "err");
+  const ssid = netValue("sNet");
   busy("sSave", true); msg("sMsg", "Saving...");
-  call("Setup", ssid, ssid ? $("sWpass").value : "", pw, $("sName").value.trim()).then((r) => {
-    $("sPass").value = $("sPass2").value = $("sWpass").value = "";
+  call("Setup", ssid, ssid ? $("sWpass").value : "", "", $("sName").value.trim()).then((r) => {
+    $("sWpass").value = "";
     if (r.restart) restarting("sMsg", ssid ? "Saved. The device restarts and joins " + ssid + ". Connect back to that network and open this device's address there (your router lists it as " + ($("sName").value.trim() || ov.name) + ")." : "Saved. Restarting...");
     else { msg("sMsg", "Saved.", "good"); refresh(); }
   }).catch((e) => msg("sMsg", e, "err")).finally(() => busy("sSave", false));
@@ -344,8 +456,11 @@ $("sSave").onclick = () => {
 
 $("lGo").onclick = () => {
   busy("lGo", true); msg("lMsg", "Checking...");
-  call("Login", $("lPass").value).then(() => { $("lPass").value = ""; msg("lMsg", ""); firstLoad = true; refresh(); })
-    .catch((e) => msg("lMsg", e, "err")).finally(() => busy("lGo", false));
+  call("Login", $("lPass").value).then(() => {
+    $("lPass").value = ""; msg("lMsg", ""); firstLoad = true;
+    if (location.hash === "#login") location.hash = "#status";
+    refresh();
+  }).catch((e) => msg("lMsg", e, "err")).finally(() => busy("lGo", false));
 };
 $("lPass").onkeydown = (ev) => { if (ev.key === "Enter") $("lGo").click(); };
 $("logout").onclick = () => call("Logout").then(refresh);
@@ -386,7 +501,7 @@ $("wGo").onclick = () => {
     .catch((e) => msg("wMsg", e, "err"));
 };
 $("cGo").onclick = () => {
-  call("SetPassword", $("cOld").value, $("cNew").value).then(() => { $("cOld").value = $("cNew").value = ""; msg("cMsg", "Password changed.", "good"); })
+  call("SetPassword", $("cOld").value, $("cNew").value).then(() => { $("cOld").value = $("cNew").value = ""; msg("cMsg", "Password changed.", "good"); refresh(); })
     .catch((e) => msg("cMsg", e, "err"));
 };
 $("apGo").onclick = () => {
@@ -394,7 +509,7 @@ $("apGo").onclick = () => {
 };
 $("rGo").onclick = () => {
   if (!confirm("Restart the device? The attached device drops for a few seconds.")) return;
-  call("Reboot").then(() => restarting("fMsg", "Restarting...")).catch((e) => msg("fMsg", e, "err"));
+  call("Reboot").then(() => restarting("rMsg", "Restarting...")).catch((e) => msg("rMsg", e, "err"));
 };
 $("fGo").onclick = () => {
   const f = $("fFile").files[0];
@@ -416,6 +531,7 @@ $("fGo").onclick = () => {
   x.send(f);
 };
 
+applyTabs();
 refresh();
 setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 3000);
 </script>

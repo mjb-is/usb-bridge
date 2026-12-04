@@ -25,6 +25,9 @@ extern const char page_html_start[] asm("_binary_page_html_start");
 static ubweb_config_t cfg;
 
 #define KEY_PW "web_pw"
+// With no hash stored (new board, or after the 10 s BOOT hold) the page
+// password is this default; the page asks for a change while it is in use.
+#define DEFAULT_PASSWORD "admin"
 #define MIN_PASSWORD 8
 #define SESSIONS 4
 #define SESSION_IDLE_S (24 * 3600)
@@ -62,10 +65,30 @@ static int cfg_set(const char *key, const char *val)
     return e == ESP_OK ? 0 : -1;
 }
 
+// 1 when a password of the user's own is stored (else the default applies).
 static int password_set(void)
 {
     char h[UB_PWHASH_LEN];
     return cfg_get(KEY_PW, h, sizeof(h)) == 0 && h[0];
+}
+
+// Checks pw against the stored hash, or against the default when none is.
+static int password_ok(const char *pw)
+{
+    char stored[UB_PWHASH_LEN];
+    if (cfg_get(KEY_PW, stored, sizeof(stored)) == 0 && stored[0]) {
+        return ub_pwhash_check(pw, stored);
+    }
+    const char *d = DEFAULT_PASSWORD;
+    size_t n = strlen(d);
+    if (strlen(pw) != n) {
+        return 0;
+    }
+    uint8_t diff = 0;
+    for (size_t i = 0; i < n; i++) {
+        diff |= (uint8_t)(pw[i] ^ d[i]);
+    }
+    return diff == 0;
 }
 
 // ---- restart ----
@@ -361,7 +384,10 @@ static cJSON *overview(httpd_req_t *r)
     cJSON *e = cJSON_AddObjectToObject(o, "esp");
     cJSON_AddStringToObject(e, "fingerprint", n->id.fp);
     cJSON_AddBoolToObject(e, "authed", authed);
-    cJSON_AddBoolToObject(e, "passwordSet", password_set());
+    if (authed) {
+        // Only to a logged in user: whether the default password is in use.
+        cJSON_AddBoolToObject(e, "defaultPassword", !password_set());
+    }
     cJSON_AddBoolToObject(e, "viaSetupAP", via_ap(r));
     cJSON_AddItemToObject(e, "device", dev);
     if (cfg.device_note) {
@@ -404,7 +430,7 @@ static cJSON *overview(httpd_req_t *r)
 
 // ---- API methods ----
 
-enum { OPEN, AUTH, AUTH_OR_FIRST, AUTH_OR_AT_DEVICE };
+enum { OPEN, AUTH, AUTH_OR_AT_DEVICE };
 
 static const char *arg_str(cJSON *args, int i)
 {
@@ -431,17 +457,13 @@ static esp_err_t m_local(httpd_req_t *r, cJSON *args)
 static esp_err_t m_login(httpd_req_t *r, cJSON *args)
 {
     const char *pw = arg_str(args, 0);
-    char stored[UB_PWHASH_LEN];
     if (pw == NULL) {
         return reply_error(r, "Login takes 1 argument");
-    }
-    if (cfg_get(KEY_PW, stored, sizeof(stored)) != 0 || !stored[0]) {
-        return reply_error(r, "no password is set yet: use first setup");
     }
     if (now_s() < login_locked_until) {
         return reply_error(r, "too many wrong passwords: wait a minute");
     }
-    if (!ub_pwhash_check(pw, stored)) {
+    if (!password_ok(pw)) {
         if (++login_failures >= 5) {
             login_failures = 0;
             login_locked_until = now_s() + 60;
@@ -472,6 +494,23 @@ static esp_err_t m_logout(httpd_req_t *r, cJSON *args)
 
 static int store_password(const char *pw, char *err, size_t cap)
 {
+    if (strcmp(pw, DEFAULT_PASSWORD) == 0) {
+        // Back to the default: no hash stored.
+        nvs_handle_t h;
+        esp_err_t e = nvs_open(UBWEB_NVS, NVS_READWRITE, &h);
+        if (e == ESP_OK) {
+            e = nvs_erase_key(h, KEY_PW);
+            if (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) {
+                e = nvs_commit(h);
+            }
+            nvs_close(h);
+        }
+        if (e != ESP_OK) {
+            snprintf(err, cap, "storing the password failed");
+            return -1;
+        }
+        return 0;
+    }
     if (strlen(pw) < MIN_PASSWORD) {
         snprintf(err, cap, "the page password needs at least %d characters", MIN_PASSWORD);
         return -1;
@@ -487,18 +526,14 @@ static int store_password(const char *pw, char *err, size_t cap)
 static int valid_ssid(const char *s) { return s && strlen(s) >= 1 && strlen(s) <= 32; }
 static int valid_wifi_pass(const char *s) { return s && (strlen(s) == 0 || (strlen(s) >= 8 && strlen(s) <= 63)); }
 
-// Setup [ssid, wifiPassword, pagePassword, name]: first setup (or, logged
-// in, several settings at once). Empty values keep what is stored.
+// Setup [ssid, wifiPassword, pagePassword, name]: several settings at once
+// (first setup on the setup network). Empty values keep what is stored.
 static esp_err_t m_setup(httpd_req_t *r, cJSON *args)
 {
     const char *ssid = arg_str(args, 0), *wpass = arg_str(args, 1), *ppass = arg_str(args, 2),
                *name = arg_str(args, 3);
     if (!ssid || !wpass || !ppass || !name) {
         return reply_error(r, "Setup takes 4 text arguments");
-    }
-    int first = !password_set();
-    if (first && !ppass[0]) {
-        return reply_error(r, "choose a password for this page");
     }
     if (ssid[0] && (!valid_ssid(ssid) || !valid_wifi_pass(wpass))) {
         return reply_error(r, "the Wi-Fi network name must have 1 to 32 characters and its password 8 to 63 (or none)");
@@ -510,7 +545,7 @@ static esp_err_t m_setup(httpd_req_t *r, cJSON *args)
     if (ppass[0] && store_password(ppass, err, sizeof(err)) != 0) {
         return reply_error(r, err);
     }
-    if (!first && ppass[0]) {
+    if (ppass[0]) {
         end_sessions(); // a new password logs everyone else out
     }
     int restart = 0;
@@ -539,11 +574,11 @@ static esp_err_t m_setup(httpd_req_t *r, cJSON *args)
 static esp_err_t m_set_password(httpd_req_t *r, cJSON *args)
 {
     const char *old = arg_str(args, 0), *pw = arg_str(args, 1);
-    char stored[UB_PWHASH_LEN], err[96];
+    char err[96];
     if (!old || !pw) {
         return reply_error(r, "SetPassword takes 2 arguments");
     }
-    if (cfg_get(KEY_PW, stored, sizeof(stored)) != 0 || !ub_pwhash_check(old, stored)) {
+    if (!password_ok(old)) {
         return reply_error(r, "the current password is wrong");
     }
     if (store_password(pw, err, sizeof(err)) != 0) {
@@ -701,14 +736,14 @@ static const method_t methods[] = {
     {"GetLocal", 0, OPEN, m_local},
     {"Login", 1, OPEN, m_login},
     {"Logout", 0, OPEN, m_logout},
-    {"Setup", 4, AUTH_OR_FIRST, m_setup},
+    {"Setup", 4, AUTH, m_setup},
     {"SetPassword", 2, AUTH, m_set_password},
     {"PairCode", 0, AUTH_OR_AT_DEVICE, m_pair_code},
     {"Pair", 3, AUTH, m_pair},
     {"Unpair", 1, AUTH, m_unpair},
     {"SetName", 1, AUTH, m_set_name},
     {"SetWifi", 2, AUTH, m_set_wifi},
-    {"ScanWifi", 0, AUTH_OR_FIRST, m_scan},
+    {"ScanWifi", 0, AUTH, m_scan},
     {"SetupMode", 0, AUTH, m_setup_mode},
     {"Reboot", 0, AUTH, m_reboot},
 };
@@ -724,7 +759,6 @@ static int allowed(httpd_req_t *r, int access)
     switch (access) {
     case OPEN: return 1;
     case AUTH: return is_authed(r);
-    case AUTH_OR_FIRST: return is_authed(r) || !password_set();
     case AUTH_OR_AT_DEVICE: {
         if (is_authed(r)) {
             return 1;
@@ -790,7 +824,7 @@ static esp_err_t api_handler(httpd_req_t *r)
         snprintf(msg, sizeof(msg), "%s takes %d arguments, got %d", m->name, m->nargs, cJSON_GetArraySize(args));
         e = reply_error(r, msg);
     } else if (!allowed(r, m->access)) {
-        e = reply_error(r, password_set() ? "log in first" : "set a password first");
+        e = reply_error(r, "log in first");
     } else {
         e = m->fn(r, args);
     }

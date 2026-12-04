@@ -158,7 +158,7 @@ static void setup_mode(void)
 static void on_hold(int seconds)
 {
     if (seconds >= 10) {
-        ESP_LOGW(TAG, "button: page password cleared; run first setup on the page");
+        ESP_LOGW(TAG, "button: page password back to the default (admin)");
         erase_setting("web_pw");
     }
     setup_mode();

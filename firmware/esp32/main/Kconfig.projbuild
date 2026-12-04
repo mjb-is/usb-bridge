@@ -62,7 +62,7 @@ menu "usb-bridge"
         range -1 48
         help
             The BOOT button. Held 3 s: setup mode (setup network for 10
-            minutes and a pairing code). Held 10 s: also clears the page
-            password.
+            minutes and a pairing code). Held 10 s: also resets the page
+            password to the default, "admin".
 
 endmenu

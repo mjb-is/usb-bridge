@@ -49,10 +49,13 @@ fake loopback serial device instead of the USB port.
    opens an open Wi-Fi network `usb-bridge-XXXXXX` (last digits of its MAC).
 2. Join that network with a phone or laptop. The setup page opens by itself
    (captive portal); if not, browse to `http://192.168.4.1/`.
-3. Pick the home network (Scan), enter its password, optionally a name for
-   the device, and a password for the page (8 characters or more). Save: the
-   device restarts and joins the network. Routers list it under its name.
-4. Open `http://ITS-ADDRESS/` from the home network, log in, and pair:
+3. Log in with the default page password `admin`. Pick the home network
+   (Scan), enter its password and optionally a name for the device. Save:
+   the device restarts and joins the network. Routers list it under its
+   name.
+4. Open `http://ITS-ADDRESS/` from the home network and log in. An amber
+   banner asks for a new page password while `admin` is in use: change it
+   under Settings (8 characters or more). Then pair (Pairing tab):
    * **This device connects to the node** (works whenever the node is
      reachable from the ESP): run `usbbridge pair-code` on the node, enter
      the node's address and the code on the page.
@@ -70,12 +73,15 @@ first pairing; the code is erased after one try) or in menuconfig.
 
 ## The web page
 
-Status is readable without logging in: name, key, firmware and slot, Wi-Fi
-network, signal and address, the setup network, the shared device and
-whether it is attached, the paired node with its key and connection state.
-Logged in: pairing (both ways), forget the node, rename, change Wi-Fi,
-change the page password, open the setup network for 10 minutes, firmware
-update, restart.
+The page has tabs (the URL hash keeps the tab across refresh and back):
+**Status** (readable without logging in: name, address, Wi-Fi network and
+signal, firmware and slot, key, the setup network, the shared device and
+whether it is attached, the paired node with its key and connection state,
+and Forget when logged in), **Pairing** (both ways), **Settings** (rename,
+Wi-Fi, open the setup network for 10 minutes, page password) and
+**Firmware** (update, restart). Logged out there are Status and **Log in**;
+during button setup mode the pairing code shows on Status to devices on the
+setup network.
 
 The API follows the Go node's web page (`internal/ui/web.go`): `POST
 api/<Method>`, arguments as a JSON array, header `X-Requested-With:
@@ -83,16 +89,21 @@ usbbridge`, answer `{"result":...}` or `{"error":"..."}`. `GetOverview`
 and `GetLocal` return the Go shapes (the ESP's extras are under `esp`);
 `PairCode`, `Pair(addr, code, reverse)` and `Unpair(name)` keep their names.
 ESP only: `Setup(ssid, wifiPassword, pagePassword, name)`, `Login`,
-`Logout`, `SetPassword(old, new)`, `SetName`, `SetWifi(ssid, password)`,
-`ScanWifi`, `SetupMode`, `Reboot`, and `POST api/ota` with the raw image.
+`Logout`, `SetPassword(old, new)` (new `admin` goes back to the default),
+`SetName`, `SetWifi(ssid, password)`, `ScanWifi`, `SetupMode`, `Reboot`,
+and `POST api/ota` with the raw image. All but `GetOverview`, `GetLocal`,
+`Login` and `Logout` need a login (`PairCode` also works for setup network
+clients during button setup mode). `GetOverview` tells a logged in user
+`esp.defaultPassword`.
 
-Security: the page password is stored as PBKDF2-HMAC-SHA256 (10000 rounds,
-random salt); a login gives an HttpOnly, SameSite=Strict cookie (24 hours
-idle); 5 wrong passwords block logins for a minute. The page is plain HTTP,
-so use it on a network you trust. The setup network is open: it is only up
-for first setup, after a failed join, or for 10 minutes on request, and it
-only offers the page. Until a page password is set, anyone who can reach the
-page can set one (first setup).
+Security: the page password is `admin` until changed; a changed one is
+stored as PBKDF2-HMAC-SHA256 (10000 rounds, random salt), and "no hash
+stored" means the default. A login gives an HttpOnly, SameSite=Strict
+cookie (24 hours idle); 5 wrong passwords block logins for a minute. The
+page is plain HTTP, so use it on a network you trust, and change the
+default. The setup network is open: it is only up when no Wi-Fi is set,
+after a failed join, or for 10 minutes on request, and it only offers the
+page.
 
 ## Light and button
 
@@ -108,8 +119,8 @@ page can set one (first setup).
 Hold BOOT for 3 seconds (light turns blue): setup mode for 10 minutes, the
 setup network plus a fresh pairing code that the page shows to devices on
 the setup network without a login (they are next to the device). Hold for
-10 seconds (light turns white): the page password is also cleared, so first
-setup can set a new one. Pins: `CONFIG_UB_LED_GPIO` (48; 38 on DevKitC-1
+10 seconds (light turns white): the page password also goes back to the
+default, `admin`. Pins: `CONFIG_UB_LED_GPIO` (48; 38 on DevKitC-1
 v1.1), `CONFIG_UB_BUTTON_GPIO` (0).
 
 ## Firmware update
