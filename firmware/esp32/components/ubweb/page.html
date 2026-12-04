@@ -188,6 +188,9 @@ progress { width: 100%; }
       <div class="msg" id="wMsg"></div>
     </div>
   </div>
+  <div class="row"><button id="apGo">Open the setup network for 10 minutes</button></div>
+  <p class="hint">Same as holding the BOOT button for 3 seconds: a phone can then join <span id="apName">the setup network</span> and see this page and a pairing code.</p>
+  <div class="msg" id="apMsg"></div>
   <details>
     <summary>Change the page password</summary>
     <label for="cOld">Current password</label>
@@ -238,9 +241,10 @@ function render() {
   $("subtitle").textContent = "usb-bridge sharing node, firmware " + ov.version;
   $("dName").textContent = ov.name;
   $("dKey").textContent = ov.key;
-  $("dVer").textContent = ov.version + (e.partition ? " (" + e.partition + ")" : "");
+  $("dVer").textContent = ov.version + (e.partition ? " (" + e.partition + (e.firmwareState === "checking" ? ", new: checking it works" : "") + ")" : "");
   $("dWifi").textContent = !w.configured ? "not set up" : w.connected ? w.ssid + " (" + w.rssi + " dBm)" : "connecting to " + (w.ssid || "the stored network");
   $("dIp").textContent = w.ip || "-";
+  $("apName").textContent = w.apSSID;
   $("dAp").textContent = w.apActive ? w.apSSID + " (" + w.apClients + " connected)" + (e.setupWindow ? ", " + mins(e.setupWindow) + " left" : "") : "off";
 
   const d = e.device;
@@ -384,6 +388,9 @@ $("wGo").onclick = () => {
 $("cGo").onclick = () => {
   call("SetPassword", $("cOld").value, $("cNew").value).then(() => { $("cOld").value = $("cNew").value = ""; msg("cMsg", "Password changed.", "good"); })
     .catch((e) => msg("cMsg", e, "err"));
+};
+$("apGo").onclick = () => {
+  call("SetupMode").then(() => { msg("apMsg", "Setup network " + ov.esp.wifi.apSSID + " is on.", "good"); refresh(); }).catch((e) => msg("apMsg", e, "err"));
 };
 $("rGo").onclick = () => {
   if (!confirm("Restart the device? The attached device drops for a few seconds.")) return;

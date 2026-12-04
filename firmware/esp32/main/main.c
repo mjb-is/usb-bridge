@@ -144,19 +144,24 @@ static led_state_t led_state(void)
     return LED_IDLE;
 }
 
+// Setup mode: the setup network for 10 minutes, and a pairing code that the
+// page shows to devices on that network.
+static void setup_mode(void)
+{
+    wifi_setup_window(600);
+    char code[UB_CODE_DISPLAY];
+    int valid;
+    ub_node_pair_code(&node, code, &valid);
+    ESP_LOGI(TAG, "setup mode for 10 minutes");
+}
+
 static void on_hold(int seconds)
 {
     if (seconds >= 10) {
         ESP_LOGW(TAG, "button: page password cleared; run first setup on the page");
         erase_setting("web_pw");
     }
-    // Setup mode: the setup network for 10 minutes, and a pairing code that
-    // the page shows to devices on that network.
-    wifi_setup_window(600);
-    char code[UB_CODE_DISPLAY];
-    int valid;
-    ub_node_pair_code(&node, code, &valid);
-    ESP_LOGI(TAG, "button: setup mode for 10 minutes");
+    setup_mode();
 }
 
 // ---- firmware update check ----
@@ -241,12 +246,9 @@ void app_main(void)
     wifi_init(name, ssid, pass);
     memset(pass, 0, sizeof(pass));
 
-    ubweb_config_t wc = {.node = &node, .device_note = note, .wifi_status = wifi_status};
+    ubweb_config_t wc = {.node = &node, .device_note = note, .wifi_status = wifi_status, .setup_mode = setup_mode};
     ubweb_start(&wc);
     ub_node_listen(&node, UB_DEFAULT_PORT);
-    if (ub_node_start(&node) != 0) {
-        ESP_LOGE(TAG, "cannot start reverse connect");
-    }
 
     if (ssid[0] && !wifi_wait_ip(30000)) {
         ESP_LOGW(TAG, "cannot join %s yet: setup network on as well", ssid);
@@ -282,6 +284,11 @@ void app_main(void)
                 erase_setting("pair_code"); // one use
             }
             memset(code, 0, sizeof(code));
+            // Reverse connect from the first time the network is up (it
+            // backs off and retries by itself after that).
+            if (ub_node_start(&node) != 0) {
+                ESP_LOGE(TAG, "cannot start reverse connect");
+            }
         }
 
         if (t % 60 == 59) {

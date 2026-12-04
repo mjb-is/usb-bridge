@@ -393,6 +393,12 @@ static cJSON *overview(httpd_req_t *r)
     cJSON_AddNumberToObject(e, "heapFree", (double)esp_get_free_heap_size());
     const esp_partition_t *run = esp_ota_get_running_partition();
     cJSON_AddStringToObject(e, "partition", run ? run->label : "");
+    esp_ota_img_states_t os;
+    const char *state = "";
+    if (run && esp_ota_get_state_partition(run, &os) == ESP_OK) {
+        state = os == ESP_OTA_IMG_PENDING_VERIFY ? "checking" : os == ESP_OTA_IMG_VALID ? "confirmed" : "other";
+    }
+    cJSON_AddStringToObject(e, "firmwareState", state);
     return o;
 }
 
@@ -668,6 +674,15 @@ static esp_err_t m_scan(httpd_req_t *r, cJSON *args)
     return reply_result(r, a);
 }
 
+static esp_err_t m_setup_mode(httpd_req_t *r, cJSON *args)
+{
+    if (cfg.setup_mode == NULL) {
+        return reply_error(r, "not available");
+    }
+    cfg.setup_mode();
+    return reply_result(r, NULL);
+}
+
 static esp_err_t m_reboot(httpd_req_t *r, cJSON *args)
 {
     ubweb_restart_later(1000);
@@ -694,6 +709,7 @@ static const method_t methods[] = {
     {"SetName", 1, AUTH, m_set_name},
     {"SetWifi", 2, AUTH, m_set_wifi},
     {"ScanWifi", 0, AUTH_OR_FIRST, m_scan},
+    {"SetupMode", 0, AUTH, m_setup_mode},
     {"Reboot", 0, AUTH, m_reboot},
 };
 

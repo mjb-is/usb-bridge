@@ -34,6 +34,7 @@ typedef struct {
     ub_node_t *node;
     const char *device_note;               // shown under the device, or NULL
     void (*wifi_status)(ubweb_wifi_t *out); // from main's Wi-Fi manager
+    void (*setup_mode)(void);               // what the button does (setup network and a code)
 } ubweb_config_t;
 
 // Starts the web server. Returns 0 or -1.
