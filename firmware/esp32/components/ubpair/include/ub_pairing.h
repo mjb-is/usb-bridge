@@ -83,6 +83,11 @@ typedef struct {
 // reason for logs.
 int ub_tls_dial(ub_tls_t *t, ub_identity_t *id, const char *host, int port, const char *want_fp, char *err,
                 size_t errcap);
+// Server side of the same (Go's listener): takes over the accepted socket
+// fd, requires a client certificate with a P-256 key (fingerprint in
+// t->peer_fp) and completes the handshake within timeout_s. On failure fd
+// is closed. Returns 0 or -1 with a reason in err.
+int ub_tls_accept(ub_tls_t *t, ub_identity_t *id, int fd, int timeout_s, char *err, size_t errcap);
 // Read up to n bytes: >0 bytes, 0 on orderly close, <0 error. Handles
 // session tickets and other non data records transparently.
 int ub_tls_read(ub_tls_t *t, uint8_t *buf, size_t n);

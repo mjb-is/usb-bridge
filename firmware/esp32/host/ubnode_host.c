@@ -2,7 +2,8 @@
 // testing against a real Go usb-bridge node without hardware.
 //
 //   ubnode_host --dir DIR --name NAME pair HOST[:PORT] CODE
-//   ubnode_host --dir DIR --name NAME run [--seconds N]
+//   ubnode_host --dir DIR --name NAME run [--seconds N] [--listen PORT [--code]]
+//     (--code prints a pairing code for "usbbridge pair HOST:PORT CODE")
 //   ubnode_host --dir DIR --name NAME fp
 //
 // DIR holds the node key and the paired peer, one file per key (what the
@@ -79,7 +80,8 @@ static void on_signal(int sig)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: ubnode_host [--dir DIR] [--name NAME] [--debug] pair HOST[:PORT] CODE | run [--seconds N] | fp\n");
+    fprintf(stderr, "usage: ubnode_host [--dir DIR] [--name NAME] [--debug] pair HOST[:PORT] CODE |\n"
+                    "       run [--seconds N] [--listen PORT [--code]] | fp\n");
     return 2;
 }
 
@@ -127,15 +129,35 @@ int main(int argc, char **argv)
         return 0;
     }
     if (strcmp(cmd, "run") == 0) {
-        int seconds = 0;
-        if (i + 2 < argc && strcmp(argv[i + 1], "--seconds") == 0) {
-            seconds = atoi(argv[i + 2]);
+        int seconds = 0, port = 0, code = 0;
+        for (int j = i + 1; j < argc; j++) {
+            if (strcmp(argv[j], "--seconds") == 0 && j + 1 < argc) {
+                seconds = atoi(argv[++j]);
+            } else if (strcmp(argv[j], "--listen") == 0 && j + 1 < argc) {
+                port = atoi(argv[++j]);
+            } else if (strcmp(argv[j], "--code") == 0) {
+                code = 1;
+            } else {
+                return usage();
+            }
         }
         signal(SIGINT, on_signal);
         signal(SIGTERM, on_signal);
         signal(SIGUSR1, on_signal);
         if (ub_node_start(&node) != 0) {
             return 1;
+        }
+        if (port && ub_node_listen(&node, port) != 0) {
+            return 1;
+        }
+        if (code) {
+            char c[UB_CODE_DISPLAY];
+            int valid;
+            if (ub_node_pair_code(&node, c, &valid) != 0) {
+                return 1;
+            }
+            printf("Pairing code: %s (valid %d s)\n", c, valid);
+            fflush(stdout);
         }
         UB_LOGI("running; reverse connect to %s:%d (SIGUSR1 unplugs or plugs the fake device)", node.peer.host,
                 node.peer.port);

@@ -6,7 +6,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -31,6 +34,8 @@ static const int backoff_s[] = {1, 2, 4, 8, 15, 30};
 typedef struct ub_active {
     ub_tls_t *conn;
 } ub_active_t;
+
+static void drop_conns(ub_node_t *n);
 
 // ---- helpers ----
 
@@ -115,8 +120,9 @@ static int store_peer(ub_node_t *n)
     if (!n->have_peer) {
         return n->store.erase ? n->store.erase(n->store.ctx, KEY_PEER) : 0;
     }
-    len = snprintf(buf, sizeof(buf), "%s\n%s\n%s\n%d\n%d\n", n->peer.name, n->peer.fp, n->peer.host, n->peer.port,
-                   n->peer.reverse);
+    // "-" for no host: empty lines would not survive the reader's strtok.
+    len = snprintf(buf, sizeof(buf), "%s\n%s\n%s\n%d\n%d\n", n->peer.name, n->peer.fp,
+                   n->peer.host[0] ? n->peer.host : "-", n->peer.port, n->peer.reverse);
     if (len < 0 || (size_t)len >= sizeof(buf)) {
         return -1;
     }
@@ -145,7 +151,7 @@ static void load_peer(ub_node_t *n)
     }
     snprintf(p.name, sizeof(p.name), "%s", f[0]);
     snprintf(p.fp, sizeof(p.fp), "%s", f[1]);
-    snprintf(p.host, sizeof(p.host), "%s", f[2]);
+    snprintf(p.host, sizeof(p.host), "%s", strcmp(f[2], "-") == 0 ? "" : f[2]);
     p.port = atoi(f[3]);
     p.reverse = atoi(f[4]);
     n->peer = p;
@@ -162,8 +168,10 @@ int ub_node_init(ub_node_t *n, const char *name, ub_store_t store, ub_backend_t 
     snprintf(n->name, sizeof(n->name), "%s", name);
     n->store = store;
     n->backend = backend;
+    n->listen_fd = -1;
     pthread_mutex_init(&n->lock, NULL);
     pthread_cond_init(&n->cond, NULL);
+    ub_codes_init(&n->codes);
     if (ub_rng_init() != 0) {
         UB_LOGE("random number generator failed");
         return -1;
@@ -206,10 +214,13 @@ int ub_node_init(ub_node_t *n, const char *name, ub_store_t store, ub_backend_t 
     char sfp[20];
     ub_short_fp(n->id.fp, sfp);
     UB_LOGI("node %s key %s", n->name, sfp);
-    if (n->have_peer) {
+    if (n->have_peer && n->peer.host[0]) {
         ub_short_fp(n->peer.fp, sfp);
         UB_LOGI("paired with %s at %s:%d (%s), reverse %s", n->peer.name, n->peer.host, n->peer.port, sfp,
                 n->peer.reverse ? "on" : "off");
+    } else if (n->have_peer) {
+        ub_short_fp(n->peer.fp, sfp);
+        UB_LOGI("paired with %s (%s), which connects here", n->peer.name, sfp);
     }
     return 0;
 }
@@ -269,6 +280,9 @@ int ub_node_pair(ub_node_t *n, const char *addr, const char *code, int reverse, 
         goto out;
     }
     pthread_mutex_lock(&n->lock);
+    if (n->have_peer && strcmp(n->peer.fp, server_fp) != 0) {
+        drop_conns(n); // one peer at a time: the new one replaces it
+    }
     memset(&n->peer, 0, sizeof(n->peer));
     snprintf(n->peer.name, sizeof(n->peer.name), "%s", r.name);
     memcpy(n->peer.fp, server_fp, sizeof(n->peer.fp));
@@ -293,12 +307,9 @@ out:
     return rc;
 }
 
-int ub_node_unpair(ub_node_t *n)
+// Ends the connections of the current peer. Called with the lock held.
+static void drop_conns(ub_node_t *n)
 {
-    pthread_mutex_lock(&n->lock);
-    n->have_peer = 0;
-    memset(&n->peer, 0, sizeof(n->peer));
-    int r = store_peer(n);
     for (int i = 0; i < UB_STANDBY_SLOTS; i++) {
         if (n->slot_conn[i]) {
             ub_tls_shutdown(n->slot_conn[i]);
@@ -307,8 +318,22 @@ int ub_node_unpair(ub_node_t *n)
     if (n->active) {
         ub_tls_shutdown(n->active->conn);
     }
+}
+
+int ub_node_unpair(ub_node_t *n)
+{
+    pthread_mutex_lock(&n->lock);
+    n->have_peer = 0;
+    memset(&n->peer, 0, sizeof(n->peer));
+    int r = store_peer(n);
+    drop_conns(n);
     pthread_mutex_unlock(&n->lock);
     return r;
+}
+
+int ub_node_pair_code(ub_node_t *n, char display[UB_CODE_DISPLAY], int *valid_s)
+{
+    return ub_codes_issue(&n->codes, display, valid_s);
 }
 
 // ---- serving requests ----
@@ -608,20 +633,22 @@ typedef struct {
     ub_node_t *node;
     ub_tls_t *conn;
     ub_hello_t hello;
+    int incoming; // the peer dialled us (else: a connection we offered)
 } serve_arg_t;
 
-// Answers one request the peer sent on a connection we offered (Go:
-// serveReverse).
-static void *serve_thread(void *p)
+// Answers one request from the peer: on a connection we offered (Go:
+// serveReverse) or one it opened to our listener (Go: serveOp).
+static void serve_request(serve_arg_t *a)
 {
-    serve_arg_t *a = p;
     ub_node_t *n = a->node;
     ub_tls_t *t = a->conn;
     ub_tls_set_timeout(t, 30);
     pthread_mutex_lock(&n->lock);
-    int ok = n->have_peer && n->peer.reverse && strcmp(t->peer_fp, n->peer.fp) == 0;
+    int ok = n->have_peer && (a->incoming || n->peer.reverse) && strcmp(t->peer_fp, n->peer.fp) == 0;
     pthread_mutex_unlock(&n->lock);
-    if (!ok) {
+    if (!ok && a->incoming) {
+        send_reply(n, t, 0, "this node is not paired with you");
+    } else if (!ok) {
         send_reply(n, t, 0, "this node no longer offers devices to you");
     } else if (a->hello.v != UB_WIRE_VERSION) {
         char e[64];
@@ -640,13 +667,234 @@ static void *serve_thread(void *p)
         snprintf(e, sizeof(e), "unknown op %.32s", a->hello.op);
         send_reply(n, t, 0, e);
     }
-    ub_tls_close(t, 1);
-    free(t);
+}
+
+static void *serve_thread(void *p)
+{
+    serve_arg_t *a = p;
+    ub_node_t *n = a->node;
+    serve_request(a);
+    ub_tls_close(a->conn, 1);
+    free(a->conn);
     pthread_mutex_lock(&n->lock);
     n->serving--;
     pthread_mutex_unlock(&n->lock);
     free(a);
     return NULL;
+}
+
+// ---- listening (Go: serveConn) ----
+
+typedef struct {
+    ub_node_t *node;
+    int fd;
+    char ip[48];
+} accept_arg_t;
+
+// A peer pairs with a code this node issued (Go: handlePair). It becomes the
+// one peer, connecting here (no address, no reverse connect).
+static void handle_pair(ub_node_t *n, ub_tls_t *t, const char *ip, const ub_hello_t *h)
+{
+    char line[512];
+    if (!ub_valid_name(h->name)) {
+        write_line(t, line, ub_reply_encode(line, sizeof(line), 0, "invalid node name", n->name));
+        return;
+    }
+    char code[UB_CODE_CHARS + 1];
+    const char *err = NULL;
+    if (ub_codes_check(&n->codes, ip, h->proof, n->id.fp, t->peer_fp, code, &err) != 0) {
+        UB_LOGW("pairing refused for %s from %s: %s", h->name, ip, err);
+        write_line(t, line, ub_reply_encode(line, sizeof(line), 0, err, n->name));
+        return;
+    }
+    pthread_mutex_lock(&n->lock);
+    if (n->have_peer && strcmp(n->peer.fp, t->peer_fp) == 0) {
+        snprintf(n->peer.name, sizeof(n->peer.name), "%s", h->name); // same node again: new name only
+    } else {
+        if (n->have_peer) {
+            drop_conns(n);
+        }
+        memset(&n->peer, 0, sizeof(n->peer));
+        snprintf(n->peer.name, sizeof(n->peer.name), "%s", h->name);
+        memcpy(n->peer.fp, t->peer_fp, sizeof(n->peer.fp));
+        n->have_peer = 1;
+    }
+    int st = store_peer(n);
+    pthread_cond_broadcast(&n->cond);
+    pthread_mutex_unlock(&n->lock);
+    if (st != 0) {
+        memset(code, 0, sizeof(code));
+        write_line(t, line, ub_reply_encode(line, sizeof(line), 0, "storing the pairing failed", n->name));
+        return;
+    }
+    char proof[65], sfp[20];
+    ub_pair_proof(code, "server", n->id.fp, t->peer_fp, proof);
+    memset(code, 0, sizeof(code));
+    ub_short_fp(t->peer_fp, sfp);
+    UB_LOGI("paired with %s from %s (%s), which connects here", h->name, ip, sfp);
+    write_line(t, line, ub_reply_pair_encode(line, sizeof(line), n->name, proof));
+}
+
+static void *accept_thread(void *p)
+{
+    accept_arg_t *a = p;
+    ub_node_t *n = a->node;
+    ub_tls_t *t = calloc(1, sizeof(*t));
+    char *line = malloc(UB_MAX_LINE);
+    int handed = 0, counted = 1;
+    char err[160];
+    if (t == NULL || line == NULL) {
+        close(a->fd);
+        free(t);
+        t = NULL;
+        goto out;
+    }
+    if (ub_tls_accept(t, &n->id, a->fd, UB_PREAUTH_TIMEOUT_S, err, sizeof(err)) != 0) {
+        UB_LOGD("incoming from %s: %s", a->ip, err);
+        free(t);
+        t = NULL;
+        goto out;
+    }
+    ub_tls_set_timeout(t, UB_PREAUTH_TIMEOUT_S);
+    int l = ub_tls_read_line(t, line, UB_MAX_LINE);
+    ub_hello_t h;
+    if (l < 0 || ub_hello_parse(line, (size_t)l, &h) != 0) {
+        UB_LOGD("incoming from %s: bad hello", a->ip);
+        goto close;
+    }
+    pthread_mutex_lock(&n->lock);
+    n->preauth--;
+    counted = 0;
+    pthread_mutex_unlock(&n->lock);
+    if (h.v != UB_WIRE_VERSION) {
+        char e[64];
+        snprintf(e, sizeof(e), "unsupported protocol version %d", h.v);
+        send_reply(n, t, 0, e);
+    } else if (strcmp(h.op, UB_OP_PAIR) == 0) {
+        handle_pair(n, t, a->ip, &h);
+    } else if (strcmp(h.op, UB_OP_OFFER) == 0) {
+        send_reply(n, t, 0, "this node does not hold connections for other nodes");
+    } else {
+        serve_arg_t *s = calloc(1, sizeof(*s));
+        pthread_mutex_lock(&n->lock);
+        int full = n->serving >= UB_MAX_SERVING;
+        if (!full && s) {
+            n->serving++;
+        }
+        pthread_mutex_unlock(&n->lock);
+        if (full || s == NULL) {
+            send_reply(n, t, 0, "too many sessions");
+            free(s);
+        } else {
+            s->node = n;
+            s->conn = t;
+            s->hello = h;
+            s->incoming = 1;
+            free(line);
+            line = NULL;
+            handed = 1;
+            serve_thread(s); // this thread serves it (and frees t)
+        }
+    }
+close:
+    if (!handed) {
+        ub_tls_close(t, 1);
+        free(t);
+    }
+out:
+    if (counted) {
+        pthread_mutex_lock(&n->lock);
+        n->preauth--;
+        pthread_mutex_unlock(&n->lock);
+    }
+    free(line);
+    free(a);
+    return NULL;
+}
+
+static void *listen_thread(void *p)
+{
+    ub_node_t *n = p;
+    for (;;) {
+        struct sockaddr_storage sa;
+        socklen_t sl = sizeof(sa);
+        int fd = accept(n->listen_fd, (struct sockaddr *)&sa, &sl);
+        if (fd < 0) {
+            pthread_mutex_lock(&n->lock);
+            int running = n->running && n->listen_fd >= 0;
+            pthread_mutex_unlock(&n->lock);
+            if (!running) {
+                break;
+            }
+            if (errno != EINTR && errno != ECONNABORTED) {
+                sleep(1); // e.g. out of sockets: do not spin
+            }
+            continue;
+        }
+        accept_arg_t *a = calloc(1, sizeof(*a));
+        pthread_mutex_lock(&n->lock);
+        int ok = a != NULL && n->preauth < UB_MAX_PREAUTH;
+        if (ok) {
+            n->preauth++;
+        }
+        pthread_mutex_unlock(&n->lock);
+        if (!ok) {
+            free(a);
+            close(fd);
+            continue;
+        }
+        a->node = n;
+        a->fd = fd;
+        if (sa.ss_family == AF_INET) {
+            inet_ntop(AF_INET, &((struct sockaddr_in *)&sa)->sin_addr, a->ip, sizeof(a->ip));
+#ifdef AF_INET6
+        } else if (sa.ss_family == AF_INET6) {
+            inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&sa)->sin6_addr, a->ip, sizeof(a->ip));
+#endif
+        }
+        if (start_thread(accept_thread, a) != 0) {
+            pthread_mutex_lock(&n->lock);
+            n->preauth--;
+            pthread_mutex_unlock(&n->lock);
+            close(fd);
+            free(a);
+        }
+    }
+    return NULL;
+}
+
+int ub_node_listen(ub_node_t *n, int port)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    int on = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    struct sockaddr_in sa = {0};
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    sa.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(fd, 4) != 0) {
+        UB_LOGE("cannot listen on port %d (%d)", port, errno);
+        close(fd);
+        return -1;
+    }
+    pthread_mutex_lock(&n->lock);
+    n->listen_fd = fd;
+    n->listen_port = port;
+    n->running = 1;
+    pthread_mutex_unlock(&n->lock);
+    if (start_thread(listen_thread, n) != 0) {
+        pthread_mutex_lock(&n->lock);
+        n->listen_fd = -1;
+        n->listen_port = 0;
+        pthread_mutex_unlock(&n->lock);
+        close(fd);
+        return -1;
+    }
+    UB_LOGI("listening on port %d", port);
+    return 0;
 }
 
 // ---- reverse connect (Go: offerLoop) ----
@@ -840,8 +1088,15 @@ void ub_node_stop(ub_node_t *n)
     if (n->active) {
         ub_tls_shutdown(n->active->conn);
     }
+    int lfd = n->listen_fd;
+    n->listen_fd = -1;
+    n->listen_port = 0;
     pthread_cond_broadcast(&n->cond);
     pthread_mutex_unlock(&n->lock);
+    if (lfd >= 0) {
+        shutdown(lfd, SHUT_RDWR); // wakes accept
+        close(lfd);
+    }
 }
 
 void ub_node_status(ub_node_t *n, ub_node_status_t *st)
@@ -853,5 +1108,11 @@ void ub_node_status(ub_node_t *n, ub_node_status_t *st)
     st->serving = n->serving;
     st->session_active = n->active != NULL;
     snprintf(st->last_err, sizeof(st->last_err), "%s", n->idle > 0 ? "" : n->last_err);
+    st->listen_port = n->listen_port;
     pthread_mutex_unlock(&n->lock);
+    st->code_valid_s = 0;
+    st->code[0] = 0;
+    if (ub_codes_active(&n->codes, st->code, &st->code_valid_s) == 0) {
+        st->code_valid_s = 0;
+    }
 }

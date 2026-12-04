@@ -123,6 +123,17 @@ int ub_reply_encode(char *out, size_t cap, int ok, const char *err, const char *
     return finish_line(&w);
 }
 
+int ub_reply_pair_encode(char *out, size_t cap, const char *name, const char *proof)
+{
+    ub_jw_t w;
+    ub_jw_init(&w, out, cap);
+    int first = 1;
+    reply_head(&w, &first, 1, NULL, name);
+    ub_jw_key(&w, &first, "proof");
+    ub_jw_str(&w, proof);
+    return finish_line(&w);
+}
+
 static void hex4(char *out, unsigned v) { snprintf(out, 5, "%04x", v & 0xffff); }
 
 void ub_device_key(const ub_devinfo_t *d, char *out, size_t cap)

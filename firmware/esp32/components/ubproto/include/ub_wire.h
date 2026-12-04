@@ -47,6 +47,8 @@ int ub_reply_parse(const char *line, size_t n, ub_reply_t *r);
 // (omitempty). Return the length, or -1 if it does not fit.
 int ub_hello_encode(char *out, size_t cap, const char *op, const char *name, const char *proof);
 int ub_reply_encode(char *out, size_t cap, int ok, const char *err, const char *name);
+// {"ok":true,"name":...,"proof":...}: the pairing server's answer.
+int ub_reply_pair_encode(char *out, size_t cap, const char *name, const char *proof);
 
 // One entry of a list reply.
 typedef struct {

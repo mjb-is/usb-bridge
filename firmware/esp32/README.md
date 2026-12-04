@@ -73,6 +73,15 @@ sudo python3 host/tools/loopback_test.py /dev/ttyACM0
 `kill -USR1` on `ubnode_host run` unplugs or plugs the fake device, to test
 the session ending and the peer attaching again.
 
+The other direction (the Go node pairs with a code the C node issued, then
+dials it):
+
+```
+build-host/ubnode_host --dir /tmp/espin --name espin run --listen 3299 --code &   # prints a code
+usbbridge --dir /tmp/home pair 127.0.0.1:3299 CODE
+usbbridge --dir /tmp/home attach espin 1209:0001:FAKE0001
+```
+
 ## Throughput
 
 `host/tools/loopback_test.py` measures two things: `bulk` writes 4 KiB and

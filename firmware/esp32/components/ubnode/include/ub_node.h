@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "ub_backend.h"
+#include "ub_codes.h"
 #include "ub_pairing.h"
 #include "ub_wire.h"
 
@@ -27,6 +28,9 @@ typedef struct {
     void *ctx;
 } ub_store_t;
 
+// The one paired peer. Paired from here (ub_node_pair): host and port set,
+// reverse on, this node connects out. Paired from there (the peer used a
+// code this node issued): no host, reverse off, the peer connects in.
 typedef struct {
     char name[UB_NAME_MAX + 1];
     char fp[UB_FP_LEN];
@@ -34,6 +38,11 @@ typedef struct {
     int port;
     int reverse;
 } ub_peer_t;
+
+// Incoming connections being set up at once (handshake and hello), and the
+// time they get (Go preAuthTimeout).
+#define UB_MAX_PREAUTH 2
+#define UB_PREAUTH_TIMEOUT_S 10
 
 // Idle connections kept open to the peer (Go standbySlots).
 #define UB_STANDBY_SLOTS 2
@@ -65,6 +74,11 @@ typedef struct ub_node {
     char last_err[160];
     struct ub_active *active; // the session holding the device, if any
     ub_tls_t *slot_conn[UB_STANDBY_SLOTS];
+
+    ub_codes_t codes;    // pairing codes this node issues
+    int listen_fd;       // -1 when not listening
+    int listen_port;
+    int preauth;         // incoming connections not yet past their hello
 } ub_node_t;
 
 // Loads the identity (creating and storing a key on first start), builds
@@ -79,8 +93,17 @@ int ub_node_pair(ub_node_t *n, const char *addr, const char *code, int reverse, 
 // Forgets the peer.
 int ub_node_unpair(ub_node_t *n);
 
+// Issues a pairing code for a peer to pair with this node ("usbbridge pair
+// THIS-HOST CODE" there); needs ub_node_listen. Returns 0 or -1.
+int ub_node_pair_code(ub_node_t *n, char display[UB_CODE_DISPLAY], int *valid_s);
+
 // Starts the reverse connect slots. Returns 0 or -1.
 int ub_node_start(ub_node_t *n);
+
+// Listens on port (Go's listener): answers pair with a code from
+// ub_node_pair_code, and list and usbip from the paired peer. Returns 0 or
+// -1 when the port cannot be opened.
+int ub_node_listen(ub_node_t *n, int port);
 // Stops the slots and ends sessions (best effort, for tests and shutdown).
 void ub_node_stop(ub_node_t *n);
 
@@ -91,6 +114,9 @@ typedef struct {
     int serving;
     int session_active;
     char last_err[160];
+    int listen_port;     // 0 when not listening
+    int code_valid_s;    // seconds left on the active pairing code, or 0
+    char code[UB_CODE_DISPLAY];
 } ub_node_status_t;
 void ub_node_status(ub_node_t *n, ub_node_status_t *st);
 

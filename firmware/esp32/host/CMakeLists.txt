@@ -54,7 +54,7 @@ target_include_directories(ubfake PUBLIC ${C}/ubfake/include)
 target_link_libraries(ubfake PUBLIC ubproto)
 ub_target(ubfake)
 
-add_library(ubpair STATIC ${C}/ubpair/ub_identity.c ${C}/ubpair/ub_tls.c)
+add_library(ubpair STATIC ${C}/ubpair/ub_identity.c ${C}/ubpair/ub_tls.c ${C}/ubpair/ub_codes.c)
 target_include_directories(ubpair PUBLIC ${C}/ubpair/include)
 target_link_libraries(ubpair PUBLIC ubproto mbedtls mbedx509 mbedcrypto)
 ub_target(ubpair)

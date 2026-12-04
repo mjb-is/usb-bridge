@@ -163,6 +163,64 @@ static void test_split_host_port(void)
     CHECK_EQ(ub_split_host_port("[::1]x", 3241, h, sizeof(h), &p), -1);
 }
 
+static int64_t fake_clock;
+static int64_t fake_now(void) { return fake_clock; }
+
+// Issued codes follow Go's pairing.Codes rules.
+static void test_codes(void)
+{
+    CHECK_EQ(ub_rng_init(), 0);
+    const char *sfp = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+    const char *cfp = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    ub_codes_t c;
+    ub_codes_init(&c);
+    c.now = fake_now;
+    fake_clock = 1000;
+    char disp[UB_CODE_DISPLAY], code[UB_CODE_CHARS + 1], norm[UB_CODE_CHARS + 1], good[65];
+    int valid;
+    const char *err = NULL;
+    CHECK_EQ(ub_codes_active(&c, disp, &valid), 0);
+    CHECK_EQ(ub_codes_check(&c, "10.0.0.1", "x", sfp, cfp, code, &err), -1);
+    CHECK(strstr(err, "no active pairing code") != NULL);
+
+    CHECK_EQ(ub_codes_issue(&c, disp, &valid), 0);
+    CHECK_EQ(valid, 600);
+    CHECK_EQ(strlen(disp), 14);
+    CHECK(disp[4] == '-' && disp[9] == '-');
+    CHECK_EQ(ub_pair_normalize(disp, norm), 0);
+    ub_pair_proof(norm, "client", sfp, cfp, good);
+
+    // Three wrong proofs from one address use up that address only.
+    for (int i = 0; i < 3; i++) {
+        CHECK_EQ(ub_codes_check(&c, "10.0.0.1", "00", sfp, cfp, code, &err), -1);
+        CHECK_STR(err, "pairing code does not match");
+    }
+    CHECK_EQ(ub_codes_check(&c, "10.0.0.1", good, sfp, cfp, code, &err), -1);
+    CHECK_STR(err, "too many wrong pairing attempts from this address");
+    // Another address still can, and the code is then used up.
+    fake_clock += 599;
+    CHECK_EQ(ub_codes_active(&c, disp, &valid), 1);
+    CHECK_EQ(valid, 1);
+    CHECK_EQ(ub_codes_check(&c, "10.0.0.2", good, sfp, cfp, code, &err), 0);
+    CHECK_STR(code, norm);
+    CHECK_EQ(ub_codes_check(&c, "10.0.0.2", good, sfp, cfp, code, &err), -1);
+
+    // Expiry, and ten failures in total burn the code.
+    CHECK_EQ(ub_codes_issue(&c, disp, &valid), 0);
+    fake_clock += 601;
+    CHECK_EQ(ub_codes_active(&c, disp, &valid), 0);
+    CHECK_EQ(ub_codes_issue(&c, disp, &valid), 0);
+    CHECK_EQ(ub_pair_normalize(disp, norm), 0);
+    ub_pair_proof(norm, "client", sfp, cfp, good);
+    for (int i = 0; i < 10; i++) {
+        char ip[16];
+        snprintf(ip, sizeof(ip), "10.0.1.%d", i);
+        CHECK_EQ(ub_codes_check(&c, ip, "00", sfp, cfp, code, &err), -1);
+    }
+    CHECK_EQ(ub_codes_check(&c, "10.0.2.1", good, sfp, cfp, code, &err), -1);
+    CHECK(strstr(err, "no active pairing code") != NULL);
+}
+
 int main(int argc, char **argv)
 {
     vectors = argc > 1 ? argv[1] : "go_vectors.txt";
@@ -170,5 +228,6 @@ int main(int argc, char **argv)
     RUN(test_proofs_against_go);
     RUN(test_identity);
     RUN(test_split_host_port);
+    RUN(test_codes);
     return t_summary("test_ubpair");
 }

@@ -11,6 +11,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "mbedtls/error.h"
@@ -183,6 +184,9 @@ static int verify_cb(void *p, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
 
 static const char *alpn_list[] = {UB_ALPN, NULL};
 
+static int setup(ub_tls_t *t, ub_identity_t *id, int endpoint);
+static void handshake_error(ub_tls_t *t, int ret, const char *want_fp, char *err, size_t errcap);
+
 int ub_tls_dial(ub_tls_t *t, ub_identity_t *id, const char *host, int port, const char *want_fp, char *err,
                 size_t errcap)
 {
@@ -199,8 +203,74 @@ int ub_tls_dial(ub_tls_t *t, ub_identity_t *id, const char *host, int port, cons
         mbedtls_ssl_config_free(&t->conf);
         return -1;
     }
-    int ret = mbedtls_ssl_config_defaults(&t->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
-                                          MBEDTLS_SSL_PRESET_DEFAULT);
+    int ret = setup(t, id, MBEDTLS_SSL_IS_CLIENT);
+    if (ret == 0) {
+        mbedtls_ssl_set_bio(&t->ssl, t, bio_send, bio_recv, NULL);
+        set_rcvtimeo(t->fd, HANDSHAKE_TIMEOUT_S);
+        pthread_mutex_lock(&handshake_lock);
+        do {
+            ret = mbedtls_ssl_handshake(&t->ssl);
+        } while (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE);
+        pthread_mutex_unlock(&handshake_lock);
+        set_rcvtimeo(t->fd, 0);
+    }
+    if (ret != 0) {
+        handshake_error(t, ret, want_fp, err, errcap);
+        ub_tls_close(t, 1);
+        return -1;
+    }
+    const char *alpn = mbedtls_ssl_get_alpn_protocol(&t->ssl);
+    UB_LOGD("tls: %s, %s, alpn %s, peer key %.23s", mbedtls_ssl_get_version(&t->ssl),
+            mbedtls_ssl_get_ciphersuite(&t->ssl), alpn ? alpn : "none", t->peer_fp);
+    return 0;
+}
+
+// Incoming handshakes run one at a time (and apart from outgoing ones, so a
+// slow stranger cannot hold up the reverse connections).
+static pthread_mutex_t accept_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int ub_tls_accept(ub_tls_t *t, ub_identity_t *id, int fd, int timeout_s, char *err, size_t errcap)
+{
+    memset(t, 0, sizeof(*t));
+    t->fd = fd;
+    mbedtls_ssl_init(&t->ssl);
+    mbedtls_ssl_config_init(&t->conf);
+    err[0] = 0;
+    tune_socket(fd);
+    int ret = setup(t, id, MBEDTLS_SSL_IS_SERVER);
+    if (ret == 0) {
+        mbedtls_ssl_set_bio(&t->ssl, t, bio_send, bio_recv, NULL);
+        set_rcvtimeo(t->fd, timeout_s);
+        struct timespec start, now;
+        clock_gettime(CLOCK_MONOTONIC, &start);
+        pthread_mutex_lock(&accept_lock);
+        // Step by step, so a peer that trickles bytes still meets the
+        // overall limit (SO_RCVTIMEO only bounds each read).
+        while (!mbedtls_ssl_is_handshake_over(&t->ssl)) {
+            ret = mbedtls_ssl_handshake_step(&t->ssl);
+            if (ret != 0 && ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
+                break;
+            }
+            ret = 0;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if (now.tv_sec - start.tv_sec > timeout_s) {
+                ret = MBEDTLS_ERR_SSL_TIMEOUT;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&accept_lock);
+    }
+    if (ret != 0) {
+        handshake_error(t, ret, NULL, err, errcap);
+        ub_tls_close(t, 1);
+        return -1;
+    }
+    return 0;
+}
+
+static int setup(ub_tls_t *t, ub_identity_t *id, int endpoint)
+{
+    int ret = mbedtls_ssl_config_defaults(&t->conf, endpoint, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     if (ret == 0) {
         mbedtls_ssl_conf_min_tls_version(&t->conf, MBEDTLS_SSL_VERSION_TLS1_3);
         mbedtls_ssl_conf_max_tls_version(&t->conf, MBEDTLS_SSL_VERSION_TLS1_3);
@@ -219,41 +289,28 @@ int ub_tls_dial(ub_tls_t *t, ub_identity_t *id, const char *host, int port, cons
     if (ret == 0) {
         ret = mbedtls_ssl_setup(&t->ssl, &t->conf);
     }
-    if (ret == 0) {
+    if (ret == 0 && endpoint == MBEDTLS_SSL_IS_CLIENT) {
         // No host name check: peers are recognised by key (mbedTLS 3.6.3+
         // insists this is said explicitly).
         ret = mbedtls_ssl_set_hostname(&t->ssl, NULL);
     }
-    if (ret == 0) {
-        mbedtls_ssl_set_bio(&t->ssl, t, bio_send, bio_recv, NULL);
-        set_rcvtimeo(t->fd, HANDSHAKE_TIMEOUT_S);
-        pthread_mutex_lock(&handshake_lock);
-        do {
-            ret = mbedtls_ssl_handshake(&t->ssl);
-        } while (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE);
-        pthread_mutex_unlock(&handshake_lock);
-        set_rcvtimeo(t->fd, 0);
+    return ret;
+}
+
+static void handshake_error(ub_tls_t *t, int ret, const char *want_fp, char *err, size_t errcap)
+{
+    if (t->bad_key_type) {
+        snprintf(err, errcap, "the other node uses an unsupported key type (only ECDSA P-256 is accepted)");
+    } else if (t->pin_mismatch) {
+        char got[20], want[20];
+        ub_short_fp(t->peer_fp, got);
+        ub_short_fp(want_fp, want);
+        snprintf(err, errcap, "server key changed: got %s, paired with %s", got, want);
+    } else {
+        char e[96];
+        mbedtls_strerror(ret, e, sizeof(e));
+        snprintf(err, errcap, "tls handshake: %s (-0x%04x)", e, (unsigned)-ret);
     }
-    if (ret != 0) {
-        if (t->bad_key_type) {
-            snprintf(err, errcap, "the other node uses an unsupported key type (only ECDSA P-256 is accepted)");
-        } else if (t->pin_mismatch) {
-            char got[20], want[20];
-            ub_short_fp(t->peer_fp, got);
-            ub_short_fp(want_fp, want);
-            snprintf(err, errcap, "server key changed: got %s, paired with %s", got, want);
-        } else {
-            char e[96];
-            mbedtls_strerror(ret, e, sizeof(e));
-            snprintf(err, errcap, "tls handshake: %s (-0x%04x)", e, (unsigned)-ret);
-        }
-        ub_tls_close(t, 1);
-        return -1;
-    }
-    const char *alpn = mbedtls_ssl_get_alpn_protocol(&t->ssl);
-    UB_LOGD("tls: %s, %s, alpn %s, peer key %.23s", mbedtls_ssl_get_version(&t->ssl),
-            mbedtls_ssl_get_ciphersuite(&t->ssl), alpn ? alpn : "none", t->peer_fp);
-    return 0;
 }
 
 int ub_tls_read(ub_tls_t *t, uint8_t *buf, size_t n)

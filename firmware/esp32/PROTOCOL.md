@@ -5,11 +5,13 @@ This is the protocol of the Go node (`internal/wire`, `internal/pairing`,
 C code in this directory can match it byte for byte. Where this file and the
 Go code disagree, the Go code is right and this file is out of date.
 
-The ESP32 is a **sharing node with reverse connect only**: it never listens,
-it always dials out to its one paired peer, and it never attaches devices.
-So the C side only implements the TLS *client*, the pairing *client*, the
-`offer` loop, and the *server* half of every request that arrives on an
-offered connection.
+The ESP32 is a **sharing node** with one paired peer, and it never attaches
+devices. Either it paired with the peer (it dials out and keeps offered
+connections open: reverse connect), or the peer paired with it using a code
+the ESP showed on its web page (the peer dials the ESP's listener). So the C
+side implements the TLS client and server, the pairing client and server,
+the `offer` loop, and the *server* half of `list` and `usbip` on both kinds
+of connection.
 
 ## 1. Node identity
 
@@ -134,6 +136,28 @@ invalid name in a pair hello or pair reply.
 5. The ESP stores the peer: name `N`, fingerprint `S`, address `host:port`,
    reverse on. The Go node stores the ESP as a **trusted** peer without an
    address ("connects to us").
+
+### 4.1 Pairing the other way (ESP is the server)
+
+The ESP issues the code (web page, `PairCode`) and listens on port 3241;
+on the Go node `usbbridge pair ESP-ADDRESS CODE` (no `--reverse`). The ESP
+does what Go's `handlePair` does:
+
+* Same code rules as Go's `pairing.Codes`: one active code, 10 minutes, one
+  use, 3 wrong proofs per source address, 10 in total.
+* Checks the hello's name, checks `P` against its own fingerprint as `S`
+  and the client certificate's as `C`, and answers
+  `{"ok":true,"name":<esp name>,"proof":Q}`. Error texts are Go's, except
+  "no active pairing code" points at the ESP's web page.
+* Stores the Go node as its one peer **without an address and with
+  reverse off** (replacing any earlier peer). The Go node stores the ESP
+  with its address and dials it for `list` and `usbip`.
+
+The listener follows Go's `serveConn`: TLS 1.3 with a required client
+certificate (P-256 only), at most 2 connections before their hello and 10 s
+for handshake and hello, the version check, then `pair`, or `list` and
+`usbip` from the paired peer only (others get `this node is not paired with
+you`). `offer` is refused: the ESP never uses devices.
 
 ## 5. Reverse connect (ESP offers, Go uses)
 
@@ -289,9 +313,10 @@ RET_UNLINK with -104.
 
 ## 7. What the ESP does not implement
 
-* Listening for connections, and so the `pair` and `offer` server roles
-  (the ESP never issues pairing codes in this stage).
-* Allow lists: the one paired peer is trusted and the one device is shared.
+* The `offer` server role (holding standby connections for a peer that
+  shares devices): the ESP never attaches.
+* More than one peer, and allow lists: the one paired peer is trusted and
+  the one device is shared.
 * Isochronous transfers in the USB host backend (rejected with -EINVAL).
   The codec handles them.
 * Alternate settings other than 0 and configurations other than the one the
