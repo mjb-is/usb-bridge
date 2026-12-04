@@ -81,7 +81,8 @@ and Forget when logged in), **Pairing** (both ways), **Settings** (rename,
 Wi-Fi, open the setup network for 10 minutes, page password) and
 **Firmware** (update, restart). Logged out there are Status and **Log in**;
 during button setup mode the pairing code shows on Status to devices on the
-setup network.
+setup network. The header button cycles the theme (Auto follows the
+system, Light, Dark); the choice is kept per browser.
 
 The API follows the Go node's web page (`internal/ui/web.go`): `POST
 api/<Method>`, arguments as a JSON array, header `X-Requested-With:

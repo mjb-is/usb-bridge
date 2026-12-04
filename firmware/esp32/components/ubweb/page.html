@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>usb-bridge</title>
+<script>
+// The chosen theme (Light or Dark; Auto stores nothing), before first paint.
+try { var t = localStorage.getItem("ub-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
 <style>
 :root {
   --bg: #f3f5f8; --card: #ffffff; --text: #1b2230; --muted: #5d6677; --line: #e1e5eb;
@@ -12,15 +16,26 @@
   --field: #ffffff; --chip: #eef1f5; --shadow: 0 1px 2px rgba(20, 30, 50, .06);
   --band: #18233a; --band-text: #ffffff; --band-muted: #a9b6cc;
   --s-ready: #2fbf71; --s-attached: #22b8cf; --s-connecting: #f0a530; --s-unpaired: #8a94a6; --s-error: #ef5350; --s-setup: #5b8def;
+  color-scheme: light;
 }
+/* Dark: by the system setting unless Light is chosen, or when Dark is chosen. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #12151a; --card: #1c2027; --text: #e6e9ee; --muted: #9aa3b2; --line: #2c323c;
     --accent: #5b93f0; --accent-text: #0d1117; --ok: #4cc27f; --warn: #e0a640; --bad: #ef6a64;
     --ok-bg: #17301f; --warn-bg: #33280f; --bad-bg: #3a1a19; --code-bg: #1b2a44;
     --field: #14171c; --chip: #262b33; --shadow: none;
     --band: #0b1020; --band-text: #e9eef7; --band-muted: #8f9bb3;
+    color-scheme: dark;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #12151a; --card: #1c2027; --text: #e6e9ee; --muted: #9aa3b2; --line: #2c323c;
+  --accent: #5b93f0; --accent-text: #0d1117; --ok: #4cc27f; --warn: #e0a640; --bad: #ef6a64;
+  --ok-bg: #17301f; --warn-bg: #33280f; --bad-bg: #3a1a19; --code-bg: #1b2a44;
+  --field: #14171c; --chip: #262b33; --shadow: none;
+  --band: #0b1020; --band-text: #e9eef7; --band-muted: #8f9bb3;
+  color-scheme: dark;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -30,7 +45,9 @@ header .top { display: flex; align-items: flex-start; gap: 12px; justify-content
 header .label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--band-muted); }
 header h1 { font-size: 22px; margin: 1px 0 0; font-weight: 650; overflow-wrap: anywhere; }
 header .sub { color: var(--band-muted); font-size: 13px; }
-header #logout { flex: none; background: transparent; color: var(--band-text); border-color: var(--band-muted); min-height: 34px; padding: 5px 12px; font-size: 13px; }
+header .actions { flex: none; display: flex; gap: 6px; }
+header .actions button { background: transparent; color: var(--band-text); border-color: var(--band-muted); min-height: 34px; padding: 0 10px; font-size: 13px; }
+#themeBtn .ico { display: inline-block; width: 1.1em; text-align: center; margin-right: 4px; }
 .pill { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 5px 12px 5px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; color: #fff; background: rgba(255, 255, 255, .1); border: 1px solid var(--s-unpaired); }
 .pill .dot { background: var(--s-unpaired); }
 .pill.ready { border-color: var(--s-ready); } .pill.ready .dot { background: var(--s-ready); }
@@ -89,7 +106,10 @@ progress { width: 100%; }
         <h1 id="title">usb-bridge</h1>
         <div class="sub" id="subtitle">loading</div>
       </div>
-      <button id="logout" class="hidden">Log out</button>
+      <div class="actions">
+        <button id="themeBtn" type="button"><span class="ico" aria-hidden="true">&#9680;</span><span id="themeLbl">Auto</span></button>
+        <button id="logout" class="hidden">Log out</button>
+      </div>
     </div>
     <div class="pill" id="state"><span class="dot"></span><span id="stateText">...</span></div>
   </div>
@@ -280,6 +300,26 @@ function call(m, ...args) {
     .then((j) => ("error" in j ? Promise.reject(j.error) : j.result));
 }
 function show(el, on) { (typeof el === "string" ? $(el) : el).classList.toggle("hidden", !on); }
+// ---- theme: Auto (system), Light, Dark; remembered per browser ----
+const THEMES = { auto: ["◐", "Auto"], light: ["☀", "Light"], dark: ["☾", "Dark"] };
+const NEXT = { auto: "light", light: "dark", dark: "auto" };
+function themeNow() { const t = document.documentElement.dataset.theme; return t === "light" || t === "dark" ? t : "auto"; }
+function showTheme() {
+  const t = themeNow(), b = $("themeBtn");
+  b.querySelector(".ico").textContent = THEMES[t][0];
+  $("themeLbl").textContent = THEMES[t][1];
+  const label = "Theme: " + THEMES[t][1] + ". Switch to " + THEMES[NEXT[t]][1];
+  b.setAttribute("aria-label", label); b.title = label;
+}
+$("themeBtn").onclick = () => {
+  const t = NEXT[themeNow()];
+  if (t === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+  try { if (t === "auto") localStorage.removeItem("ub-theme"); else localStorage.setItem("ub-theme", t); } catch (e) { /* not remembered */ }
+  showTheme();
+};
+showTheme();
+
 let toastTimer = null;
 function toast(text) {
   const t = $("toast");
