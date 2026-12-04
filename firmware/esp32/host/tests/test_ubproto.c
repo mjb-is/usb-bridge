@@ -299,9 +299,10 @@ static void sess_open(sess_t *x)
     x->b = ub_fake_cdc_new();
     x->s = ub_session_new(x->b, sink_write, &x->sink, notify, NULL);
     ub_devinfo_t info;
-    CHECK_EQ(x->b->ops->open(x->b, "1-1", &info, ub_session_complete, x->s), UB_ST_OK);
+    void *h = NULL;
+    CHECK_EQ(x->b->ops->open(x->b, "1-1", &info, ub_session_complete, x->s, &h), UB_ST_OK);
     x->devid = ub_devid(&info.dev);
-    ub_session_opened(x->s, x->devid);
+    ub_session_opened(x->s, x->devid, h);
 }
 
 static void sess_close(sess_t *x)
@@ -539,9 +540,10 @@ static void test_session_flow_control(void)
     x.b = ub_fake_cdc_new();
     x.s = ub_session_new(x.b, counting_write, &x.sink, notify, NULL);
     ub_devinfo_t info;
-    CHECK_EQ(x.b->ops->open(x.b, "1-1", &info, ub_session_complete, x.s), UB_ST_OK);
+    void *h = NULL;
+    CHECK_EQ(x.b->ops->open(x.b, "1-1", &info, ub_session_complete, x.s, &h), UB_ST_OK);
     x.devid = ub_devid(&info.dev);
-    ub_session_opened(x.s, x.devid);
+    ub_session_opened(x.s, x.devid, h);
 
     enum { TOTAL = 20000 };
     static uint8_t cmd[48 + TOTAL];
@@ -613,16 +615,69 @@ static void test_fake_backend(void)
 {
     ub_backend_t *b = ub_fake_cdc_new();
     ub_devinfo_t d[2], info;
+    void *h = NULL, *h2 = NULL;
     CHECK_EQ(b->ops->list(b, d, 2), 1);
     CHECK_STR(d[0].dev.busid, "1-1");
     CHECK_STR(d[0].serial, "FAKE0001");
-    CHECK_EQ(b->ops->open(b, "2-1", &info, NULL, NULL), UB_ST_NODEV);
-    CHECK_EQ(b->ops->open(b, "1-1", &info, ub_session_complete, NULL), UB_ST_OK);
-    CHECK_EQ(b->ops->open(b, "1-1", &info, ub_session_complete, NULL), UB_ST_DEV_BUSY);
-    b->ops->close(b);
+    CHECK_EQ(b->ops->open(b, "2-1", &info, NULL, NULL, &h), UB_ST_NODEV);
+    CHECK_EQ(b->ops->open(b, "1-1", &info, ub_session_complete, NULL, &h), UB_ST_OK);
+    CHECK_EQ(b->ops->open(b, "1-1", &info, ub_session_complete, NULL, &h2), UB_ST_DEV_BUSY);
+    b->ops->close(b, h);
     ub_fake_cdc_set_present(b, 0);
     CHECK_EQ(b->ops->list(b, d, 2), 0);
-    CHECK_EQ(b->ops->open(b, "1-1", &info, NULL, NULL), UB_ST_NODEV);
+    CHECK_EQ(b->ops->open(b, "1-1", &info, NULL, NULL, &h), UB_ST_NODEV);
+    free(b);
+}
+
+// Several devices: each opened on its own, unplugging one ends only its
+// session, and data never crosses between them.
+static void test_fake_several(void)
+{
+    ub_backend_t *b = ub_fake_cdc_new_n(3);
+    ub_devinfo_t d[4];
+    CHECK_EQ(b->ops->list(b, d, 4), 3);
+    CHECK_STR(d[2].dev.busid, "1-3");
+    CHECK_STR(d[2].serial, "FAKE0003");
+    CHECK(ub_devid(&d[0].dev) != ub_devid(&d[1].dev));
+    sink_t sk[2] = {0};
+    ub_session_t *s[2];
+    uint32_t devid[2];
+    for (int i = 0; i < 2; i++) {
+        s[i] = ub_session_new(b, sink_write, &sk[i], notify, NULL);
+        ub_devinfo_t info;
+        void *h = NULL;
+        CHECK_EQ(b->ops->open(b, i ? "1-2" : "1-1", &info, ub_session_complete, s[i], &h), UB_ST_OK);
+        devid[i] = ub_devid(&info.dev);
+        ub_session_opened(s[i], devid[i], h);
+    }
+    // "one" into device 1, "two" into device 2; each reads its own back.
+    uint8_t cmd[64];
+    for (int i = 0; i < 2; i++) {
+        submit_cmd(cmd, 10, devid[i], UB_DIR_OUT, 2, 3, NULL);
+        memcpy(cmd + 48, i ? "two" : "one", 3);
+        CHECK_EQ(ub_session_feed(s[i], cmd, 51), UB_OK);
+        submit_cmd(cmd, 11, devid[i], UB_DIR_IN, 2, 64, NULL);
+        CHECK_EQ(ub_session_feed(s[i], cmd, 48), UB_OK);
+        CHECK_EQ(ub_session_flush(s[i]), UB_OK);
+        ub_urb_header_t hd;
+        uint8_t data[64];
+        size_t dl;
+        CHECK_EQ(pop_reply(&sk[i], &hd, data, sizeof(data), &dl, 0), 0);
+        CHECK_EQ(pop_reply(&sk[i], &hd, data, sizeof(data), &dl, 1), 0);
+        CHECK(dl == 3 && memcmp(data, i ? "two" : "one", 3) == 0);
+    }
+    // A command with the other device's devid is a protocol error.
+    submit_cmd(cmd, 12, devid[1], UB_DIR_IN, 2, 64, NULL);
+    CHECK_EQ(ub_session_feed(s[0], cmd, 48), UB_ERR_PROTO);
+    // Unplug device 2: only its session sees it.
+    ub_fake_cdc_set_present_i(b, 1, 0);
+    CHECK(ub_session_device_gone(s[1]));
+    CHECK(!ub_session_device_gone(s[0]));
+    CHECK_EQ(b->ops->list(b, d, 4), 2);
+    for (int i = 0; i < 2; i++) {
+        ub_session_free(s[i]);
+        free(sk[i].buf);
+    }
     free(b);
 }
 
@@ -794,6 +849,7 @@ int main(int argc, char **argv)
     RUN(test_session_flow_control);
     RUN(test_session_unplug);
     RUN(test_fake_backend);
+    RUN(test_fake_several);
     RUN(test_hello_parse);
     RUN(test_reply_lines);
     RUN(test_names);

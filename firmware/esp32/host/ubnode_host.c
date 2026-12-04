@@ -68,11 +68,13 @@ static int file_erase(void *ctx, const char *key)
     return unlink(p) == 0 || errno == ENOENT ? 0 : -1;
 }
 
-static volatile sig_atomic_t stop, toggle_plug;
+static volatile sig_atomic_t stop, toggle_plug, toggle_plug2;
 static void on_signal(int sig)
 {
     if (sig == SIGUSR1) {
         toggle_plug = 1; // simulate unplugging or plugging the device
+    } else if (sig == SIGUSR2) {
+        toggle_plug2 = 1; // the same for the second fake device
     } else {
         stop = 1;
     }
@@ -80,7 +82,7 @@ static void on_signal(int sig)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: ubnode_host [--dir DIR] [--name NAME] [--debug] pair HOST[:PORT] CODE |\n"
+    fprintf(stderr, "usage: ubnode_host [--dir DIR] [--name NAME] [--fakes N] [--debug] pair HOST[:PORT] CODE |\n"
                     "       run [--seconds N] [--listen PORT [--code]] | fp\n");
     return 2;
 }
@@ -88,9 +90,12 @@ static int usage(void)
 int main(int argc, char **argv)
 {
     const char *name = "espfake";
+    int nfakes = 1;
     int i = 1;
     for (; i < argc; i++) {
-        if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--fakes") == 0 && i + 1 < argc) {
+            nfakes = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
             dir = argv[++i];
         } else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
             name = argv[++i];
@@ -106,7 +111,10 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     mkdir(dir, 0700);
     ub_store_t store = {file_get, file_set, file_erase, NULL};
-    ub_backend_t *fake = ub_fake_cdc_new();
+    ub_backend_t *fake = ub_fake_cdc_new_n(nfakes);
+    if (fake == NULL) {
+        return usage();
+    }
     static ub_node_t node;
     if (ub_node_init(&node, name, store, fake) != 0) {
         return 1;
@@ -144,6 +152,7 @@ int main(int argc, char **argv)
         signal(SIGINT, on_signal);
         signal(SIGTERM, on_signal);
         signal(SIGUSR1, on_signal);
+        signal(SIGUSR2, on_signal);
         if (ub_node_start(&node) != 0) {
             return 1;
         }
@@ -161,14 +170,20 @@ int main(int argc, char **argv)
         }
         UB_LOGI("running; reverse connect to %s:%d (SIGUSR1 unplugs or plugs the fake device)", node.peer.host,
                 node.peer.port);
-        int present = 1;
+        int present = 1, present2 = 1;
         for (int t = 0; !stop && (seconds == 0 || t < seconds); t++) {
             sleep(1);
             if (toggle_plug) {
                 toggle_plug = 0;
                 present = !present;
                 ub_fake_cdc_set_present(fake, present);
-                UB_LOGI("fake device %s", present ? "plugged in" : "unplugged");
+                UB_LOGI("fake device 1-1 %s", present ? "plugged in" : "unplugged");
+            }
+            if (toggle_plug2 && nfakes > 1) {
+                toggle_plug2 = 0;
+                present2 = !present2;
+                ub_fake_cdc_set_present_i(fake, 1, present2);
+                UB_LOGI("fake device 1-2 %s", present2 ? "plugged in" : "unplugged");
             }
             if (t % 10 == 9) {
                 ub_node_status_t st;

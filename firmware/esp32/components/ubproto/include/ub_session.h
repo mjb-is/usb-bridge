@@ -34,9 +34,9 @@ typedef struct ub_session ub_session_t;
 // ub_session_opened with the imported device's devid.
 ub_session_t *ub_session_new(ub_backend_t *b, ub_write_fn write, void *io, ub_notify_fn notify, void *notify_arg);
 
-// Records that the backend is open for devid (busnum << 16 | devnum).
-// Commands for any other devid end the session, as in the Linux stub.
-void ub_session_opened(ub_session_t *s, uint32_t devid);
+// Records that the backend opened devid (busnum << 16 | devnum) with handle
+// h. Commands for any other devid end the session, as in the Linux stub.
+void ub_session_opened(ub_session_t *s, uint32_t devid, void *h);
 
 // The backend completion function for this session.
 void ub_session_complete(void *session, ub_urb_t *urb);

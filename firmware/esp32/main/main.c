@@ -224,10 +224,12 @@ void app_main(void)
 #if CONFIG_UB_FAKE_DEVICE
     backend = ub_fake_cdc_new();
     const char *note = "Test build: this shares a fake loopback serial device, not the USB port.";
+    int (*lost)(void) = NULL;
     ESP_LOGW(TAG, "sharing the fake loopback device, not the USB port");
 #else
     backend = ub_usbhost_start();
     const char *note = NULL;
+    int (*lost)(void) = ub_usbhost_lost_devices;
 #endif
     if (backend == NULL) {
         ESP_LOGE(TAG, "no device backend");
@@ -246,7 +248,8 @@ void app_main(void)
     wifi_init(name, ssid, pass);
     memset(pass, 0, sizeof(pass));
 
-    ubweb_config_t wc = {.node = &node, .device_note = note, .wifi_status = wifi_status, .setup_mode = setup_mode};
+    ubweb_config_t wc = {.node = &node, .device_note = note, .wifi_status = wifi_status, .setup_mode = setup_mode,
+                          .lost_devices = lost};
     ubweb_start(&wc);
     ub_node_listen(&node, UB_DEFAULT_PORT);
 

@@ -33,6 +33,8 @@ static const int backoff_s[] = {1, 2, 4, 8, 15, 30};
 
 typedef struct ub_active {
     ub_tls_t *conn;
+    char busid[UB_BUSID_SIZE];
+    struct ub_active *next;
 } ub_active_t;
 
 static void drop_conns(ub_node_t *n);
@@ -207,10 +209,17 @@ int ub_node_init(ub_node_t *n, const char *name, ub_store_t store, ub_backend_t 
         return -1;
     }
     load_peer(n);
+    // Keys of devices seen, one per line (older firmware stored one key).
+    char *keys = malloc(UB_MAX_KNOWN * 128 + 1);
     size_t kl = 0;
-    if (store.get(store.ctx, KEY_SHARE, (uint8_t *)n->share_key, sizeof(n->share_key) - 1, &kl) == 0) {
-        n->share_key[kl] = 0;
+    if (keys && store.get(store.ctx, KEY_SHARE, (uint8_t *)keys, UB_MAX_KNOWN * 128, &kl) == 0) {
+        keys[kl] = 0;
+        char *save = NULL;
+        for (char *k = strtok_r(keys, "\n", &save); k && n->nknown < UB_MAX_KNOWN; k = strtok_r(NULL, "\n", &save)) {
+            snprintf(n->known[n->nknown++], sizeof(n->known[0]), "%s", k);
+        }
     }
+    free(keys);
     char sfp[20];
     ub_short_fp(n->id.fp, sfp);
     UB_LOGI("node %s key %s", n->name, sfp);
@@ -315,8 +324,8 @@ static void drop_conns(ub_node_t *n)
             ub_tls_shutdown(n->slot_conn[i]);
         }
     }
-    if (n->active) {
-        ub_tls_shutdown(n->active->conn);
+    for (ub_active_t *a = n->active; a; a = a->next) {
+        ub_tls_shutdown(a->conn);
     }
 }
 
@@ -368,47 +377,97 @@ static int list_devices(ub_node_t *n, ub_devinfo_t *out, int max)
     if (c < 0) {
         return 0;
     }
-    if (c > 0) {
+    // Remember new keys (newest last, the oldest goes when full).
+    int changed = 0;
+    pthread_mutex_lock(&n->lock);
+    for (int i = 0; i < c; i++) {
         char key[128];
-        ub_device_key(&out[0], key, sizeof(key));
-        pthread_mutex_lock(&n->lock);
-        int changed = strcmp(key, n->share_key) != 0;
-        if (changed) {
-            snprintf(n->share_key, sizeof(n->share_key), "%s", key);
+        ub_device_key(&out[i], key, sizeof(key));
+        int seen = 0;
+        for (int k = 0; k < n->nknown; k++) {
+            seen |= strcmp(n->known[k], key) == 0;
         }
-        pthread_mutex_unlock(&n->lock);
-        if (changed) {
-            n->store.set(n->store.ctx, KEY_SHARE, (const uint8_t *)key, strlen(key));
+        if (!seen) {
+            if (n->nknown == UB_MAX_KNOWN) {
+                memmove(n->known[0], n->known[1], sizeof(n->known[0]) * (UB_MAX_KNOWN - 1));
+                n->nknown--;
+            }
+            snprintf(n->known[n->nknown++], sizeof(n->known[0]), "%s", key);
+            changed = 1;
         }
+    }
+    char *joined = NULL;
+    size_t jl = 0;
+    if (changed && (joined = malloc(UB_MAX_KNOWN * 128 + 1)) != NULL) {
+        for (int k = 0; k < n->nknown; k++) {
+            jl += (size_t)snprintf(joined + jl, UB_MAX_KNOWN * 128 + 1 - jl, "%s%s", k ? "\n" : "", n->known[k]);
+        }
+    }
+    pthread_mutex_unlock(&n->lock);
+    if (joined) {
+        n->store.set(n->store.ctx, KEY_SHARE, (const uint8_t *)joined, jl);
+        free(joined);
     }
     return c;
 }
 
+int ub_node_unplugged(ub_node_t *n, const ub_devinfo_t *present, int npresent, char out[][128], int max)
+{
+    int c = 0;
+    pthread_mutex_lock(&n->lock);
+    for (int k = 0; k < n->nknown && c < max; k++) {
+        int here = 0;
+        for (int i = 0; i < npresent; i++) {
+            char key[128];
+            ub_device_key(&present[i], key, sizeof(key));
+            here |= strcmp(key, n->known[k]) == 0;
+        }
+        if (!here) {
+            snprintf(out[c++], 128, "%s", n->known[k]);
+        }
+    }
+    pthread_mutex_unlock(&n->lock);
+    return c;
+}
+
+// Is busid held by a session? Called with the lock held.
+static int busy_locked(ub_node_t *n, const char *busid)
+{
+    for (ub_active_t *a = n->active; a; a = a->next) {
+        if (strcmp(a->busid, busid) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void serve_list(ub_node_t *n, ub_tls_t *t)
 {
-    ub_devinfo_t devs[2];
-    int c = list_devices(n, devs, 2);
-    ub_wire_device_t w[2] = {0};
-    int nw = 0;
-    pthread_mutex_lock(&n->lock);
-    int busy = n->active != NULL;
-    char key[128];
-    snprintf(key, sizeof(key), "%s", n->share_key);
-    pthread_mutex_unlock(&n->lock);
-    if (c > 0) {
-        w[0].info = &devs[0];
-        w[0].in_use = busy;
-        w[0].in_use_by = "you"; // the one peer is the only possible user
-        nw = 1;
-    } else if (key[0]) {
-        w[0].share_key = key;
-        nw = 1;
-    }
+    // On the heap: thread stacks are small on the ESP.
+    ub_devinfo_t *devs = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
+    ub_wire_device_t *w = calloc(UB_BACKEND_MAX_DEVICES + UB_MAX_KNOWN, sizeof(ub_wire_device_t));
+    char(*gone)[128] = malloc(sizeof(char[128]) * UB_MAX_KNOWN);
     char *line = malloc(UB_MAX_LINE);
-    if (line == NULL) {
-        return;
+    if (devs && w && gone && line) {
+        int c = list_devices(n, devs, UB_BACKEND_MAX_DEVICES);
+        int ng = ub_node_unplugged(n, devs, c, gone, UB_MAX_KNOWN);
+        int nw = 0;
+        pthread_mutex_lock(&n->lock);
+        for (int i = 0; i < c; i++) {
+            w[nw].info = &devs[i];
+            w[nw].in_use = busy_locked(n, devs[i].dev.busid);
+            w[nw].in_use_by = "you"; // the one peer is the only possible user
+            nw++;
+        }
+        pthread_mutex_unlock(&n->lock);
+        for (int i = 0; i < ng; i++) {
+            w[nw++].share_key = gone[i];
+        }
+        write_line(t, line, ub_reply_list_encode(line, UB_MAX_LINE, n->name, w, nw));
     }
-    write_line(t, line, ub_reply_list_encode(line, UB_MAX_LINE, n->name, w, nw));
+    free(devs);
+    free(w);
+    free(gone);
     free(line);
 }
 
@@ -501,23 +560,45 @@ static void run_session(ub_node_t *n, ub_tls_t *t, ub_session_t *s, int wakefd)
 
 // Ends a session the same peer still holds (its old connection must be
 // dead, or it would not import again) and waits up to 5 s for it to go.
+static ub_active_t *find_active(ub_node_t *n, const char *busid)
+{
+    for (ub_active_t *a = n->active; a; a = a->next) {
+        if (strcmp(a->busid, busid) == 0) {
+            return a;
+        }
+    }
+    return NULL;
+}
+
+static void remove_active(ub_node_t *n, ub_active_t *mine)
+{
+    for (ub_active_t **pp = &n->active; *pp; pp = &(*pp)->next) {
+        if (*pp == mine) {
+            *pp = mine->next;
+            return;
+        }
+    }
+}
+
 static int take_over(ub_node_t *n, ub_active_t *mine)
 {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec += 5;
     pthread_mutex_lock(&n->lock);
-    if (n->active) {
-        UB_LOGI("device asked for again: ending the old session");
-        ub_tls_shutdown(n->active->conn);
-        while (n->active) {
+    ub_active_t *old = find_active(n, mine->busid);
+    if (old) {
+        UB_LOGI("%s asked for again: ending its old session", mine->busid);
+        ub_tls_shutdown(old->conn);
+        while (find_active(n, mine->busid)) {
             if (pthread_cond_timedwait(&n->cond, &n->lock, &ts) == ETIMEDOUT) {
                 break;
             }
         }
     }
-    int ok = n->active == NULL;
+    int ok = find_active(n, mine->busid) == NULL;
     if (ok) {
+        mine->next = n->active;
         n->active = mine;
     }
     pthread_mutex_unlock(&n->lock);
@@ -535,22 +616,30 @@ static void serve_import(ub_node_t *n, ub_tls_t *t)
     char busid[UB_BUSID_SIZE];
     ub_req_import_decode(body, sizeof(body), busid);
     uint8_t rep[UB_OP_HEADER_SIZE + UB_DEVICE_SIZE];
-    ub_devinfo_t devs[2];
-    int c = list_devices(n, devs, 2);
+    ub_devinfo_t *devs = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
+    int c = devs ? list_devices(n, devs, UB_BACKEND_MAX_DEVICES) : 0;
     int found = 0;
+    char why[96] = "";
     for (int i = 0; i < c; i++) {
         if (strcmp(devs[i].dev.busid, busid) == 0) {
             found = 1;
+            snprintf(why, sizeof(why), "%s", devs[i].unavailable);
         }
     }
-    if (!found) {
+    free(devs);
+    if (!found || why[0]) {
         // Same answer for "not shared" and "not there".
-        UB_LOGW("import of %s refused: no such device", busid);
-        int l = ub_rep_import_encode(rep, sizeof(rep), UB_ST_NODEV, NULL);
+        if (found) {
+            UB_LOGW("import of %s refused: %s", busid, why);
+        } else {
+            UB_LOGW("import of %s refused: no such device", busid);
+        }
+        int l = ub_rep_import_encode(rep, sizeof(rep), found ? UB_ST_DEV_ERR : UB_ST_NODEV, NULL);
         ub_tls_write(t, rep, (size_t)l);
         return;
     }
     ub_active_t mine = {.conn = t};
+    snprintf(mine.busid, sizeof(mine.busid), "%s", busid);
     if (take_over(n, &mine) != 0) {
         int l = ub_rep_import_encode(rep, sizeof(rep), UB_ST_DEV_BUSY, NULL);
         ub_tls_write(t, rep, (size_t)l);
@@ -560,11 +649,12 @@ static void serve_import(ub_node_t *n, ub_tls_t *t)
     ub_session_t *s = wakefd >= 0 ? ub_session_new(n->backend, session_write, t, wake, (void *)(intptr_t)wakefd) : NULL;
     int st = UB_ST_ERROR;
     ub_devinfo_t info;
+    void *h = NULL;
     if (s) {
-        st = n->backend->ops->open(n->backend, busid, &info, ub_session_complete, s);
+        st = n->backend->ops->open(n->backend, busid, &info, ub_session_complete, s, &h);
     }
     if (st == UB_ST_OK) {
-        ub_session_opened(s, ub_devid(&info.dev));
+        ub_session_opened(s, ub_devid(&info.dev), h);
         int l = ub_rep_import_encode(rep, sizeof(rep), UB_ST_OK, &info.dev);
         if (l > 0 && ub_tls_write(t, rep, (size_t)l) == 0) {
             ub_tls_set_timeout(t, 0);
@@ -572,7 +662,7 @@ static void serve_import(ub_node_t *n, ub_tls_t *t)
             run_session(n, t, s, wakefd);
             ub_session_stats_t stats;
             ub_session_get_stats(s, &stats);
-            UB_LOGI("export ended: %u submits, %u unlinks, %u errors", (unsigned)stats.submits,
+            UB_LOGI("export of %s ended: %u submits, %u unlinks, %u errors", busid, (unsigned)stats.submits,
                     (unsigned)stats.unlinks, (unsigned)stats.errors);
         }
     } else {
@@ -585,9 +675,7 @@ static void serve_import(ub_node_t *n, ub_tls_t *t)
         close(wakefd);
     }
     pthread_mutex_lock(&n->lock);
-    if (n->active == &mine) {
-        n->active = NULL;
-    }
+    remove_active(n, &mine);
     pthread_cond_broadcast(&n->cond);
     pthread_mutex_unlock(&n->lock);
 }
@@ -604,21 +692,25 @@ static void serve_usbip(ub_node_t *n, ub_tls_t *t)
     ub_op_header_decode(hb, sizeof(hb), &h);
     switch (h.code) {
     case UB_OP_REQ_DEVLIST: {
-        ub_devinfo_t devs[2];
-        ub_usb_device_t recs[2];
-        int c = list_devices(n, devs, 2);
-        for (int i = 0; i < c; i++) {
-            recs[i] = devs[i].dev;
-        }
-        size_t sz = ub_rep_devlist_size(recs, c);
-        uint8_t *out = malloc(sz);
-        if (out) {
-            int l = ub_rep_devlist_encode(out, sz, recs, c);
-            if (l > 0) {
-                ub_tls_write(t, out, (size_t)l);
+        ub_devinfo_t *devs = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
+        ub_usb_device_t *recs = malloc(sizeof(ub_usb_device_t) * UB_BACKEND_MAX_DEVICES);
+        if (devs && recs) {
+            int c = list_devices(n, devs, UB_BACKEND_MAX_DEVICES);
+            for (int i = 0; i < c; i++) {
+                recs[i] = devs[i].dev;
             }
-            free(out);
+            size_t sz = ub_rep_devlist_size(recs, c);
+            uint8_t *out = malloc(sz);
+            if (out) {
+                int l = ub_rep_devlist_encode(out, sz, recs, c);
+                if (l > 0) {
+                    ub_tls_write(t, out, (size_t)l);
+                }
+                free(out);
+            }
         }
+        free(devs);
+        free(recs);
         break;
     }
     case UB_OP_REQ_IMPORT:
@@ -1085,8 +1177,8 @@ void ub_node_stop(ub_node_t *n)
             ub_tls_shutdown(n->slot_conn[i]);
         }
     }
-    if (n->active) {
-        ub_tls_shutdown(n->active->conn);
+    for (ub_active_t *a = n->active; a; a = a->next) {
+        ub_tls_shutdown(a->conn);
     }
     int lfd = n->listen_fd;
     n->listen_fd = -1;
@@ -1099,6 +1191,16 @@ void ub_node_stop(ub_node_t *n)
     }
 }
 
+int ub_node_in_use(const ub_node_status_t *st, const char *busid)
+{
+    for (int i = 0; i < st->session_active; i++) {
+        if (strcmp(st->in_use[i], busid) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void ub_node_status(ub_node_t *n, ub_node_status_t *st)
 {
     pthread_mutex_lock(&n->lock);
@@ -1106,7 +1208,10 @@ void ub_node_status(ub_node_t *n, ub_node_status_t *st)
     st->peer = n->peer;
     st->idle = n->idle;
     st->serving = n->serving;
-    st->session_active = n->active != NULL;
+    st->session_active = 0;
+    for (ub_active_t *a = n->active; a && st->session_active < UB_BACKEND_MAX_DEVICES; a = a->next) {
+        snprintf(st->in_use[st->session_active++], sizeof(st->in_use[0]), "%s", a->busid);
+    }
     snprintf(st->last_err, sizeof(st->last_err), "%s", n->idle > 0 ? "" : n->last_err);
     st->listen_port = n->listen_port;
     pthread_mutex_unlock(&n->lock);

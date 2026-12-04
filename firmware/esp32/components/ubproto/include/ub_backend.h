@@ -18,6 +18,9 @@ extern "C" {
 #define UB_EP_BULK 2
 #define UB_EP_INT 3
 
+// Most devices a backend lists (hubs are never listed).
+#define UB_BACKEND_MAX_DEVICES 8
+
 // A device the backend can share: the USB/IP record plus the strings the
 // JSON device list shows.
 typedef struct {
@@ -25,6 +28,9 @@ typedef struct {
     char manufacturer[64];
     char product[64];
     char serial[64];
+    // Empty when the device can be used; else why not (shown on the page,
+    // and an import is refused with DEV_ERR).
+    char unavailable[96];
 } ub_devinfo_t;
 
 // One URB in flight. The session allocates it and owns it; the backend may
@@ -66,26 +72,28 @@ typedef void (*ub_complete_fn)(void *arg, ub_urb_t *urb);
 
 typedef struct ub_backend ub_backend_t;
 
+// Several devices can be open at once, each by its own session; h is the
+// handle open returned for that device.
 typedef struct {
     // Fills up to max devices; returns how many, or a negative UB_ERR_*.
     int (*list)(ub_backend_t *b, ub_devinfo_t *out, int max);
-    // Opens busid for one session. Returns UB_ST_OK or another UB_ST_* code
-    // for OP_REP_IMPORT. info receives the device record to send.
-    int (*open)(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_complete_fn done, void *arg);
+    // Opens busid for one session. Returns UB_ST_OK (and *h) or another
+    // UB_ST_* code for OP_REP_IMPORT. info receives the device record.
+    int (*open)(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_complete_fn done, void *arg, void **h);
     // Transfer type of an endpoint of the open device, or -1 when the
     // endpoint does not exist in the current configuration.
-    int (*ep_type)(ub_backend_t *b, uint8_t ep, uint8_t dir);
+    int (*ep_type)(ub_backend_t *b, void *h, uint8_t ep, uint8_t dir);
     // Starts a transfer. Returns 0 when accepted (done will be called), or a
     // negative Linux errno to fail it at once (done will not be called).
-    int (*submit)(ub_backend_t *b, ub_urb_t *urb);
+    int (*submit)(ub_backend_t *b, void *h, ub_urb_t *urb);
     // Asks for a URB to be cancelled. done is still called for it, normally
     // with -ECONNRESET, possibly with a real result if it finished first.
     // It can race with completion: a backend must ignore an unlink for a URB
     // it has already completed.
-    void (*unlink)(ub_backend_t *b, ub_urb_t *urb);
+    void (*unlink)(ub_backend_t *b, void *h, ub_urb_t *urb);
     // Ends the session: cancels everything outstanding and returns only
     // when done has been called for every accepted URB.
-    void (*close)(ub_backend_t *b);
+    void (*close)(ub_backend_t *b, void *h);
 } ub_backend_ops_t;
 
 struct ub_backend {

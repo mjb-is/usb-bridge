@@ -46,8 +46,12 @@ typedef struct {
 
 // Idle connections kept open to the peer (Go standbySlots).
 #define UB_STANDBY_SLOTS 2
-// Requests served at once (a list and a session, with room to spare).
-#define UB_MAX_SERVING 4
+// Requests served at once: device sessions (one per device) plus lists.
+// Each runs on its own thread, so this also bounds stack memory.
+#define UB_MAX_SERVING 6
+// Keys of devices seen, listed as unplugged while they are away (so the
+// peer can wait for one to come back).
+#define UB_MAX_KNOWN 8
 #ifndef UB_THREAD_STACK
 #ifdef ESP_PLATFORM
 #define UB_THREAD_STACK (16 * 1024)
@@ -67,12 +71,13 @@ typedef struct ub_node {
     pthread_cond_t cond;
     ub_peer_t peer;
     int have_peer;
-    char share_key[128]; // key of the last device seen, to list it unplugged
+    char known[UB_MAX_KNOWN][128]; // keys of devices seen, newest last
+    int nknown;
     int running;
     int idle;            // idle offered connections now
     int serving;         // requests being served
     char last_err[160];
-    struct ub_active *active; // the session holding the device, if any
+    struct ub_active *active; // sessions holding devices (one per busid)
     ub_tls_t *slot_conn[UB_STANDBY_SLOTS];
 
     ub_codes_t codes;    // pairing codes this node issues
@@ -112,13 +117,21 @@ typedef struct {
     ub_peer_t peer;
     int idle;
     int serving;
-    int session_active;
+    int session_active;  // devices in use
+    char in_use[UB_BACKEND_MAX_DEVICES][32]; // their busids
     char last_err[160];
     int listen_port;     // 0 when not listening
     int code_valid_s;    // seconds left on the active pairing code, or 0
     char code[UB_CODE_DISPLAY];
 } ub_node_status_t;
 void ub_node_status(ub_node_t *n, ub_node_status_t *st);
+
+// 1 when busid is attached by the peer now.
+int ub_node_in_use(const ub_node_status_t *st, const char *busid);
+
+// Keys of devices seen but not plugged in now (for the page). Returns how
+// many were written (up to max).
+int ub_node_unplugged(ub_node_t *n, const ub_devinfo_t *present, int npresent, char out[][128], int max);
 
 // Splits "host[:port]" with a default port. Returns 0 or -1.
 int ub_split_host_port(const char *addr, int def_port, char *host, size_t hostcap, int *port);

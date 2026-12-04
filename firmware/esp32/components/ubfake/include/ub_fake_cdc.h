@@ -13,14 +13,22 @@ extern "C" {
 
 #define UB_FAKE_VID 0x1209 // pid.codes
 #define UB_FAKE_PID 0x0001 // pid.codes test PID
-#define UB_FAKE_SERIAL "FAKE0001"
+#define UB_FAKE_SERIAL "FAKE0001" // of the first device
+
+#define UB_FAKE_MAX 4
 
 // Returns a backend with one fake device at busid "1-1". The object lives
-// for the whole program.
+// for the whole program (free() releases it in tests).
 ub_backend_t *ub_fake_cdc_new(void);
 
-// Test hooks: plug the device in or out (it starts plugged in).
+// n fake devices (1 to UB_FAKE_MAX) at busids "1-1" to "1-n", serials
+// FAKE0001 to FAKE000n, each opened and used independently.
+ub_backend_t *ub_fake_cdc_new_n(int n);
+
+// Test hooks: plug the first device, or device i, in or out (they start
+// plugged in).
 void ub_fake_cdc_set_present(ub_backend_t *b, int present);
+void ub_fake_cdc_set_present_i(ub_backend_t *b, int i, int present);
 
 #ifdef __cplusplus
 }

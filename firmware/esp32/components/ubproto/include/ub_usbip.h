@@ -86,7 +86,8 @@ extern "C" {
 // Bounds the firmware enforces on input.
 #define UB_MAX_INTERFACES 32
 #define UB_MAX_DEVICES 1024        // in a device list (same as the Go reader)
-#define UB_MAX_TRANSFER (64 * 1024)  // transfer_buffer_length
+// transfer_buffer_length: Linux usb-storage sends up to 120 KiB per URB.
+#define UB_MAX_TRANSFER (256 * 1024)
 #define UB_MAX_ISO_PACKETS 256
 
 typedef struct {

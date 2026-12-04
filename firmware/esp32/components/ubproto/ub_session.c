@@ -11,6 +11,7 @@ enum { ST_HDR, ST_DATA, ST_ISO };
 
 struct ub_session {
     ub_backend_t *backend;
+    void *h; // the backend's handle for the open device
     uint32_t devid;
     int opened;
     ub_write_fn write;
@@ -61,9 +62,10 @@ ub_session_t *ub_session_new(ub_backend_t *b, ub_write_fn write, void *io, ub_no
     return s;
 }
 
-void ub_session_opened(ub_session_t *s, uint32_t devid)
+void ub_session_opened(ub_session_t *s, uint32_t devid, void *h)
 {
     s->devid = devid;
+    s->h = h;
     s->opened = 1;
 }
 
@@ -301,7 +303,7 @@ static void dispatch_submit(ub_session_t *s, ub_urb_t *u)
         fail_urb(s, u, -UB_LINUX_EPIPE);
         return;
     }
-    int r = s->backend->ops->submit(s->backend, u);
+    int r = s->backend->ops->submit(s->backend, s->h, u);
     if (r != 0) {
         fail_urb(s, u, r < 0 ? r : -UB_LINUX_EINVAL);
     }
@@ -331,7 +333,7 @@ static int handle_unlink(ub_session_t *s, const ub_urb_header_t *h)
     }
     pthread_mutex_unlock(&s->lock);
     if (cancel) {
-        s->backend->ops->unlink(s->backend, target);
+        s->backend->ops->unlink(s->backend, s->h, target);
         return UB_OK;
     }
     // Not pending (already given back, or completed just now): flush its
@@ -367,7 +369,7 @@ static int begin_command(ub_session_t *s)
     if (len < 0 || len > UB_MAX_TRANSFER) {
         return UB_ERR_RANGE;
     }
-    int type = h.ep == 0 ? UB_EP_CONTROL : s->backend->ops->ep_type(s->backend, (uint8_t)h.ep, (uint8_t)h.direction);
+    int type = h.ep == 0 ? UB_EP_CONTROL : s->backend->ops->ep_type(s->backend, s->h, (uint8_t)h.ep, (uint8_t)h.direction);
     int32_t np = 0;
     if (type == UB_EP_ISO) {
         np = h.u.submit.number_of_packets;
@@ -513,7 +515,7 @@ void ub_session_free(ub_session_t *s)
     }
     if (s->opened) {
         // Returns once every accepted URB has been completed.
-        s->backend->ops->close(s->backend);
+        s->backend->ops->close(s->backend, s->h);
     }
     urb_free(s->cur);
     // Every URB not yet answered is on the pending list (completed ones are

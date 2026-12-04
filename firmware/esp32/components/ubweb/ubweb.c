@@ -279,43 +279,67 @@ static const char *speed_text(int s)
     }
 }
 
-// The shared device as a Go DeviceRow, or NULL when nothing is plugged in.
-static cJSON *device_row(const ub_node_status_t *st)
+// The devices as Go DeviceRows: those plugged in (state "free", "in use by
+// NAME" or "unavailable: REASON"), then those seen before but unplugged.
+// With present_only, only the plugged in ones (GetLocal).
+static cJSON *device_rows(const ub_node_status_t *st, int present_only)
 {
     ub_node_t *n = cfg.node;
-    ub_devinfo_t devs[2];
-    int c = n->backend ? n->backend->ops->list(n->backend, devs, 2) : 0;
-    cJSON *o = cJSON_CreateObject();
-    if (c <= 0) {
+    cJSON *a = cJSON_CreateArray();
+    ub_devinfo_t *devs = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
+    char(*gone)[128] = malloc(sizeof(char[128]) * UB_MAX_KNOWN);
+    if (devs == NULL || gone == NULL) {
+        free(devs);
+        free(gone);
+        return a;
+    }
+    int c = n->backend ? n->backend->ops->list(n->backend, devs, UB_BACKEND_MAX_DEVICES) : 0;
+    if (c < 0) {
+        c = 0;
+    }
+    for (int i = 0; i < c; i++) {
+        cJSON *o = cJSON_CreateObject();
+        char key[128], desc[160], state[112];
+        ub_device_key(&devs[i], key, sizeof(key));
+        describe(&devs[i], desc, sizeof(desc));
+        const char *cls = ub_class_text(&devs[i].dev);
+        if (ub_node_in_use(st, devs[i].dev.busid)) {
+            snprintf(state, sizeof(state), "in use by %s", st->have_peer ? st->peer.name : "the peer");
+        } else if (devs[i].unavailable[0]) {
+            snprintf(state, sizeof(state), "unavailable: %s", devs[i].unavailable);
+        } else {
+            snprintf(state, sizeof(state), "free");
+        }
+        cJSON_AddStringToObject(o, "busid", devs[i].dev.busid);
+        cJSON_AddStringToObject(o, "key", key);
+        cJSON_AddStringToObject(o, "description", desc);
+        cJSON_AddStringToObject(o, "class", cls && cls[0] ? cls : "-");
+        cJSON_AddStringToObject(o, "speed", speed_text((int)devs[i].dev.speed));
+        cJSON_AddBoolToObject(o, "shared", 1);
+        cJSON_AddStringToObject(o, "state", state);
+        cJSON_AddBoolToObject(o, "present", 1);
+        cJSON_AddBoolToObject(o, "inUse", ub_node_in_use(st, devs[i].dev.busid));
+        cJSON_AddStringToObject(o, "unavailable", devs[i].unavailable);
+        cJSON_AddItemToArray(a, o);
+    }
+    int ng = present_only ? 0 : ub_node_unplugged(n, devs, c, gone, UB_MAX_KNOWN);
+    for (int i = 0; i < ng; i++) {
+        cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "busid", "");
-        cJSON_AddStringToObject(o, "key", n->share_key);
-        cJSON_AddStringToObject(o, "description", n->share_key[0] ? "unplugged" : "nothing plugged in");
+        cJSON_AddStringToObject(o, "key", gone[i]);
+        cJSON_AddStringToObject(o, "description", "unplugged");
         cJSON_AddStringToObject(o, "class", "-");
         cJSON_AddStringToObject(o, "speed", "-");
         cJSON_AddBoolToObject(o, "shared", 1);
-        cJSON_AddStringToObject(o, "state", "-");
+        cJSON_AddStringToObject(o, "state", "unplugged");
         cJSON_AddBoolToObject(o, "present", 0);
-        return o;
+        cJSON_AddBoolToObject(o, "inUse", 0);
+        cJSON_AddStringToObject(o, "unavailable", "");
+        cJSON_AddItemToArray(a, o);
     }
-    char key[128], desc[160];
-    ub_device_key(&devs[0], key, sizeof(key));
-    describe(&devs[0], desc, sizeof(desc));
-    const char *cls = ub_class_text(&devs[0].dev);
-    cJSON_AddStringToObject(o, "busid", devs[0].dev.busid);
-    cJSON_AddStringToObject(o, "key", key);
-    cJSON_AddStringToObject(o, "description", desc);
-    cJSON_AddStringToObject(o, "class", cls && cls[0] ? cls : "-");
-    cJSON_AddStringToObject(o, "speed", speed_text((int)devs[0].dev.speed));
-    cJSON_AddBoolToObject(o, "shared", 1);
-    char state[96];
-    if (st->session_active) {
-        snprintf(state, sizeof(state), "in use by %s", st->have_peer ? st->peer.name : "the peer");
-    } else {
-        snprintf(state, sizeof(state), "-");
-    }
-    cJSON_AddStringToObject(o, "state", state);
-    cJSON_AddBoolToObject(o, "present", 1);
-    return o;
+    free(devs);
+    free(gone);
+    return a;
 }
 
 static cJSON *overview(httpd_req_t *r)
@@ -371,13 +395,16 @@ static cJSON *overview(httpd_req_t *r)
         cJSON_AddStringToObject(p, "fingerprint", st.peer.fp);
         cJSON_AddItemToArray(peers, p);
     }
-    cJSON *dev = device_row(&st);
+    cJSON *devs = device_rows(&st, 0);
     cJSON *shares = cJSON_AddArrayToObject(o, "shares");
-    cJSON *sh = cJSON_CreateObject();
-    cJSON *k = cJSON_GetObjectItem(dev, "key");
-    cJSON_AddStringToObject(sh, "device", k && cJSON_IsString(k) && k->valuestring[0] ? k->valuestring : "(the USB port)");
-    cJSON_AddStringToObject(sh, "allow", "the paired node");
-    cJSON_AddItemToArray(shares, sh);
+    cJSON *it;
+    cJSON_ArrayForEach(it, devs)
+    {
+        cJSON *sh = cJSON_CreateObject();
+        cJSON_AddStringToObject(sh, "device", cJSON_GetObjectItem(it, "key")->valuestring);
+        cJSON_AddStringToObject(sh, "allow", "the paired node");
+        cJSON_AddItemToArray(shares, sh);
+    }
     cJSON_AddArrayToObject(o, "sessions");
     cJSON_AddArrayToObject(o, "attachments");
 
@@ -389,11 +416,12 @@ static cJSON *overview(httpd_req_t *r)
         cJSON_AddBoolToObject(e, "defaultPassword", !password_set());
     }
     cJSON_AddBoolToObject(e, "viaSetupAP", via_ap(r));
-    cJSON_AddItemToObject(e, "device", dev);
+    cJSON_AddItemToObject(e, "devices", devs);
     if (cfg.device_note) {
         cJSON_AddStringToObject(e, "deviceNote", cfg.device_note);
     }
-    cJSON_AddBoolToObject(e, "inUse", st.session_active);
+    cJSON_AddNumberToObject(e, "inUse", st.session_active);
+    cJSON_AddNumberToObject(e, "lostDevices", cfg.lost_devices ? cfg.lost_devices() : 0);
     cJSON *wi = cJSON_AddObjectToObject(e, "wifi");
     cJSON_AddBoolToObject(wi, "configured", w.sta_configured);
     cJSON_AddBoolToObject(wi, "connected", w.sta_connected);
@@ -444,14 +472,7 @@ static esp_err_t m_local(httpd_req_t *r, cJSON *args)
 {
     ub_node_status_t st;
     ub_node_status(cfg.node, &st);
-    cJSON *a = cJSON_CreateArray();
-    cJSON *d = device_row(&st);
-    if (cJSON_IsTrue(cJSON_GetObjectItem(d, "present"))) {
-        cJSON_AddItemToArray(a, d);
-    } else {
-        cJSON_Delete(d);
-    }
-    return reply_result(r, a);
+    return reply_result(r, device_rows(&st, 1));
 }
 
 static esp_err_t m_login(httpd_req_t *r, cJSON *args)
