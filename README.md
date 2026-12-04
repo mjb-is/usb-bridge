@@ -33,6 +33,19 @@ the operating systems already have, and adds what they lack:
 * **Home Assistant app.** Home Assistant OS can use a Zigbee or Z-Wave stick
   plugged into another machine, so a Home Assistant VM needs no USB
   passthrough ([Home Assistant](docs/manual/home-assistant.md)).
+* **ESP32-S3 firmware (in development).** A small board shares a dongle over
+  Wi-Fi ([firmware/esp32](firmware/esp32/README.md)).
+
+### What works where
+
+Wi-Fi adapters, drives, webcams, and HDMI or network adapters on a hub or
+dock only really work when shared from a PC or a Raspberry Pi. Bluetooth,
+Zigbee, Thread, Matter, Z-Wave and serial dongles work well from an ESP32-S3
+too, which in effect turns them into network devices. The ESP32-S3 is full
+speed USB only (12 Mbit/s), its throughput is limited by Wi-Fi (42 to 71
+KiB/s measured on a weak signal), and its 8 USB host channels allow one
+simple hub with 2 or 3 small devices; USB-C docks use up every channel and
+do not work. Details: [What works on the ESP32](firmware/esp32/README.md#what-works-on-the-esp32).
 
 > **Status: early development (0.1.0-dev).** It works and is tested (see
 > [docs/TESTING.md](docs/TESTING.md)), but the command line and config may

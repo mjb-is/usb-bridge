@@ -13,6 +13,48 @@ reverse connect and incoming connections, attach through vhci-hcd, serial
 loopback, the web page, firmware update with rollback. The USB host backend
 compiles but has not met a real stick yet.
 
+## What works on the ESP32
+
+The ESP32-S3 suits small, slow devices that talk in short messages. It turns
+them into network devices: a Bluetooth, Zigbee, Thread, Matter or Z-Wave
+dongle, or a serial adapter, plugged into a small, cheap board anywhere in
+the house, used by Home Assistant or a PC as if it were plugged in there.
+
+Devices that move a lot of data, or that need many endpoints, only really
+work when shared from a PC, a Raspberry Pi or another full computer: Wi-Fi
+adapters, network adapters, drives and card readers, webcams, sound cards,
+and HDMI or display adapters on a hub or dock.
+
+Why:
+
+* **Full speed only.** The S3's USB port runs at full speed, 12 Mbit/s,
+  whatever the device supports. A USB 2 or 3 drive falls back to full speed
+  and crawls.
+* **Wi-Fi sets the pace.** Measured on a board with a weak signal (-67 to
+  -74 dBm): 42 to 71 KiB/s for bulk transfers. A Zigbee or Z-Wave stick at
+  115200 baud needs about 12 KiB/s, so that is plenty for a dongle and far
+  too little for storage or video.
+* **8 host channels.** The S3's USB host has 8 channels. A hub takes 2, and
+  each device takes 1 plus 1 for each endpoint it uses. That is one simple
+  hub with 2 or 3 small devices at most. Devices that do not fit show as
+  "unavailable: not enough USB channels".
+* **Docks do not work.** A USB-C dock holds several internal hubs, a
+  Billboard device, an Ethernet adapter and often HDMI, which use up all 8
+  channels before anything plugged into the dock is reached.
+* **5 V out.** The native USB port must supply 5 V to the device. On the
+  GoouuuTech ESP32-S3 N16R8 board that means bridging the IN-OUT pads; on
+  other boards use a powered OTG arrangement (an OTG Y cable or a powered
+  hub that feeds the device). Without it a hub's light blinks and nothing
+  is seen.
+
+| Works well | Does not work, or barely |
+|---|---|
+| Zigbee, Thread and Matter coordinator sticks | Wi-Fi and Ethernet adapters |
+| Bluetooth dongles (BLE best) | USB drives, card readers, SSDs |
+| Z-Wave sticks | Webcams and capture cards (isochronous) |
+| Serial adapters (CP210x, CH34x, FTDI, CDC ACM), 433/868 MHz radio sticks | HDMI and display adapters |
+| One simple hub with 2 or 3 of the above | USB-C docks |
+
 ## Layout
 
 | Path | What |
