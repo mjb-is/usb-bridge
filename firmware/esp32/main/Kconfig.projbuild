@@ -37,13 +37,6 @@ menu "usb-bridge"
             Codes expire after 10 minutes, so for now this is mostly set
             through NVS (key "pair_code"), which is erased after use.
 
-    config UB_FAKE_DEVICE
-        bool "Share a fake loopback serial device instead of the USB port"
-        default n
-        help
-            For testing the network side before a real stick is plugged in:
-            the peer sees a CDC ACM serial port that echoes what it receives.
-
     config UB_DEBUG_LOG
         bool "Debug log (every URB)"
         default n

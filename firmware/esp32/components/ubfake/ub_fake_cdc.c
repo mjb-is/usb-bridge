@@ -53,6 +53,7 @@ struct fake {
     ub_backend_t base;
     pthread_mutex_t lock;
     int n;
+    int bus; // busids "<bus>-<n>"
     fdev_t d[UB_FAKE_MAX];
 };
 
@@ -61,9 +62,10 @@ static void serial_of(int idx, char *out, size_t cap) { snprintf(out, cap, "FAKE
 static void fill_info(const fdev_t *d, ub_devinfo_t *o)
 {
     memset(o, 0, sizeof(*o));
-    snprintf(o->dev.busid, sizeof(o->dev.busid), "1-%d", d->idx + 1);
-    snprintf(o->dev.path, sizeof(o->dev.path), "/esp32s3/usb1/1-%d", d->idx + 1);
-    o->dev.busnum = 1;
+    int bus = d->f->bus;
+    snprintf(o->dev.busid, sizeof(o->dev.busid), "%d-%d", bus, d->idx + 1);
+    snprintf(o->dev.path, sizeof(o->dev.path), "/esp32s3/usb%d/%d-%d", bus, bus, d->idx + 1);
+    o->dev.busnum = (uint32_t)bus;
     o->dev.devnum = (uint32_t)(2 + d->idx);
     o->dev.speed = UB_SPEED_FULL;
     o->dev.id_vendor = UB_FAKE_VID;
@@ -101,7 +103,7 @@ static int fake_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_
     fdev_t *d = NULL;
     for (int i = 0; i < f->n; i++) {
         char id[16];
-        snprintf(id, sizeof(id), "1-%d", i + 1);
+        snprintf(id, sizeof(id), "%d-%d", f->bus, i + 1);
         if (strcmp(busid, id) == 0) {
             d = &f->d[i];
         }
@@ -365,9 +367,9 @@ static const ub_backend_ops_t fake_ops = {
     .close = fake_close,
 };
 
-ub_backend_t *ub_fake_cdc_new_n(int n)
+ub_backend_t *ub_fake_cdc_new_bus(int n, int bus)
 {
-    if (n < 1 || n > UB_FAKE_MAX) {
+    if (n < 1 || n > UB_FAKE_MAX || bus < 1 || bus > 99) {
         return NULL;
     }
     fake_t *f = calloc(1, sizeof(*f));
@@ -377,6 +379,7 @@ ub_backend_t *ub_fake_cdc_new_n(int n)
     f->base.ops = &fake_ops;
     f->base.ctx = f;
     f->n = n;
+    f->bus = bus;
     pthread_mutex_init(&f->lock, NULL);
     static const uint8_t lc[7] = {0x80, 0x25, 0, 0, 0, 0, 8}; // 9600 8N1
     for (int i = 0; i < n; i++) {
@@ -388,7 +391,154 @@ ub_backend_t *ub_fake_cdc_new_n(int n)
     return &f->base;
 }
 
+ub_backend_t *ub_fake_cdc_new_n(int n) { return ub_fake_cdc_new_bus(n, 1); }
+
 ub_backend_t *ub_fake_cdc_new(void) { return ub_fake_cdc_new_n(1); }
+
+// ---- the mux: real devices plus the test devices ----
+
+typedef struct {
+    ub_backend_t base;
+    ub_backend_t *real, *test;
+    volatile int test_on;   // test devices on (count)
+    volatile int unplugged; // bit i: test device i unplugged by request
+} mux_t;
+
+typedef struct {
+    ub_backend_t *b;
+    void *h;
+} mux_h_t;
+
+static int mux_list(ub_backend_t *b, ub_devinfo_t *out, int max)
+{
+    mux_t *m = (mux_t *)b;
+    int c = 0;
+    if (m->real) {
+        c = m->real->ops->list(m->real, out, max);
+        if (c < 0) {
+            c = 0;
+        }
+    }
+    if (m->test_on > 0 && c < max) {
+        int t = m->test->ops->list(m->test, out + c, max - c);
+        c += t > 0 ? t : 0;
+    }
+    return c;
+}
+
+static int mux_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_complete_fn done, void *arg, void **h)
+{
+    mux_t *m = (mux_t *)b;
+    fake_t *tf = (fake_t *)m->test;
+    char pre[8];
+    snprintf(pre, sizeof(pre), "%d-", tf->bus);
+    int is_test = strncmp(busid, pre, strlen(pre)) == 0;
+    ub_backend_t *t = is_test ? m->test : m->real;
+    if (t == NULL || (is_test && !m->test_on)) {
+        return UB_ST_NODEV;
+    }
+    mux_h_t *mh = calloc(1, sizeof(*mh));
+    if (mh == NULL) {
+        return UB_ST_ERROR;
+    }
+    mh->b = t;
+    int st = t->ops->open(t, busid, info, done, arg, &mh->h);
+    if (st != UB_ST_OK) {
+        free(mh);
+        return st;
+    }
+    *h = mh;
+    return st;
+}
+
+static int mux_ep_type(ub_backend_t *b, void *h, uint8_t ep, uint8_t dir)
+{
+    mux_h_t *mh = h;
+    return mh->b->ops->ep_type(mh->b, mh->h, ep, dir);
+}
+
+static int mux_submit(ub_backend_t *b, void *h, ub_urb_t *u)
+{
+    mux_h_t *mh = h;
+    return mh->b->ops->submit(mh->b, mh->h, u);
+}
+
+static void mux_unlink(ub_backend_t *b, void *h, ub_urb_t *u)
+{
+    mux_h_t *mh = h;
+    mh->b->ops->unlink(mh->b, mh->h, u);
+}
+
+static void mux_close(ub_backend_t *b, void *h)
+{
+    mux_h_t *mh = h;
+    mh->b->ops->close(mh->b, mh->h);
+    free(mh);
+}
+
+static const ub_backend_ops_t mux_ops = {
+    .list = mux_list,
+    .open = mux_open,
+    .ep_type = mux_ep_type,
+    .submit = mux_submit,
+    .unlink = mux_unlink,
+    .close = mux_close,
+};
+
+ub_backend_t *ub_mux_new(ub_backend_t *real, int test_bus)
+{
+    mux_t *m = calloc(1, sizeof(*m));
+    if (m == NULL) {
+        return NULL;
+    }
+    m->test = ub_fake_cdc_new_bus(UB_FAKE_MAX, test_bus);
+    if (m->test == NULL) {
+        free(m);
+        return NULL;
+    }
+    for (int i = 0; i < UB_FAKE_MAX; i++) {
+        ub_fake_cdc_set_present_i(m->test, i, 0);
+    }
+    m->base.ops = &mux_ops;
+    m->base.ctx = m;
+    m->real = real;
+    return &m->base;
+}
+
+static void mux_apply(mux_t *m)
+{
+    // Removing a device ends a session on it, as unplugging would.
+    for (int i = 0; i < UB_FAKE_MAX; i++) {
+        ub_fake_cdc_set_present_i(m->test, i, i < m->test_on && !(m->unplugged & (1 << i)));
+    }
+}
+
+void ub_mux_set_test(ub_backend_t *b, int count)
+{
+    mux_t *m = (mux_t *)b;
+    m->test_on = count < 0 ? 0 : count > UB_FAKE_MAX ? UB_FAKE_MAX : count;
+    m->unplugged = 0;
+    mux_apply(m);
+}
+
+int ub_mux_test_on(ub_backend_t *b) { return ((mux_t *)b)->test_on; }
+
+int ub_mux_test_plug(ub_backend_t *b, int i, int present)
+{
+    mux_t *m = (mux_t *)b;
+    if (i < 0 || i >= m->test_on) {
+        return -1;
+    }
+    if (present) {
+        m->unplugged &= ~(1 << i);
+    } else {
+        m->unplugged |= 1 << i;
+    }
+    mux_apply(m);
+    return 0;
+}
+
+int ub_mux_test_unplugged(ub_backend_t *b) { return ((mux_t *)b)->unplugged; }
 
 void ub_fake_cdc_set_present_i(ub_backend_t *b, int i, int present)
 {

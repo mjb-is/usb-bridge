@@ -63,7 +63,7 @@ Why:
 | `components/ubproto` | USB/IP codec, the URB session (the stub's job), hello and reply lines, JSON, logging. Portable C. |
 | `components/ubpair` | node key and certificate, fingerprints, pairing proofs and codes, TLS 1.3 client and server (mbedTLS) |
 | `components/ubnode` | the node: pairing both ways, reverse connect slots, the listener, serving `list` and `usbip` |
-| `components/ubfake` | a fake CDC ACM loopback device behind the backend interface |
+| `components/ubfake` | fake CDC ACM loopback devices behind the backend interface, and the mux that adds them to the real USB port as test devices |
 | `components/ubusbhost` | the real backend on the ESP-IDF USB Host Library |
 | `components/ubweb` | the web page and its API, captive portal DNS, password hashes (`ub_pwhash.c` is portable) |
 | `main` | the ESP app: NVS, Wi-Fi and the setup network, light and button, update check, start |
@@ -82,22 +82,39 @@ idf.py build flash monitor
 
 ESP-IDF 5.5. `sdkconfig.defaults` sets the flash size, octal PSRAM, the
 partition table with two OTA slots and rollback, the mbedTLS options (TLS
-1.3, threading) and the network buffers. `CONFIG_UB_FAKE_DEVICE` shares the
-fake loopback serial device instead of the USB port.
+1.3, threading) and the network buffers.
+
+## Test devices
+
+Every build can share up to 4 virtual test devices next to whatever is
+plugged in: loopback serial ports (CDC ACM, what is written comes back) on
+their own bus 9, with keys `1209:0001:FAKE0001` to `FAKE0004`. They use no
+USB host channels and do not touch real devices, and each one can be
+attached by a different node at the same time. Turn them on under Settings,
+Test devices (or `SetTestDevice(count)`, 0 for off); `TestPlug(n, false)`
+and `TestPlug(n, true)` unplug and plug device n, to test reattaching. They
+are off on a new board and stay on across a restart only while on; Status
+shows an amber note while they are. `host/tools/loopback_test.py` measures
+the link through one (see Throughput).
 
 ## Setting up a board
 
 1. Power it. With no Wi-Fi stored the light blinks blue and the device
-   opens an open Wi-Fi network `usb-bridge-XXXXXX` (last digits of its MAC).
+   opens its setup network `usb-bridge-XXXXXX` (last digits of its MAC),
+   protected by WPA2 with the device's own setup password (see
+   [The setup network password](#the-setup-network-password)).
 2. Join that network with a phone or laptop. The setup page opens by itself
    (captive portal); if not, browse to `http://192.168.4.1/`.
 3. Log in with the default page password `admin`. Pick the home network
    (Scan), enter its password and optionally a name for the device. Save:
    the device restarts and joins the network. Routers list it under its
    name.
-4. Open `http://ITS-ADDRESS/` from the home network and log in. An amber
-   banner asks for a new page password while `admin` is in use: change it
-   under Settings (8 characters or more). Then pair (Pairing tab):
+4. Open `https://ITS-ADDRESS/` from the home network (plain `http://` is
+   sent on to HTTPS) and accept the browser's warning about the
+   self-signed certificate (see [HTTPS](#https)). Log in. An amber banner
+   asks for a new page password while `admin` is in use: change it under
+   Settings (8 characters or more). Pairing is refused until then. Then
+   pair (Pairing tab):
    * **This device connects to the node** (works whenever the node is
      reachable from the ESP): run `usbbridge pair-code` on the node, enter
      the node's address and the code on the page.
@@ -134,19 +151,65 @@ and `GetLocal` return the Go shapes (the ESP's extras are under `esp`);
 ESP only: `Setup(ssid, wifiPassword, pagePassword, name)`, `Login`,
 `Logout`, `SetPassword(old, new)` (new `admin` goes back to the default),
 `SetName`, `SetWifi(ssid, password)`, `ScanWifi`, `SetupMode`, `Reboot`,
-and `POST api/ota` with the raw image. All but `GetOverview`, `GetLocal`,
-`Login` and `Logout` need a login (`PairCode` also works for setup network
-clients during button setup mode). `GetOverview` tells a logged in user
-`esp.defaultPassword`.
+`SetTestDevice(count)`, `TestPlug(n, present)`, and `POST api/ota` with
+the raw image. All but `GetOverview`, `GetLocal`, `Login` and `Logout` need
+a login (`PairCode` also works for setup network clients during button
+setup mode). `GetOverview` tells a logged in user `esp.defaultPassword` and
+`esp.setupPassword`; everyone gets `esp.https`, `esp.certSHA256`,
+`esp.testDevices` and the internal heap figures.
 
-Security: the page password is `admin` until changed; a changed one is
-stored as PBKDF2-HMAC-SHA256 (10000 rounds, random salt), and "no hash
-stored" means the default. A login gives an HttpOnly, SameSite=Strict
-cookie (24 hours idle); 5 wrong passwords block logins for a minute. The
-page is plain HTTP, so use it on a network you trust, and change the
-default. The setup network is open: it is only up when no Wi-Fi is set,
-after a failed join, or for 10 minutes on request, and it only offers the
-page.
+## Security
+
+**Page password.** It is `admin` until changed; a changed one is stored as
+PBKDF2-HMAC-SHA256 (10000 rounds, random salt), and "no hash stored" means
+the default. A login gives an HttpOnly, SameSite=Strict cookie (Secure over
+HTTPS; 24 hours idle); 5 wrong passwords block logins for a minute. While
+the password is `admin`, the page refuses to pair (both ways: `Pair` and
+`PairCode`) with "change the page password from admin first", and shows a
+banner. Pairings made before keep working, so a device that was paired
+under the default password goes on sharing. Two routes that need someone at
+the device still pair with the default password: the code shown during
+button setup mode on the setup network, and the `pair_addr`/`pair_code`
+presets written with the firmware.
+
+### HTTPS
+
+The page is served over HTTPS on port 443 with a self-signed certificate
+made at every start from the node's own P-256 key (the key the paired nodes
+pin), so there is no second key to store. The certificate names the device
+(`NAME`, `NAME.local` and `usb-bridge-xxxxxx.local`) and is valid for server
+use only. Browsers warn once, because no authority signed it; the Status tab
+shows the certificate's SHA-256 so it can be compared with what the browser
+shows.
+
+Plain HTTP on port 80 stays for two jobs only:
+
+* On the home network it answers every request with a redirect to
+  `https://` (and refuses API calls, which carry passwords).
+* On the setup network it serves the page itself. Phones check for a
+  captive portal over plain HTTP and their sign-in windows do not accept a
+  self-signed certificate, so HTTPS there would break first setup. That
+  network has its own WPA2 password and only reaches the device.
+
+If HTTPS cannot start (for example out of memory), port 80 serves the page
+everywhere and the page shows a banner, so the device can still be updated.
+
+### The setup network password
+
+The setup network uses WPA2 with a password derived from the node key
+(HMAC-SHA256, shown as `xxxx-xxxx-xxxx`). It stays the same across restarts
+and updates and is different on every device. To find it:
+
+* **Serial console**: it is printed each time the setup network starts
+  (115200 baud on the UART port, for example `idf.py monitor`), in the line
+  `setup network usb-bridge-XXXXXX on, password ...`.
+* **The page**: Settings, Setup network, Show (logged in).
+* **Without either**: hold BOOT for 10 seconds. The page password goes back
+  to `admin` and the setup network opens without a password for 10
+  minutes, then needs its password again.
+
+A new board is flashed over its serial port, so the console is at hand for
+first setup.
 
 ## Light and button
 
@@ -163,17 +226,20 @@ Hold BOOT for 3 seconds (light turns blue): setup mode for 10 minutes, the
 setup network plus a fresh pairing code that the page shows to devices on
 the setup network without a login (they are next to the device). Hold for
 10 seconds (light turns white): the page password also goes back to the
-default, `admin`. Pins: `CONFIG_UB_LED_GPIO` (48; 38 on DevKitC-1
+default, `admin`, and the setup network is open (no password) for those 10
+minutes. Pins: `CONFIG_UB_LED_GPIO` (48; 38 on DevKitC-1
 v1.1), `CONFIG_UB_BUTTON_GPIO` (0).
 
 ## Firmware update
 
 Upload `build/usbbridge-esp32.bin` on the page (or `curl` it to `api/ota`
 with a login cookie). It goes into the other slot and the device restarts
-into it. The new image is on probation: it confirms itself 15 seconds after
-it is on the network (or after 60 seconds when no network is set); a crash
-or 3 minutes without the network makes the bootloader go back to the
-previous image. Rollback needs the bootloader built with
+into it. The new image is on probation: it confirms itself once it has been
+on the network for 15 seconds and its page has answered an API call (the
+page keeps asking after an upload, so the way to the next update is proven
+to work), or after 60 seconds when no network is set. A crash, or 3 minutes
+without both, makes the device go back to the previous image. With `curl`,
+call `api/GetOverview` once after the restart. Rollback needs the bootloader built with
 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` (in `sdkconfig.defaults`), so a
 board flashed before that needs one serial flash of the bootloader.
 
@@ -228,13 +294,27 @@ times 1 to 100 ms, 20 to 30 ms on average) with the fake device:
 | | bulk | stream |
 |---|---|---|
 | first hardware test | 20 to 23 KiB/s | (fake device dropped data) |
-| replies batched, larger windows | 42 to 50 KiB/s | 65 KiB/s |
+| replies batched, larger windows | 42 to 50 KiB/s | 57 to 67 KiB/s |
+| same, 3 m from the access point, -49 to -50 dBm (04/12) | 45 to 48 KiB/s | 43 to 45 KiB/s |
 
 What changed: the session answers a burst of commands with one write (one
 TLS record, one or two TCP segments) instead of a record per URB; it reads
 everything already received before answering; lwIP windows are 32 KiB (were
 5.7 KiB), the Wi-Fi block ack windows are larger, and Wi-Fi and lwIP buffers
-may use PSRAM. Wi-Fi power save was already off. The rest is the radio
-link: a Zigbee or Z-Wave stick at 115200 baud needs about 12 KiB/s, and a
-board with a better signal gets proportionally more (the same code on Linux
-over a wired link moves about 1.4 MB/s).
+may use PSRAM. Wi-Fi power save is off (set again after every join; the
+page reports it as `esp.wifi.powerSave`).
+
+A 20 dB better signal gave no more speed: the limit is the round trip
+time, not the signal. At -50 dBm the ping times from a wired machine were
+2.6 ms (10th percentile), 11 ms (median) and 36 ms (90th percentile),
+against 0.8 ms to the router; another ESP32-S3 on the same Wi-Fi (an
+ESPHome device) showed the same spread, so it comes from the Wi-Fi network,
+not the firmware. With about 2 KiB in flight per round trip, a serial stick
+gets 40 to 50 KiB/s. A Zigbee or Z-Wave stick at 115200 baud needs about 12
+KiB/s, so that is plenty (the same code on Linux over a wired link moves
+about 1.4 MB/s).
+
+USB mass storage sends much larger transfers than `cdc_acm`'s 2 KiB (up to
+120 KiB or more per command), so a thumb drive should do better per round
+trip than these serial figures; it is still capped by full speed USB and
+Wi-Fi. Not measured yet.

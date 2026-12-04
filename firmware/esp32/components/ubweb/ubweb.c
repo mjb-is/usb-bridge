@@ -10,8 +10,10 @@
 #include "cJSON.h"
 #include "esp_app_desc.h"
 #include "esp_http_server.h"
+#include "esp_https_server.h"
 #include "esp_netif.h"
 #include "esp_ota_ops.h"
+#include "esp_heap_caps.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -91,6 +93,10 @@ static int password_ok(const char *pw)
     return diff == 0;
 }
 
+int ubweb_default_password(void) { return !password_set(); }
+
+#define NEED_NEW_PASSWORD "change the page password from admin first (Settings): pairing is refused while the default is in use"
+
 // ---- restart ----
 
 static void restart_cb(void *arg) { esp_restart(); }
@@ -119,7 +125,29 @@ static session_t sessions[SESSIONS];
 static pthread_mutex_t sess_lock = PTHREAD_MUTEX_INITIALIZER;
 static int login_failures;
 static int64_t login_locked_until;
-static char cookie_hdr[128];
+// One per server task (HTTPS, plain HTTP): the header must live until sent.
+static char cookie_hdr[2][160];
+static volatile int answered;
+static int https_up;
+static char cert_sha[65];
+
+#define HTTPS_PORT 443
+
+// 1 when the request came in over HTTPS (by the local port: error handlers
+// have no per URI context).
+static int is_tls(httpd_req_t *r)
+{
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+    if (getsockname(httpd_req_to_sockfd(r), (struct sockaddr *)&ss, &sl) != 0) {
+        return 0;
+    }
+    int port = ss.ss_family == AF_INET6 ? ntohs(((struct sockaddr_in6 *)&ss)->sin6_port)
+                                        : ntohs(((struct sockaddr_in *)&ss)->sin_port);
+    return port == HTTPS_PORT;
+}
+
+int ubweb_answered(void) { return answered; }
 
 static int64_t now_s(void) { return esp_timer_get_time() / 1000000; }
 
@@ -186,8 +214,10 @@ static void start_session(httpd_req_t *r)
     snprintf(sessions[slot].tok, sizeof(sessions[slot].tok), "%s", tok);
     sessions[slot].last = now_s();
     pthread_mutex_unlock(&sess_lock);
-    snprintf(cookie_hdr, sizeof(cookie_hdr), "ub_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400", tok);
-    httpd_resp_set_hdr(r, "Set-Cookie", cookie_hdr);
+    char *h = cookie_hdr[is_tls(r)];
+    snprintf(h, sizeof(cookie_hdr[0]), "ub_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400%s", tok,
+             is_tls(r) ? "; Secure" : "");
+    httpd_resp_set_hdr(r, "Set-Cookie", h);
 }
 
 static void end_sessions(void)
@@ -411,15 +441,27 @@ static cJSON *overview(httpd_req_t *r)
     cJSON *e = cJSON_AddObjectToObject(o, "esp");
     cJSON_AddStringToObject(e, "fingerprint", n->id.fp);
     cJSON_AddBoolToObject(e, "authed", authed);
+    cJSON_AddBoolToObject(e, "https", is_tls(r));
+    cJSON_AddBoolToObject(e, "httpsUp", https_up);
+    cJSON_AddStringToObject(e, "certSHA256", cert_sha);
+    if (cfg.mdns_name) {
+        cJSON_AddStringToObject(e, "mdnsName", cfg.mdns_name);
+    }
     if (authed) {
-        // Only to a logged in user: whether the default password is in use.
+        // Only to a logged in user: whether the default password is in use,
+        // and the setup network's password.
         cJSON_AddBoolToObject(e, "defaultPassword", !password_set());
+        if (cfg.setup_password) {
+            cJSON_AddStringToObject(e, "setupPassword", cfg.setup_password());
+        }
     }
     cJSON_AddBoolToObject(e, "viaSetupAP", via_ap(r));
     cJSON_AddItemToObject(e, "devices", devs);
     if (cfg.device_note) {
         cJSON_AddStringToObject(e, "deviceNote", cfg.device_note);
     }
+    cJSON_AddNumberToObject(e, "testDevices", cfg.test_device_on ? cfg.test_device_on() : 0);
+    cJSON_AddNumberToObject(e, "testUnplugged", cfg.test_unplugged ? cfg.test_unplugged() : 0);
     cJSON_AddNumberToObject(e, "inUse", st.session_active);
     cJSON_AddNumberToObject(e, "lostDevices", cfg.lost_devices ? cfg.lost_devices() : 0);
     cJSON *wi = cJSON_AddObjectToObject(e, "wifi");
@@ -427,8 +469,11 @@ static cJSON *overview(httpd_req_t *r)
     cJSON_AddBoolToObject(wi, "connected", w.sta_connected);
     cJSON_AddStringToObject(wi, "ssid", w.sta_ssid);
     cJSON_AddNumberToObject(wi, "rssi", w.rssi);
+    cJSON_AddNumberToObject(wi, "channel", w.channel);
+    cJSON_AddBoolToObject(wi, "powerSave", w.power_save);
     cJSON_AddStringToObject(wi, "ip", w.ip);
     cJSON_AddBoolToObject(wi, "apActive", w.ap_active);
+    cJSON_AddBoolToObject(wi, "apOpen", w.ap_open);
     cJSON_AddStringToObject(wi, "apSSID", w.ap_ssid);
     cJSON_AddNumberToObject(wi, "apClients", w.ap_clients);
     cJSON_AddNumberToObject(e, "setupWindow", w.setup_window_s);
@@ -445,6 +490,8 @@ static cJSON *overview(httpd_req_t *r)
     }
     cJSON_AddNumberToObject(e, "uptime", (double)now_s());
     cJSON_AddNumberToObject(e, "heapFree", (double)esp_get_free_heap_size());
+    cJSON_AddNumberToObject(e, "heapInternal", (double)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(e, "heapInternalMin", (double)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     const esp_partition_t *run = esp_ota_get_running_partition();
     cJSON_AddStringToObject(e, "partition", run ? run->label : "");
     esp_ota_img_states_t os;
@@ -509,7 +556,8 @@ static esp_err_t m_logout(httpd_req_t *r, cJSON *args)
         }
         pthread_mutex_unlock(&sess_lock);
     }
-    httpd_resp_set_hdr(r, "Set-Cookie", "ub_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+    httpd_resp_set_hdr(r, "Set-Cookie", is_tls(r) ? "ub_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure"
+                                                  : "ub_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
     return reply_result(r, NULL);
 }
 
@@ -610,10 +658,23 @@ static esp_err_t m_set_password(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+// Someone at the device: on the setup network during button setup mode.
+static int at_device(httpd_req_t *r)
+{
+    ubweb_wifi_t w = {0};
+    if (cfg.wifi_status) {
+        cfg.wifi_status(&w);
+    }
+    return w.setup_window_s > 0 && via_ap(r);
+}
+
 static esp_err_t m_pair_code(httpd_req_t *r, cJSON *args)
 {
     char code[UB_CODE_DISPLAY];
     int valid;
+    if (!password_set() && !at_device(r)) {
+        return reply_error(r, NEED_NEW_PASSWORD);
+    }
     if (ub_node_pair_code(cfg.node, code, &valid) != 0) {
         return reply_error(r, "could not make a code");
     }
@@ -629,6 +690,9 @@ static esp_err_t m_pair(httpd_req_t *r, cJSON *args)
     const char *addr = arg_str(args, 0), *code = arg_str(args, 1);
     if (!addr || !code) {
         return reply_error(r, "Pair takes 3 arguments");
+    }
+    if (!password_set()) {
+        return reply_error(r, NEED_NEW_PASSWORD);
     }
     char a[160], c[40], err[200];
     // Trim spaces like the Go page does.
@@ -739,6 +803,39 @@ static esp_err_t m_setup_mode(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+// SetTestDevice [count]: 0 (or false) for off, 1 to 4 (true is 1).
+static esp_err_t m_set_test(httpd_req_t *r, cJSON *args)
+{
+    cJSON *a = cJSON_GetArrayItem(args, 0);
+    int n = -1;
+    if (cJSON_IsBool(a)) {
+        n = cJSON_IsTrue(a) ? 1 : 0;
+    } else if (cJSON_IsNumber(a)) {
+        n = (int)a->valuedouble;
+    }
+    if (cfg.set_test_device == NULL) {
+        return reply_error(r, "not available");
+    }
+    if (n < 0 || n > 4 || cfg.set_test_device(n) != 0) {
+        return reply_error(r, "test devices: 0 (off) to 4");
+    }
+    return reply_result(r, cJSON_CreateNumber(n));
+}
+
+// TestPlug [index, present]: unplugs (false) or plugs (true) test device
+// index (1 based, as in its serial FAKE000n).
+static esp_err_t m_test_plug(httpd_req_t *r, cJSON *args)
+{
+    cJSON *i = cJSON_GetArrayItem(args, 0), *p = cJSON_GetArrayItem(args, 1);
+    if (!cJSON_IsNumber(i) || !cJSON_IsBool(p)) {
+        return reply_error(r, "TestPlug takes a device number and true or false");
+    }
+    if (cfg.test_plug == NULL || cfg.test_plug((int)i->valuedouble - 1, cJSON_IsTrue(p)) != 0) {
+        return reply_error(r, "no such test device");
+    }
+    return reply_result(r, NULL);
+}
+
 static esp_err_t m_reboot(httpd_req_t *r, cJSON *args)
 {
     ubweb_restart_later(1000);
@@ -767,6 +864,8 @@ static const method_t methods[] = {
     {"ScanWifi", 0, AUTH, m_scan},
     {"SetupMode", 0, AUTH, m_setup_mode},
     {"Reboot", 0, AUTH, m_reboot},
+    {"SetTestDevice", 1, AUTH, m_set_test},
+    {"TestPlug", 2, AUTH, m_test_plug},
 };
 
 static int csrf_ok(httpd_req_t *r)
@@ -780,22 +879,57 @@ static int allowed(httpd_req_t *r, int access)
     switch (access) {
     case OPEN: return 1;
     case AUTH: return is_authed(r);
-    case AUTH_OR_AT_DEVICE: {
-        if (is_authed(r)) {
-            return 1;
-        }
-        ubweb_wifi_t w = {0};
-        if (cfg.wifi_status) {
-            cfg.wifi_status(&w);
-        }
-        return w.setup_window_s > 0 && via_ap(r);
-    }
+    case AUTH_OR_AT_DEVICE: return is_authed(r) || at_device(r);
     }
     return 0;
 }
 
+// Plain HTTP off the setup network while HTTPS works: send browsers to
+// HTTPS (GET) or refuse (API calls carry passwords). 1 when answered here.
+static int plain_gate(httpd_req_t *r)
+{
+    if (is_tls(r) || !https_up || via_ap(r)) {
+        return 0;
+    }
+    if (r->method != HTTP_GET) {
+        httpd_resp_set_status(r, "403 Forbidden");
+        httpd_resp_set_type(r, "application/json");
+        httpd_resp_sendstr(r, "{\"error\":\"use https:// for this page\"}");
+        return 1;
+    }
+    char host[96] = "";
+    if (httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) != ESP_OK || !host[0]) {
+        esp_netif_ip_info_t ip;
+        esp_netif_t *n = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+        if (n && esp_netif_get_ip_info(n, &ip) == ESP_OK) {
+            snprintf(host, sizeof(host), IPSTR, IP2STR(&ip.ip));
+        }
+    }
+    // Drop a port ("host:80"), but keep IPv6 brackets.
+    char *c = strrchr(host, ':');
+    if (c && (host[0] != '[' || strchr(c, ']') == NULL)) {
+        *c = 0;
+    }
+    for (char *p = host; *p; p++) {
+        if (!isalnum((unsigned char)*p) && !strchr(".-[]:", *p)) {
+            *p = 0; // nothing odd into the header
+            break;
+        }
+    }
+    char loc[128];
+    snprintf(loc, sizeof(loc), "https://%s/", host);
+    httpd_resp_set_status(r, "301 Moved Permanently");
+    httpd_resp_set_hdr(r, "Location", loc);
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    httpd_resp_send(r, "", 0);
+    return 1;
+}
+
 static esp_err_t api_handler(httpd_req_t *r)
 {
+    if (plain_gate(r)) {
+        return ESP_OK;
+    }
     if (!csrf_ok(r)) {
         httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "missing X-Requested-With");
         return ESP_OK;
@@ -847,6 +981,7 @@ static esp_err_t api_handler(httpd_req_t *r)
     } else if (!allowed(r, m->access)) {
         e = reply_error(r, "log in first");
     } else {
+        answered = 1;
         e = m->fn(r, args);
     }
     // Wipe strings that may be passwords or codes.
@@ -865,6 +1000,9 @@ static esp_err_t api_handler(httpd_req_t *r)
 
 static esp_err_t ota_handler(httpd_req_t *r)
 {
+    if (plain_gate(r)) {
+        return ESP_OK;
+    }
     if (!csrf_ok(r)) {
         httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "missing X-Requested-With");
         return ESP_OK;
@@ -932,6 +1070,9 @@ static esp_err_t ota_handler(httpd_req_t *r)
 
 static esp_err_t page_handler(httpd_req_t *r)
 {
+    if (plain_gate(r)) {
+        return ESP_OK;
+    }
     httpd_resp_set_type(r, "text/html; charset=utf-8");
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
     httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
@@ -952,25 +1093,15 @@ static esp_err_t not_found(httpd_req_t *r, httpd_err_code_t code)
         httpd_resp_send(r, "", 0);
         return ESP_OK;
     }
+    if (plain_gate(r)) {
+        return ESP_OK;
+    }
     httpd_resp_send_err(r, HTTPD_404_NOT_FOUND, "not found");
     return ESP_OK;
 }
 
-int ubweb_start(const ubweb_config_t *c)
+static void register_all(httpd_handle_t srv)
 {
-    cfg = *c;
-    httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
-    hc.stack_size = 12288; // Pair runs a TLS handshake on this task
-    hc.max_open_sockets = 5;
-    hc.lru_purge_enable = true;
-    hc.uri_match_fn = httpd_uri_match_wildcard;
-    hc.recv_wait_timeout = 10;
-    hc.send_wait_timeout = 10;
-    httpd_handle_t srv;
-    if (httpd_start(&srv, &hc) != ESP_OK) {
-        UB_LOGE("web: cannot start the server");
-        return -1;
-    }
     static const httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = page_handler},
         {.uri = "/index.html", .method = HTTP_GET, .handler = page_handler},
@@ -981,6 +1112,73 @@ int ubweb_start(const ubweb_config_t *c)
         httpd_register_uri_handler(srv, &uris[i]);
     }
     httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, not_found);
-    UB_LOGI("web: page on port %d", hc.server_port);
+}
+
+// HTTPS with a certificate for the node key. The key and certificate stay
+// in memory (esp_https_server keeps pointers to them).
+static int start_https(void)
+{
+    static uint8_t cert[1024], key[256];
+    ub_node_t *n = cfg.node;
+    char local[UB_NAME_MAX + 8];
+    snprintf(local, sizeof(local), "%s.local", n->name);
+    const char *dns[4];
+    int nd = 0;
+    dns[nd++] = n->name;
+    dns[nd++] = local;
+    if (cfg.mdns_name && cfg.mdns_name[0]) {
+        dns[nd++] = cfg.mdns_name;
+    }
+    int cl = ub_identity_web_cert(&n->id, n->name, dns, nd, cert, sizeof(cert), cert_sha);
+    int kl = ub_identity_key_der(&n->id, key, sizeof(key));
+    if (cl <= 0 || kl <= 0) {
+        UB_LOGE("web: cannot make the HTTPS certificate (%d, %d)", cl, kl);
+        cert_sha[0] = 0;
+        return -1;
+    }
+    httpd_ssl_config_t sc = HTTPD_SSL_CONFIG_DEFAULT();
+    sc.servercert = cert;
+    sc.servercert_len = (size_t)cl;
+    sc.prvtkey_pem = key; // DER works too: mbedTLS tells them apart
+    sc.prvtkey_len = (size_t)kl;
+    sc.port_secure = HTTPS_PORT;
+    sc.httpd.stack_size = 16384; // TLS handshakes, and Pair runs one more on this task
+    sc.httpd.max_open_sockets = 4;
+    sc.httpd.lru_purge_enable = true;
+    sc.httpd.uri_match_fn = httpd_uri_match_wildcard;
+    sc.httpd.recv_wait_timeout = 10;
+    sc.httpd.send_wait_timeout = 10;
+    httpd_handle_t srv;
+    esp_err_t e = httpd_ssl_start(&srv, &sc);
+    if (e != ESP_OK) {
+        UB_LOGE("web: HTTPS did not start (%s)", esp_err_to_name(e));
+        return -1;
+    }
+    register_all(srv);
+    UB_LOGI("web: page on https port %d, certificate SHA-256 %s", HTTPS_PORT, cert_sha);
+    return 0;
+}
+
+int ubweb_start(const ubweb_config_t *c)
+{
+    cfg = *c;
+    https_up = start_https() == 0;
+    httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
+    // Plain HTTP: the setup network, redirects, and the fallback when HTTPS
+    // is down (then it serves everything, so updates stay possible).
+    hc.stack_size = https_up ? 10240 : 12288;
+    hc.max_open_sockets = https_up ? 3 : 5;
+    hc.lru_purge_enable = true;
+    hc.uri_match_fn = httpd_uri_match_wildcard;
+    hc.recv_wait_timeout = 10;
+    hc.send_wait_timeout = 10;
+    httpd_handle_t srv;
+    if (httpd_start(&srv, &hc) != ESP_OK) {
+        UB_LOGE("web: cannot start the plain HTTP server");
+        return https_up ? 0 : -1;
+    }
+    register_all(srv);
+    UB_LOGI("web: plain HTTP on port %d (%s)", hc.server_port,
+            https_up ? "redirects to HTTPS, page on the setup network" : "HTTPS is down: serving the page");
     return 0;
 }

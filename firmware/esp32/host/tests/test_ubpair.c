@@ -120,6 +120,42 @@ static void test_identity(void)
     CHECK_EQ(ub_identity_load_key(&id2, der, (size_t)dl), 0);
     CHECK_EQ(ub_identity_make_cert(&id2, "espfake"), 0);
     CHECK_STR(id2.fp, id.fp);
+
+    // Derived secrets: stable per key, formatted, different per label.
+    char s1[32], s2[32], s3[32];
+    CHECK_EQ(ub_identity_secret(&id, "usb-bridge setup network v1", s1, 3), 0);
+    CHECK_EQ(ub_identity_secret(&id2, "usb-bridge setup network v1", s2, 3), 0);
+    CHECK_EQ(ub_identity_secret(&id, "other", s3, 3), 0);
+    CHECK_STR(s1, s2);
+    CHECK(strcmp(s1, s3) != 0);
+    CHECK_EQ(strlen(s1), 14);
+    CHECK(s1[4] == '-' && s1[9] == '-');
+    for (int i = 0; s1[i]; i++) {
+        CHECK(s1[i] == '-' || strchr("23456789abcdefghjkmnpqrstuvwxyz", s1[i]) != NULL);
+    }
+
+    // The web page certificate: same key, names as SANs, parses.
+    uint8_t wc[1024];
+    char sha[65];
+    const char *names[] = {"espfake", "espfake.local", "usb-bridge-a1b2c3.local"};
+    int wl = ub_identity_web_cert(&id, "espfake", names, 3, wc, sizeof(wc), sha);
+    CHECK(wl > 0);
+    CHECK_EQ(strlen(sha), 64);
+    mbedtls_x509_crt wcrt;
+    mbedtls_x509_crt_init(&wcrt);
+    CHECK_EQ(mbedtls_x509_crt_parse_der(&wcrt, wc, (size_t)wl), 0);
+    char wfp[UB_FP_LEN];
+    ub_fp_from_spki(wcrt.pk_raw.p, wcrt.pk_raw.len, wfp);
+    CHECK_STR(wfp, id.fp);
+    int sans = 0, found_local = 0;
+    for (mbedtls_x509_sequence *s = &wcrt.subject_alt_names; s && s->buf.p; s = s->next) {
+        sans++;
+        found_local |= s->buf.len == strlen("espfake.local") && memcmp(s->buf.p, "espfake.local", s->buf.len) == 0;
+    }
+    CHECK_EQ(sans, 3);
+    CHECK(found_local);
+    mbedtls_x509_crt_free(&wcrt);
+
     ub_identity_free(&id2);
     ub_identity_free(&id);
 

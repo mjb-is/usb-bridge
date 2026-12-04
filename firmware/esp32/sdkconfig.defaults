@@ -31,10 +31,13 @@ CONFIG_MBEDTLS_ERROR_STRINGS=y
 # Sockets: eventfd wakes the session thread (select over sockets and
 # eventfd); keepalive is set per socket as on the Go side.
 CONFIG_VFS_SUPPORT_SELECT=y
-# Node (2 standby, a listener, up to 6 served or being set up), the web
-# server (5 and its control socket) and the captive DNS.
-CONFIG_LWIP_MAX_SOCKETS=24
+# Node (2 standby per peer, a listener, up to 6 served or being set up),
+# the web servers (HTTPS 4, plain HTTP 3, each with a control socket), the
+# captive DNS and mDNS.
+CONFIG_LWIP_MAX_SOCKETS=40
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+# The page over HTTPS (self-signed certificate from the node key).
+CONFIG_ESP_HTTPS_SERVER_ENABLE=y
 
 # Throughput over Wi-Fi. A serial driver keeps only a few small URBs in
 # flight, so every round trip counts: larger TCP windows and Wi-Fi block ack

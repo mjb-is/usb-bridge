@@ -7,8 +7,14 @@
 // ---- Wi-Fi (wifi_mgr.c) ----
 
 // Starts Wi-Fi: the station when ssid is set, else the setup access point.
-// hostname is given to DHCP (routers list the device under it).
-void wifi_init(const char *hostname, const char *ssid, const char *pass);
+// hostname is given to DHCP (routers list the device under it). The setup
+// network uses setup_pass (WPA2), or is open when that is shorter than 8.
+void wifi_init(const char *hostname, const char *ssid, const char *pass, const char *setup_pass);
+// The setup network's password.
+const char *wifi_setup_password(void);
+// Like wifi_setup_window, and the setup network is open (no password) for
+// that time: the 10 second BOOT hold, for when the password is not at hand.
+void wifi_setup_open(int seconds);
 // Waits up to ms for an address. 1 when connected.
 int wifi_wait_ip(int ms);
 // Turns the setup access point on. It goes off again once the station is

@@ -1,5 +1,10 @@
 // The ESP's own web page: status, first setup, pairing, settings and
-// firmware update, served by esp_http_server on port 80 of every interface.
+// firmware update. HTTPS on port 443 with a self-signed certificate made
+// from the node key. Port 80 (plain HTTP) only sends browsers to HTTPS,
+// except on the setup network, where the page is served on port 80 as well
+// (captive portal checks and phone sign-in windows need plain HTTP, and
+// that network has its own WPA2 password). If HTTPS cannot start, port 80
+// serves the page everywhere so updates stay possible.
 //
 // API: POST api/<Method> with the arguments as a JSON array and the header
 // "X-Requested-With: usbbridge"; the answer is {"result":...} or
@@ -23,8 +28,11 @@ typedef struct {
     int sta_connected;   // with an address
     char sta_ssid[33];
     int rssi;
+    int channel;
+    int power_save;      // Wi-Fi modem sleep on (should never be)
     char ip[16];
     int ap_active;       // the setup access point is on
+    int ap_open;         // and has no password now (after the 10 s BOOT hold)
     char ap_ssid[33];
     int ap_clients;
     int setup_window_s;  // seconds left of setup mode started with the button, or 0
@@ -36,10 +44,26 @@ typedef struct {
     void (*wifi_status)(ubweb_wifi_t *out); // from main's Wi-Fi manager
     void (*setup_mode)(void);               // what the button does (setup network and a code)
     int (*lost_devices)(void);              // devices that could not be set up (no host channel), or NULL
+    const char *(*setup_password)(void);    // the setup network's password (Settings shows it), or NULL
+    const char *mdns_name;                  // "usb-bridge-xxxxxx.local", also in the certificate, or NULL
+    // Virtual test devices (loopback serial ports, no USB host channels), or NULL.
+    int (*set_test_device)(int count);      // how many, 0 for off; 0 or -1
+    int (*test_device_on)(void);            // how many now
+    int (*test_plug)(int i, int present);   // unplug or plug test device i (0 based); 0 or -1
+    int (*test_unplugged)(void);            // bit i: test device i unplugged
 } ubweb_config_t;
 
-// Starts the web server. Returns 0 or -1.
+// Starts the web servers. Returns 0 when the page is served (over HTTPS, or
+// over plain HTTP as the fallback), else -1.
 int ubweb_start(const ubweb_config_t *cfg);
+
+// 1 once the page's API has answered a request since the start (the update
+// check waits for it before keeping new firmware).
+int ubweb_answered(void);
+
+// 1 while the page password is the default ("admin"): pairing from the page
+// is refused until it is changed.
+int ubweb_default_password(void);
 
 // Starts or stops the captive portal DNS answers (every name resolves to
 // the access point's address) while the setup access point is on.

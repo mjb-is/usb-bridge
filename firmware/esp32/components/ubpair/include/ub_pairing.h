@@ -45,6 +45,16 @@ int ub_identity_key_der(ub_identity_t *id, uint8_t *out, size_t cap);
 // Builds the self signed certificate for name (and computes id->fp).
 int ub_identity_make_cert(ub_identity_t *id, const char *name);
 void ub_identity_free(ub_identity_t *id);
+// A certificate for the web page with the node's key: CN name, the DNS
+// names as subject alternative names (up to 8), server use only. Writes DER
+// to the start of out and its SHA-256 (what browsers show) as hex. Returns
+// the length or a negative error.
+int ub_identity_web_cert(ub_identity_t *id, const char *name, const char *const *dns, int ndns, uint8_t *out,
+                         size_t cap, char sha256_hex[65]);
+// A secret derived from the node key for label (HMAC-SHA256): groups of 4
+// lower case letters and digits joined by '-' (out needs groups * 5 bytes).
+// Stays the same as long as the key does. Returns 0 or -1.
+int ub_identity_secret(ub_identity_t *id, const char *label, char *out, int groups);
 
 // "sha256:<hex>" of a SubjectPublicKeyInfo.
 void ub_fp_from_spki(const uint8_t *spki, size_t len, char out[UB_FP_LEN]);

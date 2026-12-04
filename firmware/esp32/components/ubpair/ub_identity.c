@@ -186,6 +186,107 @@ int ub_identity_make_cert(ub_identity_t *id, const char *name)
     return ret;
 }
 
+int ub_identity_web_cert(ub_identity_t *id, const char *name, const char *const *dns, int ndns, uint8_t *out,
+                         size_t cap, char sha256_hex[65])
+{
+    static const char hex[] = "0123456789abcdef";
+    mbedtls_x509write_cert w;
+    mbedtls_x509write_crt_init(&w);
+    char dn[128];
+    snprintf(dn, sizeof(dn), "CN=%s,O=usb-bridge web page", name);
+    uint8_t serial[15];
+    int ret = ub_rng(NULL, serial, sizeof(serial));
+    serial[0] &= 0x7f;
+    serial[0] |= 0x01;
+    mbedtls_x509_san_list sans[8];
+    if (ndns > 8) {
+        ndns = 8;
+    }
+    memset(sans, 0, sizeof(sans));
+    for (int i = 0; i < ndns; i++) {
+        sans[i].node.type = MBEDTLS_X509_SAN_DNS_NAME;
+        sans[i].node.san.unstructured_name.p = (unsigned char *)dns[i];
+        sans[i].node.san.unstructured_name.len = strlen(dns[i]);
+        sans[i].next = i + 1 < ndns ? &sans[i + 1] : NULL;
+    }
+    if (ret == 0) {
+        mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3);
+        mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
+        mbedtls_x509write_crt_set_subject_key(&w, &id->key);
+        mbedtls_x509write_crt_set_issuer_key(&w, &id->key);
+        ret = mbedtls_x509write_crt_set_subject_name(&w, dn);
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_issuer_name(&w, dn);
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_serial_raw(&w, serial, sizeof(serial));
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_validity(&w, "20250101000000", "20491231235959");
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_basic_constraints(&w, 0, -1);
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_key_usage(&w, MBEDTLS_X509_KU_DIGITAL_SIGNATURE);
+    }
+    if (ret == 0) {
+        mbedtls_asn1_sequence server = {0};
+        server.buf.tag = MBEDTLS_ASN1_OID;
+        server.buf.p = (unsigned char *)MBEDTLS_OID_SERVER_AUTH;
+        server.buf.len = MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH);
+        ret = mbedtls_x509write_crt_set_ext_key_usage(&w, &server);
+    }
+    if (ret == 0 && ndns > 0) {
+        ret = mbedtls_x509write_crt_set_subject_alternative_name(&w, sans);
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_der(&w, out, cap, ub_rng, NULL);
+        if (ret > 0) {
+            memmove(out, out + cap - (size_t)ret, (size_t)ret);
+            uint8_t sum[32];
+            mbedtls_sha256(out, (size_t)ret, sum, 0);
+            for (int i = 0; i < 32; i++) {
+                sha256_hex[2 * i] = hex[sum[i] >> 4];
+                sha256_hex[2 * i + 1] = hex[sum[i] & 15];
+            }
+            sha256_hex[64] = 0;
+        } else if (ret == 0) {
+            ret = -1;
+        }
+    }
+    mbedtls_x509write_crt_free(&w);
+    return ret; // length (>0) or a negative error
+}
+
+int ub_identity_secret(ub_identity_t *id, const char *label, char *out, int groups)
+{
+    // Lower case letters and digits that cannot be mistaken for each other.
+    static const char alpha[] = "23456789abcdefghjkmnpqrstuvwxyz";
+    uint8_t der[256], mac[32];
+    int dl = ub_identity_key_der(id, der, sizeof(der));
+    if (dl <= 0 || groups < 1 || groups > 6) {
+        return -1;
+    }
+    int r = mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), der, (size_t)dl,
+                            (const unsigned char *)label, strlen(label), mac);
+    memset(der, 0, sizeof(der));
+    if (r != 0) {
+        return -1;
+    }
+    int o = 0;
+    for (int i = 0; i < groups * 4; i++) {
+        if (i > 0 && i % 4 == 0) {
+            out[o++] = '-';
+        }
+        out[o++] = alpha[mac[i] % (sizeof(alpha) - 1)];
+    }
+    out[o] = 0;
+    memset(mac, 0, sizeof(mac));
+    return 0;
+}
+
 void ub_identity_free(ub_identity_t *id)
 {
     mbedtls_x509_crt_free(&id->cert);

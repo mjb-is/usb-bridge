@@ -1,6 +1,8 @@
-// Wi-Fi: the station on the stored network, and the open setup access
-// point "usb-bridge-XXXXXX" for first setup, when the stored network cannot
-// be joined, and in setup mode from the button.
+// Wi-Fi: the station on the stored network, and the setup access point
+// "usb-bridge-XXXXXX" for first setup, when the stored network cannot be
+// joined, and in setup mode from the button. The setup network has a WPA2
+// password derived from the node key (serial console at start, Settings on
+// the page); after the 10 second BOOT hold it is open for 10 minutes.
 #include <stdio.h>
 #include <string.h>
 
@@ -25,8 +27,9 @@ static int sta_configured;
 static volatile int sta_up;
 static char ip_str[16];
 static char ap_ssid[33];
-static volatile int ap_on;
-static int64_t ap_until, window_until;
+static char ap_pass[64];
+static volatile int ap_on, ap_is_open;
+static int64_t ap_until, window_until, open_until;
 static esp_timer_handle_t retry_timer;
 static int fails;
 static const int backoff_s[] = {1, 2, 4, 8, 15, 30};
@@ -67,6 +70,7 @@ static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
         ip_event_got_ip_t *e = data;
         snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&e->ip_info.ip));
         ESP_LOGI(TAG, "Wi-Fi up, address %s", ip_str);
+        esp_wifi_set_ps(WIFI_PS_NONE); // again after every join: modem sleep adds tens of ms per round trip
         fails = 0;
         sta_up = 1;
         xEventGroupSetBits(events, GOT_IP);
@@ -75,8 +79,9 @@ static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-void wifi_init(const char *hostname, const char *ssid, const char *pass)
+void wifi_init(const char *hostname, const char *ssid, const char *pass, const char *setup_pass)
 {
+    snprintf(ap_pass, sizeof(ap_pass), "%s", setup_pass ? setup_pass : "");
     events = xEventGroupCreate();
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -130,25 +135,43 @@ void wifi_ap_start(int min_seconds)
     if (until > ap_until) {
         ap_until = until;
     }
-    if (ap_on) {
+    int want_open = now_s() < open_until || strlen(ap_pass) < 8;
+    if (ap_on && want_open == ap_is_open) {
         return;
     }
     wifi_config_t ac = {0};
     memcpy(ac.ap.ssid, ap_ssid, strlen(ap_ssid));
     ac.ap.ssid_len = (uint8_t)strlen(ap_ssid);
-    ac.ap.authmode = WIFI_AUTH_OPEN;
+    if (want_open) {
+        ac.ap.authmode = WIFI_AUTH_OPEN;
+    } else {
+        ac.ap.authmode = WIFI_AUTH_WPA2_PSK;
+        memcpy(ac.ap.password, ap_pass, strlen(ap_pass));
+    }
     ac.ap.max_connection = 4;
     // One radio: the access point must share the station's channel.
     wifi_ap_record_t ai;
     ac.ap.channel = sta_up && esp_wifi_sta_get_ap_info(&ai) == ESP_OK ? ai.primary : 1;
     esp_wifi_set_mode(WIFI_MODE_APSTA);
-    if (esp_wifi_set_config(WIFI_IF_AP, &ac) != ESP_OK) {
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    esp_err_t e = esp_wifi_set_config(WIFI_IF_AP, &ac);
+    memset(&ac, 0, sizeof(ac));
+    if (e != ESP_OK) {
         ESP_LOGE(TAG, "cannot start the setup network");
         return;
     }
     ap_on = 1;
+    ap_is_open = want_open;
     ubweb_captive_dns(1);
-    ESP_LOGI(TAG, "setup network %s on (open): join it and the setup page opens, or browse to 192.168.4.1", ap_ssid);
+    if (want_open) {
+        ESP_LOGW(TAG, "setup network %s on, OPEN (no password) for now: join it and the setup page opens, or browse "
+                      "to http://192.168.4.1/", ap_ssid);
+    } else {
+        // Printed on purpose: the serial console is how someone at the
+        // device finds the setup network's password.
+        ESP_LOGI(TAG, "setup network %s on, password %s: join it and the setup page opens, or browse to "
+                      "http://192.168.4.1/", ap_ssid, ap_pass);
+    }
 }
 
 void wifi_setup_window(int seconds)
@@ -157,15 +180,28 @@ void wifi_setup_window(int seconds)
     wifi_ap_start(seconds);
 }
 
+void wifi_setup_open(int seconds)
+{
+    open_until = now_s() + seconds;
+    wifi_setup_window(seconds);
+}
+
 void wifi_tick(void)
 {
     if (ap_on && sta_up && now_s() >= ap_until && now_s() >= window_until && ap_clients() == 0) {
         ubweb_captive_dns(0);
         esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_wifi_set_ps(WIFI_PS_NONE);
         ap_on = 0;
         ESP_LOGI(TAG, "setup network off");
+    } else if (ap_on && ap_is_open && now_s() >= open_until && strlen(ap_pass) >= 8) {
+        // The open window is over: the setup network needs its password again.
+        ap_on = 0;
+        wifi_ap_start(0);
     }
 }
+
+const char *wifi_setup_password(void) { return ap_pass; }
 
 void wifi_status(ubweb_wifi_t *o)
 {
@@ -177,8 +213,13 @@ void wifi_status(ubweb_wifi_t *o)
     wifi_ap_record_t ai;
     if (sta_up && esp_wifi_sta_get_ap_info(&ai) == ESP_OK) {
         o->rssi = ai.rssi;
+        o->channel = ai.primary;
     }
+    wifi_ps_type_t ps = WIFI_PS_NONE;
+    esp_wifi_get_ps(&ps);
+    o->power_save = ps != WIFI_PS_NONE;
     o->ap_active = ap_on;
+    o->ap_open = ap_on && ap_is_open;
     snprintf(o->ap_ssid, sizeof(o->ap_ssid), "%s", ap_ssid);
     o->ap_clients = ap_clients();
     int64_t left = window_until - now_s();

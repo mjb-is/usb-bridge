@@ -134,7 +134,10 @@ progress { width: 100%; }
 </nav>
 <main>
 
-<a class="banner hidden" id="pwBanner" href="#settings">You are using the default password. Change it in Settings.</a>
+<a class="banner hidden" id="pwBanner" href="#settings">The page password is still the default, admin. Change it in Settings: pairing stays off until then.</a>
+<a class="banner hidden" id="httpBanner" href="#status">This page is not using HTTPS. Updates still work; restart the device to try HTTPS again.</a>
+
+<a class="banner hidden" id="testBanner" href="#settings"></a>
 
 <section class="card hidden" id="setupCard" data-tab="status">
   <h2>Join a Wi-Fi network</h2>
@@ -181,6 +184,7 @@ progress { width: 100%; }
       <dt>Wi-Fi</dt><dd><span id="dWifi"></span> <span class="muted" id="dSig"></span></dd>
       <dt>Firmware</dt><dd><span id="dVer"></span> <span class="muted" id="dSlot"></span></dd>
       <dt>Key</dt><dd class="mono" id="dKey"></dd>
+      <dt>Certificate</dt><dd><span class="mono" id="dCert"></span> <span class="muted">SHA-256, compare with the browser's</span></dd>
       <dt>Setup net</dt><dd><span id="dAp"></span> <span class="muted" id="dApMore"></span></dd>
     </dl>
   </section>
@@ -207,6 +211,7 @@ progress { width: 100%; }
 
 <section class="card hidden authOnly" id="pairCard" data-tab="pair">
   <h2>Pair with a usb-bridge node</h2>
+  <div class="msg err hidden" id="pairBlocked">Pairing is off while the page password is the default, admin. <a href="#settings">Change it in Settings</a> first.</div>
   <p class="hint">Pairing replaces the node this device is paired with now.</p>
   <div class="two" style="margin-top:14px">
     <div>
@@ -259,8 +264,25 @@ progress { width: 100%; }
 <section class="card hidden authOnly" data-tab="settings">
   <h2>Setup network</h2>
   <p class="hint">Same as holding the BOOT button for 3 seconds: a phone can then join <span id="apName">the setup network</span> and see this page and a pairing code.</p>
+  <dl class="grid" style="margin-top:10px">
+    <dt>Network</dt><dd id="apName2"></dd>
+    <dt>Password</dt><dd><span class="mono" id="apPass">hidden</span> <button id="apShow" type="button" style="min-height:30px;padding:0 10px;font-size:13px">Show</button></dd>
+  </dl>
+  <p class="hint">The password stays the same for this device. It is also printed on the serial console when the setup network starts. Holding BOOT for 10 seconds opens the setup network without a password for 10 minutes.</p>
   <div class="row"><button class="primary" id="apGo">Open it for 10 minutes</button></div>
   <div class="msg" id="apMsg"></div>
+</section>
+
+<section class="card hidden authOnly" data-tab="settings">
+  <h2>Test devices</h2>
+  <p class="hint">Virtual serial loopback ports (what is written comes back) for speed and connection tests. They use no USB channels and do not affect real devices. Each can be attached by a different node. They stay on after a restart until turned off.</p>
+  <label for="tCount">Test devices</label>
+  <div class="row" style="margin-top:0">
+    <select id="tCount" style="flex:1"><option value="0">Off</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
+    <button class="primary" id="tGo">Apply</button>
+  </div>
+  <div class="row" id="tPlugs"></div>
+  <div class="msg" id="tMsg"></div>
 </section>
 
 <section class="card hidden authOnly" id="pwCard" data-tab="settings">
@@ -392,6 +414,10 @@ function render() {
   $("subtitle").textContent = "Sharing node, firmware " + ov.version;
   $("dName").textContent = ov.name;
   $("dKey").textContent = ov.key;
+  $("dCert").textContent = e.certSHA256 ? e.certSHA256.match(/.{1,4}/g).slice(0, 4).join("-") + "..." : "none (HTTPS off)";
+  $("dCert").title = e.certSHA256 || "";
+  $("apName2").textContent = w.apSSID + (w.apOpen ? " (open now)" : "");
+  if (!e.setupPassword) { $("apPass").textContent = "hidden"; $("apShow").textContent = "Show"; }
   $("dVer").textContent = ov.version;
   $("dSlot").textContent = e.partition ? (e.firmwareState === "checking" ? e.partition + ", new: checking it works" : e.partition) : "";
   $("dWifi").textContent = !w.configured ? "not set up" : w.connected ? w.ssid : "connecting to " + (w.ssid || "the stored network");
@@ -442,6 +468,24 @@ function render() {
   show("loginCard", !e.authed);
   show("logout", e.authed);
   show("pwBanner", e.authed && e.defaultPassword);
+  show("pairBlocked", e.authed && e.defaultPassword);
+  $("aGo").disabled = $("bGo").disabled = !!(e.authed && e.defaultPassword);
+  show("httpBanner", !e.https && !e.httpsUp && !e.viaSetupAP);
+  show("testBanner", e.testDevices > 0);
+  $("testBanner").textContent = e.testDevices === 1 ? "Test device on: a virtual loopback serial port is shared." : "Test devices on: " + e.testDevices + " virtual loopback serial ports are shared.";
+  if (document.activeElement !== $("tCount")) $("tCount").value = String(e.testDevices || 0);
+  const tp = $("tPlugs"), want = [];
+  for (let i = 1; i <= (e.testDevices || 0); i++) want.push(i + ":" + ((e.testUnplugged >> (i - 1)) & 1));
+  if (tp.dataset.state !== want.join(",")) {
+    tp.dataset.state = want.join(",");
+    tp.textContent = "";
+    for (const s of want) {
+      const [i, out] = s.split(":"), b = document.createElement("button");
+      b.textContent = (out === "1" ? "Plug in " : "Unplug ") + "FAKE000" + i;
+      b.onclick = () => call("TestPlug", Number(i), out === "1").then(refresh).catch((err) => msg("tMsg", err, "err"));
+      tp.appendChild(b);
+    }
+  }
   document.querySelectorAll(".authOnly").forEach((el) => show(el, e.authed));
 
   show("codeAtDevice", !e.authed && !!e.pairCode);
@@ -557,6 +601,16 @@ $("wGo").onclick = () => {
 $("cGo").onclick = () => {
   call("SetPassword", $("cOld").value, $("cNew").value).then(() => { $("cOld").value = $("cNew").value = ""; msg("cMsg", "Password changed.", "good"); refresh(); })
     .catch((e) => msg("cMsg", e, "err"));
+};
+$("tGo").onclick = () => {
+  const n = Number($("tCount").value);
+  call("SetTestDevice", n).then(() => { msg("tMsg", n ? "Test devices on: " + n + "." : "Test devices off.", "good"); refresh(); })
+    .catch((err) => msg("tMsg", err, "err"));
+};
+$("apShow").onclick = () => {
+  const shown = $("apShow").textContent === "Hide";
+  $("apPass").textContent = shown || !(ov && ov.esp.setupPassword) ? "hidden" : ov.esp.setupPassword;
+  $("apShow").textContent = shown ? "Show" : "Hide";
 };
 $("apGo").onclick = () => {
   call("SetupMode").then(() => { msg("apMsg", "Setup network " + ov.esp.wifi.apSSID + " is on.", "good"); refresh(); }).catch((e) => msg("apMsg", e, "err"));

@@ -2,6 +2,7 @@
 // NVS, Wi-Fi (with a setup access point), the web page, the light and
 // button, pairing, then sharing one device with the one paired peer.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app.h"
@@ -116,6 +117,35 @@ static void erase_setting(const char *key)
 
 static ub_node_t node;
 static ub_backend_t *backend;
+static int usb_ok;
+
+// The virtual test devices from the page: how many now, kept across a
+// restart only while on (NVS "test_dev" holds the count).
+static int set_test_device(int count)
+{
+    if (backend == NULL || count < 0 || count > UB_FAKE_MAX) {
+        return -1;
+    }
+    ub_mux_set_test(backend, count);
+    nvs_handle_t h;
+    if (nvs_open(NVS_CFG, NVS_READWRITE, &h) == ESP_OK) {
+        if (count > 0) {
+            char v[4];
+            snprintf(v, sizeof(v), "%d", count);
+            nvs_set_str(h, "test_dev", v);
+        } else {
+            nvs_erase_key(h, "test_dev");
+        }
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "test devices: %d", count);
+    return 0;
+}
+
+static int test_device_on(void) { return backend != NULL ? ub_mux_test_on(backend) : 0; }
+static int test_plug(int i, int present) { return backend ? ub_mux_test_plug(backend, i, present) : -1; }
+static int test_unplugged(void) { return backend ? ub_mux_test_unplugged(backend) : 0; }
 
 static led_state_t led_state(void)
 {
@@ -123,7 +153,7 @@ static led_state_t led_state(void)
     wifi_status(&w);
     ub_node_status_t st;
     ub_node_status(&node, &st);
-    if (backend == NULL) {
+    if (backend == NULL || (!usb_ok && !test_device_on())) {
         return LED_ERROR;
     }
     if (w.ap_active) {
@@ -158,8 +188,12 @@ static void setup_mode(void)
 static void on_hold(int seconds)
 {
     if (seconds >= 10) {
-        ESP_LOGW(TAG, "button: page password back to the default (admin)");
+        // Someone is at the device: the page password goes back to admin,
+        // and the setup network is open for 10 minutes in case its own
+        // password is not at hand.
+        ESP_LOGW(TAG, "button: page password back to the default (admin), setup network open for 10 minutes");
         erase_setting("web_pw");
+        wifi_setup_open(600);
     }
     setup_mode();
 }
@@ -167,8 +201,10 @@ static void on_hold(int seconds)
 // ---- firmware update check ----
 
 // After an update the new image runs once "pending": it must show that it
-// works (joins Wi-Fi, or without a network just keeps running), else the
-// device restarts into the previous image.
+// works, else the device restarts into the previous image. Works means on
+// the network and the page answered an API call (the page polls after an
+// upload, so the update path is proven), or, without a network set, still
+// running after a minute.
 static int pending_verify;
 
 static void check_update(int sta_configured, int sta_up)
@@ -177,12 +213,12 @@ static void check_update(int sta_configured, int sta_up)
         return;
     }
     int64_t up = esp_timer_get_time() / 1000000;
-    if ((sta_up && up >= 15) || (!sta_configured && up >= 60)) {
+    if ((sta_up && up >= 15 && ubweb_answered()) || (!sta_configured && up >= 60)) {
         esp_ota_mark_app_valid_cancel_rollback();
         pending_verify = 0;
         ESP_LOGI(TAG, "new firmware works: kept");
     } else if (up >= 180) {
-        ESP_LOGE(TAG, "new firmware did not get on the network: going back to the previous one");
+        ESP_LOGE(TAG, "new firmware not confirmed (network and page) in 3 minutes: going back to the previous one");
         esp_ota_mark_app_invalid_rollback_and_reboot();
     }
 }
@@ -221,18 +257,26 @@ void app_main(void)
         snprintf(name, sizeof(name), "esp-%02x%02x%02x", mac[3], mac[4], mac[5]);
     }
 
-#if CONFIG_UB_FAKE_DEVICE
-    backend = ub_fake_cdc_new();
-    const char *note = "Test build: this shares a fake loopback serial device, not the USB port.";
-    int (*lost)(void) = NULL;
-    ESP_LOGW(TAG, "sharing the fake loopback device, not the USB port");
-#else
-    backend = ub_usbhost_start();
+    // The USB port, plus the virtual test device (a loopback serial port on
+    // its own bus 9, no USB host channels), which is off unless turned on.
+    ub_backend_t *usb = ub_usbhost_start();
+    if (usb == NULL) {
+        ESP_LOGE(TAG, "no USB host: only the test device can be shared");
+    }
+    usb_ok = usb != NULL;
+    backend = ub_mux_new(usb, 9);
     const char *note = NULL;
-    int (*lost)(void) = ub_usbhost_lost_devices;
-#endif
+    int (*lost)(void) = usb ? ub_usbhost_lost_devices : NULL;
     if (backend == NULL) {
         ESP_LOGE(TAG, "no device backend");
+    } else {
+        char td[4];
+        setting("test_dev", "", td, sizeof(td));
+        int ntd = atoi(td);
+        if (ntd > 0 && ntd <= UB_FAKE_MAX) {
+            ub_mux_set_test(backend, ntd);
+            ESP_LOGW(TAG, "test devices on: %d virtual loopback serial ports", ntd);
+        }
     }
 
     ub_store_t store = {nvs_get, nvs_set, nvs_erase, NULL};
@@ -245,12 +289,27 @@ void app_main(void)
     char ssid[33], pass[65];
     setting("wifi_ssid", CONFIG_UB_WIFI_SSID, ssid, sizeof(ssid));
     setting("wifi_pass", CONFIG_UB_WIFI_PASSWORD, pass, sizeof(pass));
-    wifi_init(name, ssid, pass);
+    // The setup network's WPA2 password: derived from the node key, so it
+    // stays the same across restarts and updates.
+    static char setup_pass[16];
+    if (ub_identity_secret(&node.id, "usb-bridge setup network v1", setup_pass, 3) != 0) {
+        setup_pass[0] = 0; // open, rather than no way in
+    }
+    wifi_init(name, ssid, pass, setup_pass);
     memset(pass, 0, sizeof(pass));
 
+    static char mdns_name[32];
+    uint8_t smac[6];
+    esp_read_mac(smac, ESP_MAC_WIFI_STA);
+    snprintf(mdns_name, sizeof(mdns_name), "usb-bridge-%02x%02x%02x.local", smac[3], smac[4], smac[5]);
+
     ubweb_config_t wc = {.node = &node, .device_note = note, .wifi_status = wifi_status, .setup_mode = setup_mode,
-                          .lost_devices = lost};
-    ubweb_start(&wc);
+                          .lost_devices = lost, .setup_password = wifi_setup_password, .mdns_name = mdns_name,
+                          .set_test_device = set_test_device, .test_device_on = test_device_on,
+                          .test_plug = test_plug, .test_unplugged = test_unplugged};
+    if (ubweb_start(&wc) != 0) {
+        ESP_LOGE(TAG, "the web page did not start");
+    }
     ub_node_listen(&node, UB_DEFAULT_PORT);
 
     if (ssid[0] && !wifi_wait_ip(30000)) {
