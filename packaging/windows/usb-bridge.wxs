@@ -13,6 +13,7 @@
     BLOCKUSBIP=1|0     block inbound TCP 3240 (default 1; 0 on a first install
                        where usbipd-win was already there, as for WSL)
     WEBPAGE=1 WEBPORT=8443 WEBALLOW=any   serve the web page
+    SHARING=1|0        share this computer's devices (default: the saved choice, else 1)
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
      xmlns:util="http://schemas.microsoft.com/wix/UtilExtension"
@@ -37,6 +38,13 @@
     <Property Id="BLOCKUSBIP" Secure="yes" />
     <!-- From the setup program: "1" when usbipd-win was installed before it ran. -->
     <Property Id="USBIPDBEFORE" Secure="yes" />
+    <!-- Share this computer's devices: "1" or "0" from the setup program's
+         box (install and Change), else the saved choice, else on. "0" starts
+         the service with no-share. -->
+    <Property Id="SHARING" Secure="yes" />
+    <Property Id="SAVEDSHARING">
+      <RegistrySearch Id="RegSharing" Root="HKLM" Key="Software\usb-bridge" Name="Sharing" Type="raw" />
+    </Property>
     <Property Id="WEBPORT" Value="8443" />
     <Property Id="WEBALLOW" Value="any" />
     <!-- The USB/IP drivers: installed already? (shown on the Options page) -->
@@ -81,8 +89,11 @@
          A value given on the command line (BLOCKUSBIP=0 or 1) wins. Sequence
          "first" keeps a box the user unticked in the wizard unticked. -->
     <SetProperty Action="SetBlockUsbipDefault" Id="BLOCKUSBIP" Value="1" After="AppSearch" Sequence="first"><![CDATA[NOT BLOCKUSBIP AND NOT BLOCKUSBIPOFF="1" AND NOT (NOT FIREWALLON AND NOT FIREWALLOFF AND (USBIPDBEFORE="1" OR (NOT USBIPDBEFORE AND USBIPDEXE)))]]></SetProperty>
+    <SetProperty Action="SetSharingSaved" Id="SHARING" Value="0" After="AppSearch" Sequence="both">NOT SHARING AND SAVEDSHARING="#0"</SetProperty>
+    <SetProperty Action="SetSharingDefault" Id="SHARING" Value="1" After="SetSharingSaved" Sequence="both">NOT SHARING</SetProperty>
     <!-- Daemon options passed to the service. -->
     <SetProperty Id="SVCARGS" Value="--web :[WEBPORT] --web-allow [WEBALLOW]" Before="InstallInitialize" Sequence="execute">WEBPAGE="1"</SetProperty>
+    <SetProperty Id="SHAREARG" Value="--no-share" Before="InstallInitialize" Sequence="execute">SHARING="0"</SetProperty>
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
@@ -101,7 +112,7 @@
         <ServiceInstall Id="Svc" Name="usb-bridge" DisplayName="usb-bridge"
                         Description="Shares USB devices with paired machines over an encrypted tunnel."
                         Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
-                        Arguments="daemon [SVCARGS]" Vital="yes">
+                        Arguments="daemon [SVCARGS] [SHAREARG]" Vital="yes">
           <ServiceDependency Id="Tcpip" />
           <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
                               ThirdFailureActionType="restart" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
@@ -109,6 +120,8 @@
         </ServiceInstall>
         <ServiceControl Id="SvcCtl" Name="usb-bridge" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
         <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" Permanent="no" />
+        <!-- The sharing choice, read back by updates and by the setup program's box. -->
+        <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="Sharing" Type="integer" Value="[SHARING]" />
       </Component>
       <Component Id="Gui" Guid="*">
         <File Id="usbbridge_gui.exe" Source="$(var.BinDir)\usbbridge-gui.exe" KeyPath="yes">

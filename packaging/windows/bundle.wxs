@@ -5,8 +5,9 @@
     1. the usbip-win2 client driver (its own signed installer, only when it
        is missing), so this computer can use devices from other machines;
     2. usbipd-win (its own signed MSI), only when "Share this computer's USB
-       devices" is ticked on the first page (or ShareDevices=1 is given on
-       the command line), so other machines can use devices plugged in here;
+       devices" is ticked on the first page or later on the Modify page with
+       Change (or ShareDevices=1 is given on the command line), so other
+       machines can use devices plugged in here;
     3. usb-bridge-<version>-<arch>.msi with the MSI's own wizard (options:
        firewall rules, web page).
 
@@ -36,7 +37,7 @@
     <BootstrapperApplicationRef Id="WixStandardBootstrapperApplication.HyperlinkLicense">
       <bal:WixStandardBootstrapperApplication LicenseUrl="" LogoFile="$(var.SrcDir)\logo.png"
                                               ThemeFile="$(var.SrcDir)\theme.xml"
-                                              SuppressOptionsUI="yes" SuppressRepair="yes" ShowVersion="yes" />
+                                              SuppressOptionsUI="yes" ShowVersion="yes" />
     </BootstrapperApplicationRef>
 
     <!-- NativeMachine is the IMAGE_FILE_MACHINE value of the computer:
@@ -48,18 +49,30 @@
     <bal:Condition Message="This setup program is for x64 Windows. Use the ARM64 setup program (usb-bridge-setup-...-arm64.exe) on this computer.">NOT NativeMachine OR NativeMachine = 34404</bal:Condition>
 <?endif?>
 
-    <!-- Ticked on the Install page (theme.xml), or ShareDevices=1 on the
-         command line (the standard bootstrapper only takes NAME=value for
-         variables marked Overridable). -->
-    <Variable Name="ShareDevices" Type="numeric" Value="0" bal:Overridable="yes" />
+    <!-- "Share this computer's USB devices": the box on the Install and
+         Modify pages (theme.xml), or ShareDevices=1|0 on the command line
+         (the standard bootstrapper only takes NAME=value for variables marked
+         Overridable). Ticked: usbipd-win is installed when missing, and the
+         MSI gets SHARING=1. Unticked: the MSI gets SHARING=0 and the service
+         runs with no-share (it gives shared devices back); usbipd-win stays
+         installed (Permanent below). "Change" on the Modify page is Burn's
+         repair action: it applies the box without asking anything else.
+         Its starting value, unless given on the command line: the choice
+         saved by the MSI (HKLM\Software\usb-bridge Sharing), else whether
+         usbipd-win is installed. -->
+    <Variable Name="ShareDevices" Type="string" Value="unset" bal:Overridable="yes" />
     <!-- usbipd-win installed already (an update, or installed for WSL)? Then
-         the box shows ticked, the bundled copy is not installed over it (an
-         older or newer version the user chose stays as it is), and the MSI is
-         told, so it does not block 3240 on a first install (see
-         usb-bridge.wxs). Unticking never removes it (Permanent below). -->
+         the bundled copy is not installed over it (an older or newer version
+         the user chose stays as it is), and the MSI is told, so it does not
+         block 3240 on a first install (see usb-bridge.wxs). -->
     <util:FileSearch Id="UsbipdSearch" Variable="UsbipdPresent" Result="exists" Path="[ProgramFiles64Folder]usbipd-win\usbipd.exe" />
+    <util:RegistrySearch Id="SharingSavedSearch" Variable="SharingSaved" Result="exists" After="UsbipdSearch"
+                         Root="HKLM" Key="Software\usb-bridge" Value="Sharing" Win64="yes" />
+    <util:RegistrySearch Id="SharingSaved" Variable="ShareDevices" Result="value" After="SharingSavedSearch"
+                         Condition="ShareDevices = &quot;unset&quot; AND SharingSaved"
+                         Root="HKLM" Key="Software\usb-bridge" Value="Sharing" Win64="yes" />
     <util:FileSearch Id="UsbipdTick" Variable="ShareDevices" Result="exists" Path="[ProgramFiles64Folder]usbipd-win\usbipd.exe"
-                     Condition="ShareDevices = 0" After="UsbipdSearch" />
+                     Condition="ShareDevices = &quot;unset&quot;" After="SharingSaved" />
 
     <util:FileSearch Id="UsbipSearch" Variable="UsbipFound" Result="exists" Path="[ProgramFiles64Folder]USBip\usbip.exe" />
 
@@ -77,6 +90,7 @@
                   Permanent="yes" Vital="yes" Compressed="yes" />
       <MsiPackage Id="UsbBridgeMsi" SourceFile="$(var.Msi)" DisplayInternalUI="yes" Vital="yes" Compressed="yes">
         <MsiProperty Name="USBIPDBEFORE" Value="[UsbipdPresent]" />
+        <MsiProperty Name="SHARING" Value="[ShareDevices]" />
       </MsiPackage>
     </Chain>
   </Bundle>

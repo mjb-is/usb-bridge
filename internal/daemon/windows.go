@@ -76,12 +76,12 @@ func NewHostBackend() HostBackend {
 const (
 	UsbipdMissingNote = "Sharing needs usbipd-win, which is not installed. " +
 		"Install it from https://github.com/dorssel/usbipd-win/releases, " +
-		"or run the usb-bridge setup program with the options /repair ShareDevices=1 from a command prompt. " +
+		"or open Settings, Apps, usb-bridge, Modify, tick \"Share this computer's USB devices\" and choose Change. " +
 		"usb-bridge finds it without a restart."
 	usbipdStoppedNote = "usbipd-win is installed but its service (USBIP Device Host) is not running. " +
 		"Restart Windows to finish its installation, or start the service."
 	UsbipWin2MissingNote = "Using devices from other machines needs usbip-win2, which is not installed. " +
-		"Install it from https://github.com/vadimgrn/usbip-win2/releases, or run the usb-bridge setup program with the option /repair from a command prompt. " +
+		"Install it from https://github.com/vadimgrn/usbip-win2/releases, or open Settings, Apps, usb-bridge, Modify and choose Change. " +
 		"usb-bridge finds it without a restart."
 )
 

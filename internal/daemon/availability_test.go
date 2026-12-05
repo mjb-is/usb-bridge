@@ -55,6 +55,20 @@ func status(t *testing.T, d *Daemon) StatusReply {
 	return st
 }
 
+func TestSharingOff(t *testing.T) {
+	if SharingOff(nil) != nil {
+		t.Fatal("SharingOff(nil) should stay nil (platform cannot share)")
+	}
+	n := startNode(t, "srv", "", "127.0.0.1:0", SharingOff(newFakeHost()), &fakeClient{})
+	st := status(t, n.d)
+	if st.CanShare || st.ShareNote != SharingOffNote || !st.CanAttach {
+		t.Fatalf("sharing off: can_share %v note %q can_attach %v", st.CanShare, st.ShareNote, st.CanAttach)
+	}
+	if _, err := n.d.Share("1-1", nil); err == nil || err.Error() != SharingOffNote {
+		t.Fatalf("share while off: %v", err)
+	}
+}
+
 func TestDriverInstalledWhileRunning(t *testing.T) {
 	const note = "Sharing needs the test driver."
 	h := &gatedHost{fakeHost: newFakeHost(), missing: note}

@@ -16,7 +16,9 @@
       <DialogRef Id="MsiRMFilesInUse" />
       <DialogRef Id="PrepareDlg" />
       <DialogRef Id="ProgressDlg" />
-      <DialogRef Id="ResumeDlg" />
+      <!-- No ResumeDlg: the setup program's Change runs this package as a
+           repair with the new sharing choice, which should go straight to
+           progress and finish, not ask to install again. -->
       <DialogRef Id="UserExit" />
       <DialogRef Id="WelcomeDlg" />
       <DialogRef Id="LicenseAgreementDlg" />

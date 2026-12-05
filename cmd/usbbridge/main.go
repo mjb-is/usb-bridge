@@ -142,6 +142,7 @@ func runDaemon(p paths.Paths, args []string) error {
 	webTLS := fs.String("web-tls", "auto", "HTTPS for the web page: on, off, or auto (off only behind Home Assistant ingress)")
 	webCert := fs.String("web-cert", "", "certificate file (PEM) for the web page instead of the self-signed one")
 	webKey := fs.String("web-key", "", "key file (PEM) for --web-cert")
+	noShare := fs.Bool("no-share", false, "do not share this computer's devices (set by the Windows setup program when sharing is not chosen); devices shared before are given back")
 	pairedOnly := fs.String("paired-only", "", "on: only paired keys finish the connection, new keys only while a pairing code is active (default); off: any key (saved)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -243,7 +244,11 @@ func runDaemon(p paths.Paths, args []string) error {
 			"fingerprint", identity.ShortFP(id.FP))
 	}
 	loadModules(log)
-	d := daemon.New(store, id, daemon.NewHostBackend(), daemon.NewClientBackend(), log)
+	host := daemon.NewHostBackend()
+	if *noShare {
+		host = daemon.SharingOff(host)
+	}
+	d := daemon.New(store, id, host, daemon.NewClientBackend(), log)
 	if m := d.ShareMissing(); m != "" {
 		log.Warn("sharing local devices is not available now", "why", m)
 	}

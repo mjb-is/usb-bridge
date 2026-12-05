@@ -29,6 +29,16 @@ There are two files for each architecture (`x64` or `arm64` in the name):
 The share choice is ticked already when usbipd-win is installed (for
 example for WSL). The setup program then leaves that usbipd-win as it is
 (it does not install its own copy over it), and unticking never removes it.
+When usbipd-win was there already, port 3240 is also left open, so that
+`usbipd attach --wsl` keeps working; tick "Block plain USB/IP" on the
+Options page (or install the MSI with `BLOCKUSBIP=1`) to block it.
+
+To share later, or to stop sharing, open Settings > Apps > usb-bridge >
+Modify, tick or untick "Share this computer's USB devices" and choose
+Change. Ticked installs usbipd-win when it is missing; unticked starts the
+service with `--no-share`, which gives shared devices back (unbinds them)
+and keeps them unshared until sharing is turned on again. usbipd-win stays
+installed either way. The choice is kept on updates.
 
 The usb-bridge installer installs:
 
@@ -76,10 +86,11 @@ usb-bridge-setup-<version>-x64.exe /quiet ShareDevices=1
 ```
 
 The first installs usbip-win2 (when missing) and usb-bridge with the
-default options; the second adds usbipd-win for sharing. To add sharing
-later on a computer that already has this version of usb-bridge, run
+default options; the second adds usbipd-win for sharing. Without
+`ShareDevices`, a quiet run keeps the choice saved by an earlier install.
+The same change as the Modify page, quietly:
 `usb-bridge-setup-<version>-x64.exe /repair /quiet ShareDevices=1` (or
-install usbipd-win on its own).
+`ShareDevices=0` to stop sharing).
 To choose the usb-bridge options as well, install the drivers with their
 own installers and then the MSI:
 
@@ -89,9 +100,10 @@ msiexec /i usbipd-win_5.3.0_x64.msi /qn
 msiexec /i usb-bridge-<version>-x64.msi /qn FIREWALL=1 BLOCKUSBIP=1 WEBPAGE=1 WEBPORT=8443 WEBALLOW=192.168.1.0/24
 ```
 
-`FIREWALL` (default on), `BLOCKUSBIP` (default on) and `WEBPAGE` (default
-off) are on with `1` and off with `0`. The options are remembered for
-later updates.
+`FIREWALL` (default on), `BLOCKUSBIP` (default on), `SHARING` (default
+on; `0` runs the service with `--no-share`) and `WEBPAGE` (default off) are
+on with `1` and off with `0`. The options are remembered for later
+updates.
 
 usbip-win2 and usbipd-win can also be installed or removed while
 usb-bridge runs: the service notices within seconds, with no restart. Until

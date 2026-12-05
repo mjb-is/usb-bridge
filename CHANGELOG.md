@@ -17,6 +17,13 @@ All notable changes are recorded here. The format follows
   peers must pair with it again.
 
 ### Added
+- Windows: sharing can be turned on or off later in Settings > Apps >
+  usb-bridge > Modify (tick or untick "Share this computer's USB devices",
+  then Change). Off runs the service with the new `daemon --no-share`, which
+  gives shared devices back; usbipd-win stays installed. The MSI property
+  `SHARING` and the saved choice carry it across updates. The setup page
+  says that 3240 stays open when usbipd-win was there already (WSL) and how
+  to block it.
 - Windows sharing from the setup program: "Share this computer's USB
   devices" (or `ShareDevices=1` on the command line) installs usbipd-win
   5.3.0 (its own signed MSI, pinned by SHA-256, GPL-3.0, licence and source

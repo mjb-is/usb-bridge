@@ -34,9 +34,7 @@ Rough order. Nothing here is promised; it is the plan.
 - Packages, next steps: code signing for the MSI and its programs, signed
   package repositories (apt, dnf), a Linux desktop app package, and a test
   of the ARM64 Windows build on ARM64 hardware (built and checked, never
-  run). Perhaps a "Change" button in the setup program to add or remove
-  sharing later (today: `/repair /quiet ShareDevices=1`, or install
-  usbipd-win on its own).
+  run).
 - **Home Assistant app: publish it.** Built and tested as a local app
   (repository `usb-bridge-ha`); next: prebuilt images on a registry so it
   installs from a repository URL, an icon, and a test with a real Zigbee

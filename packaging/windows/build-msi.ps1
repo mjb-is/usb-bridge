@@ -66,6 +66,10 @@ Copy-Item (Join-Path $repo 'README.md') (Join-Path $BinDir 'README.txt') -Force
 Copy-Item (Join-Path $src 'LICENSE-usbip-win2.txt') (Join-Path $BinDir 'LICENSE-usbip-win2.txt') -Force
 Copy-Item (Join-Path $src 'LICENSE-usbipd-win.txt') (Join-Path $BinDir 'LICENSE-usbipd-win.txt') -Force
 
+# The bootstrapper only finds a broken theme at run time (it exits with
+# 0x6e and no window), so check it here.
+try { [xml](Get-Content -Raw (Join-Path $src 'theme.xml')) | Out-Null } catch { throw "theme.xml is not valid XML: $_" }
+
 $obj = Join-Path $env:TEMP "usbbridge-msi-obj-$Arch"
 New-Item -ItemType Directory -Force -Path $obj | Out-Null
 $defs = @("-dVersion=$msiVersion", "-dBinDir=$BinDir", "-dSrcDir=$src", "-dArch=$Arch",

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -67,6 +68,31 @@ type Availability interface {
 type ReleaseOnStop interface {
 	ReleaseOnStop() bool
 }
+
+// SharingOffNote is what status, the apps and the command line show while
+// sharing is turned off (daemon --no-share).
+const SharingOffNote = "Sharing is turned off on this computer. To share its devices, open Settings, Apps, " +
+	"usb-bridge, Modify, tick \"Share this computer's USB devices\" and choose Change."
+
+// SharingOff wraps a host backend so that nothing is shared (daemon
+// --no-share, set by the Windows setup program when sharing is not chosen).
+// Devices bound by an earlier run were given back when it stopped.
+func SharingOff(h HostBackend) HostBackend {
+	if h == nil {
+		return nil
+	}
+	return sharingOff{h}
+}
+
+type sharingOff struct{ inner HostBackend }
+
+var errSharingOff = errors.New(SharingOffNote)
+
+func (s sharingOff) Missing() string                                { return SharingOffNote }
+func (s sharingOff) Devices() ([]HostDevice, error)                 { return nil, errSharingOff }
+func (s sharingOff) Prepare(string) error                           { return errSharingOff }
+func (s sharingOff) Release(busid string) error                     { return s.inner.Release(busid) }
+func (s sharingOff) Export(context.Context, net.Conn, string) error { return errSharingOff }
 
 func missingOf(b any) string {
 	if a, ok := b.(Availability); ok {
