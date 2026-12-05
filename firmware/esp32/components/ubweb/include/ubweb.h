@@ -63,6 +63,10 @@ typedef struct {
     // and a check of custom pins (0 or -1). NULL: no wired network support.
     const char *(*eth_board_label)(const char *id);
     int (*eth_check_pins)(const char *pins);
+    // Home Assistant over MQTT: the connection state in words, and "the
+    // settings changed" (SetMqtt). NULL: not built in.
+    void (*mqtt_status)(char *out, size_t cap);
+    void (*mqtt_changed)(void);
 } ubweb_config_t;
 
 // Starts the web servers. Returns 0 when the page is served (over HTTPS, or

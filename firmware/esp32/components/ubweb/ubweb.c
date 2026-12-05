@@ -578,6 +578,24 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     cJSON_AddStringToObject(ne, "ethIp", w.eth_ip);
     // What carries traffic now: the cable wins while it has an address.
     cJSON_AddStringToObject(ne, "active", w.eth_up ? "wired" : w.sta_connected ? "wifi" : "");
+    if (cfg.mqtt_status) {
+        // Home Assistant over MQTT; the password itself never leaves the device.
+        cJSON *mq = cJSON_AddObjectToObject(e, "mqtt");
+        char v[160];
+        cfg_get("mqtt_on", v, sizeof(v));
+        cJSON_AddBoolToObject(mq, "on", strcmp(v, "1") == 0);
+        if (authed) {
+            cfg_get("mqtt_uri", v, sizeof(v));
+            cJSON_AddStringToObject(mq, "uri", v);
+            cfg_get("mqtt_user", v, sizeof(v));
+            cJSON_AddStringToObject(mq, "user", v);
+            cfg_get("mqtt_pass", v, sizeof(v));
+            cJSON_AddBoolToObject(mq, "passwordSet", v[0] != 0);
+            memset(v, 0, sizeof(v));
+            cfg.mqtt_status(v, sizeof(v)); // names the broker: logged in only
+            cJSON_AddStringToObject(mq, "status", v);
+        }
+    }
     cJSON *rv = cJSON_AddObjectToObject(e, "reverse");
     cJSON_AddNumberToObject(rv, "idle", st.idle);
     cJSON_AddNumberToObject(rv, "serving", st.serving);
@@ -966,6 +984,37 @@ static esp_err_t m_set_network(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+// SetMqtt [on, uri, user, password]: Home Assistant entities over MQTT
+// discovery. An empty password keeps the stored one; off keeps the settings.
+static esp_err_t m_set_mqtt(httpd_req_t *r, cJSON *args)
+{
+    cJSON *on = cJSON_GetArrayItem(args, 0);
+    const char *uri = arg_str(args, 1), *user = arg_str(args, 2), *pass = arg_str(args, 3);
+    if (!cfg.mqtt_changed) {
+        return reply_error(r, "this firmware has no Home Assistant support");
+    }
+    if (!cJSON_IsBool(on) || !uri || !user || !pass) {
+        return reply_error(r, "SetMqtt takes true or false, the broker address, a user and a password");
+    }
+    if (cJSON_IsTrue(on) && (strncmp(uri, "mqtt://", 7) != 0 || strlen(uri) < 8 || strlen(uri) > 120)) {
+        return reply_error(r, "the broker address looks like mqtt://192.168.1.10:1883");
+    }
+    if (strchr(uri, '@') != NULL) {
+        return reply_error(r, "put the user and password in their own boxes, not in the address");
+    }
+    if (strlen(user) > 60 || strlen(pass) > 90) {
+        return reply_error(r, "user or password too long");
+    }
+    int set = cJSON_IsTrue(on); // turning off keeps the address, user and password for later
+    if (cfg_set("mqtt_on", set ? "1" : "0") != 0 || (set && cfg_set("mqtt_uri", uri) != 0) ||
+        (set && cfg_set("mqtt_user", user) != 0) || (set && pass[0] && cfg_set("mqtt_pass", pass) != 0)) {
+        return reply_error(r, "storing the settings failed");
+    }
+    UB_LOGI("web: Home Assistant over MQTT %s", cJSON_IsTrue(on) ? "on" : "off");
+    cfg.mqtt_changed();
+    return reply_result(r, NULL);
+}
+
 static esp_err_t m_scan(httpd_req_t *r, cJSON *args)
 {
     wifi_scan_config_t sc = {.show_hidden = false};
@@ -1129,6 +1178,7 @@ static const method_t methods[] = {
     {"SetName", 1, AUTH, m_set_name},
     {"SetWifi", 2, AUTH, m_set_wifi},
     {"SetNetwork", 3, AUTH, m_set_network},
+    {"SetMqtt", 4, AUTH, m_set_mqtt},
     {"ScanWifi", 0, AUTH, m_scan},
     {"SetupMode", 0, AUTH, m_setup_mode},
     {"Reboot", 0, AUTH, m_reboot},

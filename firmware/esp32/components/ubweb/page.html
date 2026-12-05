@@ -106,6 +106,8 @@ h3 { font-size: 14px; margin: 0 0 6px; }
 .access { margin-top: 8px; padding: 10px; border-radius: 8px; background: var(--chip); }
 .access label { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: var(--text); font-size: 14px; }
 .access input[type=checkbox], .access input[type=radio] { width: auto; flex: none; }
+label.check { display: flex; align-items: center; gap: 8px; color: var(--text); }
+label.check input { width: auto; flex: none; }
 .row2 { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
 .row2 > div { flex: 1 1 140px; }
 .row2 label { display: block; margin: 0 0 4px; }
@@ -296,6 +298,22 @@ progress { width: 100%; }
   </div>
   <div class="row"><button class="primary" id="nNetGo">Save and restart</button></div>
   <div class="msg" id="nNetMsg"></div>
+</section>
+
+<section class="card hidden authOnly" data-tab="settings" id="mqCard">
+  <h2>Home Assistant</h2>
+  <p class="hint">Entities in Home Assistant through its MQTT integration (discovery): link to each paired node, each device plugged in, attached by and mode, network, signal, address and firmware, and Restart and Show pairing code buttons. The pairing code itself shows only on this page.</p>
+  <label class="check"><input type="checkbox" id="mqOn"> Send to an MQTT broker</label>
+  <label for="mqUri">Broker address</label>
+  <input id="mqUri" class="mono" placeholder="mqtt://192.168.1.10:1883" autocomplete="off" spellcheck="false">
+  <label for="mqUser">User</label>
+  <input id="mqUser" autocomplete="off" spellcheck="false">
+  <label for="mqPass">Password</label>
+  <input id="mqPass" type="password" autocomplete="new-password">
+  <p class="hint" id="mqPassNote">Leave empty to keep the stored password.</p>
+  <div class="row"><button class="primary" id="mqGo">Save</button></div>
+  <p class="hint">Now: <span id="mqState">off</span></p>
+  <div class="msg" id="mqMsg"></div>
 </section>
 
 <section class="card hidden authOnly" data-tab="settings">
@@ -588,6 +606,18 @@ function render() {
   $("dEth").textContent = ethOn ? (net.ethBoard || net.board) + ": " + (net.ethState || "off") : "";
   $("dNet").textContent = ({ auto: "Auto", wired: "Wired", wifi: "Wi-Fi" }[net.mode] || "Auto") +
     (net.active ? ", using " + (net.active === "wired" ? "the cable" : "Wi-Fi") : ", no network");
+  const mq = e.mqtt;
+  show("mqCard", !!mq && e.authed);
+  if (mq) {
+    $("mqState").textContent = mq.status || "off";
+    if (!$("mqCard").dataset.filled && e.authed) {
+      $("mqCard").dataset.filled = "1";
+      $("mqOn").checked = !!mq.on;
+      $("mqUri").value = mq.uri || "";
+      $("mqUser").value = mq.user || "";
+      $("mqPassNote").textContent = mq.passwordSet ? "A password is stored. Leave empty to keep it." : "No password stored.";
+    }
+  }
   if (!$("netCard").dataset.filled && e.authed) {
     $("netCard").dataset.filled = "1";
     const r = document.querySelector("input[name=nMode][value=" + (net.mode || "auto") + "]");
@@ -797,6 +827,11 @@ function netBoardChanged() {
   $("nBoardPins").textContent = BOARD_PINS[b] || (b === "none" ? "No module: Wi-Fi only." : "");
 }
 $("nBoard").onchange = netBoardChanged;
+$("mqGo").onclick = () => {
+  call("SetMqtt", $("mqOn").checked, $("mqUri").value.trim(), $("mqUser").value.trim(), $("mqPass").value)
+    .then(() => { $("mqPass").value = ""; $("mqCard").dataset.filled = ""; msg("mqMsg", "Saved.", "good"); refresh(); })
+    .catch((err) => msg("mqMsg", err, "err"));
+};
 $("nNetGo").onclick = () => {
   const m = document.querySelector("input[name=nMode]:checked");
   const mode = m ? m.value : "auto", board = $("nBoard").value;

@@ -252,6 +252,24 @@ static void on_hold(int seconds)
     setup_mode();
 }
 
+// ---- Home Assistant buttons ----
+
+// "Show pairing code": a fresh code, which only the page shows to a logged
+// in user. Refused while the page password is the default, like PairCode.
+static void ha_show_code(void)
+{
+    if (ubweb_default_password()) {
+        ESP_LOGW(TAG, "pairing code from Home Assistant refused: the page password is still the default");
+        return;
+    }
+    char code[UB_CODE_DISPLAY];
+    int valid;
+    ub_node_pair_code(&node, code, &valid);
+    memset(code, 0, sizeof(code));
+}
+
+static void ha_restart(void) { ubweb_restart_later(1000); }
+
 // ---- mDNS ----
 
 // Answers as usb-bridge-xxxxxx.local and advertises the listener as
@@ -444,10 +462,13 @@ void app_main(void)
                           .lost_devices = lost, .setup_password = wifi_setup_password, .mdns_name = mdns_name,
                           .set_test_device = set_test_device, .test_device_on = test_device_on,
                           .test_plug = test_plug, .test_unplugged = test_unplugged,
-                          .eth_board_label = eth_board_label, .eth_check_pins = eth_check_pins};
+                          .eth_board_label = eth_board_label, .eth_check_pins = eth_check_pins,
+                          .mqtt_status = ha_mqtt_status, .mqtt_changed = ha_mqtt_reload};
     if (ubweb_start(&wc) != 0) {
         ESP_LOGE(TAG, "the web page did not start");
     }
+    ha_cfg_t hc = {.node = &node, .net_status = net_status, .show_code = ha_show_code, .restart = ha_restart};
+    ha_mqtt_start(&hc);
     mdns_announce(&node, mdns_name);
     // The clock, for checking the web page's own certificate dates.
     esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
@@ -483,6 +504,7 @@ void app_main(void)
         wifi_tick();
         ub_node_tick(&node);
         ubweb_tick();
+        ha_mqtt_tick();
         // A network is needed to keep new firmware when Wi-Fi is set up or a
         // cable is in.
         check_update(w.sta_configured || (eth_ok && w.eth_link), net_up(&w));

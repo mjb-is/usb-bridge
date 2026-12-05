@@ -21,18 +21,21 @@ Rough order. Nothing here is promised; it is the plan.
   side needs to accept connections (4G/CGNAT sites work without a VPN).
 - **Terminal UI** (`usbbridge tui`).
 - **Desktop app** for Windows and Linux (`usbbridge-gui`).
+- **ESP32 serial bridge mode** (built, tested with the test devices on the
+  board): per device, the ESP drives a CDC ACM, CP210x, CH34x or FTDI
+  serial adapter itself and carries only the serial data, line settings
+  and DTR/RTS; the computer offers it as a network serial port that
+  Zigbee2MQTT (`tcp://`), ZHA (`socket://`) and pyserial (`rfc2217://`)
+  open directly, with no USB/IP driver. About 2.8 times the streaming
+  speed of USB/IP over the same Wi-Fi. USB/IP stays the default.
+- **ESP32 wired or wireless** (built; untested with a real W5500): W5500
+  SPI Ethernet with Network Auto, Wired or Wi-Fi, profiles for the
+  Waveshare ESP32-S3-ETH and a module on the GoouuuTech board.
+- **ESP32 Home Assistant entities** over MQTT discovery (opt in, tested on a
+  test Home Assistant): links, devices, who has them, mode, network,
+  firmware, restart and "Show pairing code" buttons.
 
 ## In progress
-- **ESP32 serial bridge mode**: per device, the ESP drives a CDC ACM,
-  CP210x, CH34x or FTDI serial adapter itself and carries only the serial
-  data, baud rate, line settings and DTR/RTS, offered as a network serial
-  port that Zigbee2MQTT and ZHA open directly. USB/IP mode stays the
-  default.
-- **ESP32 wired or wireless**: W5500 SPI Ethernet with Auto (cable first,
-  Wi-Fi when the cable is out), Wired or Wi-Fi, and board pin profiles.
-- **ESP32 Home Assistant entities** over MQTT discovery (opt in): link and
-  device state, who has a device attached, signal, address and firmware,
-  restart and "Show pairing code" buttons.
 - **Headless web page** for any install (Raspberry Pi, thin client, NUC):
   HTTPS, login, an installer option (branch `headless-web`).
 - Option to accept only already paired keys on the internet-facing port
@@ -48,14 +51,19 @@ Rough order. Nothing here is promised; it is the plan.
 
 ## Next
 - **ESP32 on real sticks**: a Zigbee coordinator (Sonoff ZBDongle-P,
-  CP2102) and a 433 MHz serial stick in both modes, a thumb drive, a
-  Bluetooth dongle, unplug and replug, a hub. Waiting for the board's 5 V
-  output to be enabled (IN-OUT pads).
+  CP2102) and a 433 MHz serial stick in both modes (USB/IP and serial
+  port), a thumb drive, a Bluetooth dongle, unplug and replug, a hub, and a
+  real W5500. Waiting for the board's 5 V output to be enabled (IN-OUT
+  pads).
+- ESP32: MQTT over TLS to the broker; serial mode on the Linux and Windows
+  nodes too (share a local serial adapter as a network serial port).
 - **Home Assistant app: publish it.** Built and tested as a local app
   (repository `usb-bridge-ha`); next: prebuilt images on a registry so it
   installs from a repository URL, an icon, a test with a real Zigbee
   coordinator in Zigbee2MQTT and ZHA, and ESP32 boards found by mDNS listed
-  for pairing.
+  for pairing (the app's pairing dialog already lists what mDNS finds; the
+  app needs `host_network: true` for multicast to reach it, and a binary
+  built from this branch).
 - Coral USB accelerator test, after the remote site trial: it changes USB ID when its
   firmware loads (so the share must follow the new ID), and every detection
   is several round trips. Measure Frigate inference time on the LAN and over

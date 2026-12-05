@@ -138,6 +138,41 @@ or a normal restart tries again), and holding BOOT for 10 seconds sets the
 network back to Wi-Fi with no module, so a wrong module or wiring cannot
 lock out a board without a serial cable. **Wired is untested with a real W5500.**
 
+## Home Assistant entities (MQTT)
+
+Settings, Home Assistant: with a broker address (`mqtt://HOST:1883`, for
+example the Mosquitto broker app), a user and a password, the device
+publishes Home Assistant MQTT discovery entities and they appear under one
+device in the MQTT integration (opt in; off by default). The password is
+stored on the device like the other secrets and never shown again (the
+page only says whether one is stored; leave the field empty to keep it).
+API: `SetMqtt(on, uri, user, password)`; turning it off keeps the settings.
+
+| Entity | What |
+|---|---|
+| Link to NODE (binary sensor, connectivity) | one per paired node: connected (it connects here) or the reverse link is up |
+| DEVICE plugged in (binary sensor) | one per device plugged in or seen before |
+| DEVICE attached by (sensor) | the node using it, or nobody |
+| DEVICE mode (sensor, diagnostic) | USB/IP, or serial port with its line settings |
+| Network, IP address, Wi-Fi signal, Firmware (diagnostic) | Wi-Fi or Ethernet, the address in use, dBm, version |
+| Restart (button) | restarts the device |
+| Show pairing code (button) | makes a pairing code, which shows only on the device's own page (never in Home Assistant); refused while the page password is the default |
+
+Topics: `homeassistant/<component>/usbbridge_xxxxxx/<object>/config`
+(retained; object ids end in a short hash of the node name or device key,
+so any name fits), `usb-bridge/usbbridge_xxxxxx/state` (JSON, retained, on
+every change and every minute), `usb-bridge/usbbridge_xxxxxx/status`
+(online, or offline as the last will) and `usb-bridge/usbbridge_xxxxxx/cmd`
+(button presses; a retained message there is ignored, so it cannot restart
+the device over and over). Device names in entities stay the same while a
+device is unplugged (the product name is remembered from when it was last
+seen since the last start) and two of the same kind are told apart by
+serial number. The broker address and state show only to a logged in
+user; an address with a user or password in it is refused. Entities of a
+node or device that went while the device was off stay in Home Assistant
+until deleted there. Plain `mqtt://` only so far (no TLS to the broker).
+Memory: the lists live in PSRAM and only while MQTT is on.
+
 ## Layout
 
 | Path | What |
@@ -150,7 +185,7 @@ lock out a board without a serial cable. **Wired is untested with a real W5500.*
 | `components/ubusbhost` | the real backend on the ESP-IDF USB Host Library |
 | `components/ubserial` | serial bridge mode: the CDC ACM, CP210x, CH34x and FTDI drivers on the backend interface, and the RFC 2217 server. Portable C. |
 | `components/ubweb` | the web page and its API, captive portal DNS, password hashes (`ub_pwhash.c` is portable) |
-| `main` | the ESP app: NVS, Wi-Fi and the setup network, the W5500 wired network (`eth_mgr.c`), mDNS, light and button, update check, start (`idf_component.yml` pulls `espressif/mdns`) |
+| `main` | the ESP app: NVS, Wi-Fi and the setup network, the W5500 wired network (`eth_mgr.c`), Home Assistant over MQTT (`ha_mqtt.c`), mDNS, light and button, update check, start (`idf_component.yml` pulls `espressif/mdns`) |
 | `host` | plain CMake build of the portable parts for Linux: unit tests and `ubnode_host` |
 
 The device backend interface is `components/ubproto/include/ub_backend.h`
@@ -244,7 +279,8 @@ and `GetLocal` return the Go shapes (the ESP's extras are under `esp`);
 ESP only: `Setup(ssid, wifiPassword, pagePassword, name)`, `Login`,
 `Logout`, `SetPassword(old, new)` (new `admin` goes back to the default),
 `SetName`, `SetWifi(ssid, password)`, `ScanWifi`, `SetupMode`, `Reboot`,
-`SetNetwork(mode, module, pins)` (restarts), `SetTestDevice(count)`,
+`SetNetwork(mode, module, pins)` (restarts), `SetMqtt(on, uri, user,
+password)`, `SetTestDevice(count)`,
 `TestPlug(n, present)`, `SetAccess(key, all,
 names)` and `SetSerial(key, on, line)` (both refused while the password is
 `admin`), `SetWebCert(cert, key)`,

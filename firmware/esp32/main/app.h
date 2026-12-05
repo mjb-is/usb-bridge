@@ -47,6 +47,23 @@ int eth_parse_pins(const char *s, int pins[6]);
 int eth_check_pins(const char *s);
 const char *eth_board_label(const char *id);
 
+// ---- Home Assistant entities over MQTT discovery (ha_mqtt.c) ----
+
+typedef struct {
+    ub_node_t *node;
+    void (*net_status)(ubweb_wifi_t *out);
+    void (*show_code)(void); // the "Show pairing code" button: a code only the page shows
+    void (*restart)(void);
+} ha_cfg_t;
+// Reads the settings (NVS mqtt_on, mqtt_uri, mqtt_user, mqtt_pass) and
+// connects when on.
+void ha_mqtt_start(const ha_cfg_t *cfg);
+// Once a second from the main loop: publishes changes, applies new settings.
+void ha_mqtt_tick(void);
+// The settings changed (from the page): the next tick starts again.
+void ha_mqtt_reload(void);
+void ha_mqtt_status(char *out, size_t cap);
+
 // ---- light and button (indicator.c) ----
 
 typedef enum {
