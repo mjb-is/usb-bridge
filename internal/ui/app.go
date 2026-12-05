@@ -4,14 +4,17 @@
 package ui
 
 import (
+	"context"
 	"embed"
 	"errors"
 	"io/fs"
 	"strings"
+	"time"
 
 	"github.com/mjb-is/usb-bridge/internal/client"
 	"github.com/mjb-is/usb-bridge/internal/daemon"
 	"github.com/mjb-is/usb-bridge/internal/identity"
+	"github.com/mjb-is/usb-bridge/internal/mdns"
 	"github.com/mjb-is/usb-bridge/internal/view"
 	"github.com/mjb-is/usb-bridge/internal/wire"
 )
@@ -199,6 +202,29 @@ func connectsIn(peer string, links []daemon.LinkStatus) bool {
 		}
 	}
 	return false
+}
+
+// Found is a usb-bridge node found on the local network.
+type Found struct {
+	Name string `json:"name"`
+	Addr string `json:"addr"`
+	Role string `json:"role"`
+	Key  string `json:"key"`
+	Web  string `json:"web"`
+}
+
+// Discover lists usb-bridge nodes on the local network (mDNS, 2 seconds):
+// other machines and ESP32 boards, with the address to pair with.
+func (a *App) Discover() ([]Found, error) {
+	nodes, err := mdns.Browse(context.Background(), 2*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Found, 0, len(nodes))
+	for _, n := range nodes {
+		out = append(out, Found{Name: n.Name, Addr: n.Addr(), Role: n.Role, Key: identity.ShortFP(n.FP), Web: n.Web})
+	}
+	return out, nil
 }
 
 // Unpair forgets a peer.

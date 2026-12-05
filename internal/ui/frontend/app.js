@@ -283,6 +283,7 @@ $("btn-code").addEventListener("click", async () => {
 $("btn-pair").addEventListener("click", () => {
   modal(`<h3>Pair with a machine</h3>
     <p>Show a pairing code on the other machine first. After pairing you can use the devices it shares.</p>
+    <label>On this network</label><div id="found" class="list"><div class="sub">Looking...</div></div>
     <label for="addr">Its address</label><input id="addr" placeholder="loft-pi.local or 192.168.1.20">
     <label for="code">Pairing code</label><input id="code" placeholder="XXXX-XXXX-XXXX" autocomplete="off">
     <label class="check"><input type="checkbox" id="reverse"> Reverse connect: the other machine cannot reach this computer, so this computer connects to it and lets it use the devices shared here</label>
@@ -290,6 +291,18 @@ $("btn-pair").addEventListener("click", () => {
     () => {
       $("addr").focus();
       $("cancel").onclick = closeModal;
+      // Nodes that answer on the local network (mDNS): a click fills in the address.
+      api().Discover().then((nodes) => {
+        const f = $("found");
+        if (!f) return;
+        if (!nodes || !nodes.length) { f.innerHTML = `<div class="sub">None found (type the address below).</div>`; return; }
+        f.innerHTML = nodes.map((n, i) => `<div class="item" data-found="${i}" style="cursor:pointer">
+          <div><div class="main">${esc(n.name)}</div><div class="sub">${esc(n.addr)} · ${esc(n.role === "share" ? "shares devices" : n.role === "use" ? "uses devices" : "shares and uses")} · key ${esc(n.key)}</div></div>
+          <button class="btn secondary">Use</button></div>`).join("");
+        f.querySelectorAll("[data-found]").forEach((el) => el.addEventListener("click", () => {
+          $("addr").value = nodes[+el.dataset.found].addr; $("code").focus();
+        }));
+      }).catch(() => { const f = $("found"); if (f) f.innerHTML = `<div class="sub">Could not look (type the address below).</div>`; });
       const go = () => {
         const addr = $("addr").value.trim(), code = $("code").value.trim(), reverse = $("reverse").checked;
         if (!addr || !code) { toast("Enter both the address and the code", true); return; }
