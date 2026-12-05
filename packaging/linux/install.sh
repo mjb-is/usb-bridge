@@ -35,6 +35,19 @@ done
 case "$port" in *[!0-9]*|"") echo "bad port $port" >&2; exit 2 ;; esac
 case "$allow" in *[!0-9A-Za-z.:/,]*) echo "bad --web-allow list" >&2; exit 2 ;; esac
 
+# Installed from a .deb, .rpm or Arch package? Then the package manager owns
+# the files: update or remove it with the package manager instead.
+packaged() {
+  { command -v dpkg >/dev/null 2>&1 && dpkg -S /usr/bin/usbbridge >/dev/null 2>&1; } ||
+  { command -v rpm >/dev/null 2>&1 && rpm -qf /usr/bin/usbbridge >/dev/null 2>&1; } ||
+  { command -v pacman >/dev/null 2>&1 && pacman -Qo /usr/bin/usbbridge >/dev/null 2>&1; }
+}
+if packaged; then
+  echo "usb-bridge is installed from a package here: update or remove it with the" >&2
+  echo "package manager (apt, dnf or pacman), not with install.sh." >&2
+  exit 1
+fi
+
 case "$action" in
 install)
   # Members of this group may use the control socket (GUI, TUI, CLI without sudo).

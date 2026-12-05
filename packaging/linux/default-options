@@ -1,0 +1,7 @@
+# Options for the usb-bridge daemon (usbbridge daemon --help lists them all).
+# After a change: sudo systemctl restart usb-bridge
+#
+# Web page for a machine with no screen (HTTPS on port 8443, password admin
+# until changed on the page). Name who may open it: any, or addresses and
+# ranges such as 192.168.1.0/24,10.0.0.5. Remove the # to turn it on:
+#USBBRIDGE_OPTS=--web :8443 --web-allow 192.168.1.0/24
