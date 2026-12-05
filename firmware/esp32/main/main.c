@@ -14,6 +14,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_vfs_eventfd.h"
+#include "esp_netif_sntp.h"
 #include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -354,6 +355,10 @@ void app_main(void)
         ESP_LOGE(TAG, "the web page did not start");
     }
     mdns_announce(&node, mdns_name);
+    // The clock, for checking the web page's own certificate dates.
+    esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    sntp.wait_for_sync = false;
+    esp_netif_sntp_init(&sntp);
     ub_node_listen(&node, UB_DEFAULT_PORT);
 
     if (ssid[0] && !wifi_wait_ip(30000)) {
@@ -367,6 +372,7 @@ void app_main(void)
         wifi_status(&w);
         wifi_tick();
         ub_node_tick(&node);
+        ubweb_tick();
         check_update(w.sta_configured, w.sta_connected);
 
         // First pairing from NVS or menuconfig (before the page existed;

@@ -46,11 +46,27 @@ int ub_identity_key_der(ub_identity_t *id, uint8_t *out, size_t cap);
 int ub_identity_make_cert(ub_identity_t *id, const char *name);
 void ub_identity_free(ub_identity_t *id);
 // A certificate for the web page with the node's key: CN name, the DNS
-// names as subject alternative names (up to 8), server use only. Writes DER
-// to the start of out and its SHA-256 (what browsers show) as hex. Returns
-// the length or a negative error.
-int ub_identity_web_cert(ub_identity_t *id, const char *name, const char *const *dns, int ndns, uint8_t *out,
-                         size_t cap, char sha256_hex[65]);
+// names and IPv4 addresses as subject alternative names (8 in all), server
+// use only. Writes DER to the start of out and its SHA-256 (what browsers
+// show) as hex. Returns the length or a negative error.
+int ub_identity_web_cert(ub_identity_t *id, const char *name, const char *const *dns, int ndns,
+                         const uint8_t (*ips)[4], int nips, uint8_t *out, size_t cap, char sha256_hex[65]);
+typedef struct {
+    char subject[96];   // CN of the device's certificate
+    char issuer[96];    // CN of its issuer
+    char expires[12];   // YYYY-MM-DD
+    long long expires_epoch;
+    char sha256[65];    // of the device's certificate (what browsers show)
+} ub_cert_info_t;
+
+// Checks a certificate chain and key for the web page (PEM with the
+// terminating NUL counted in the lengths, or DER): both parse, the key
+// matches the first certificate, and it is valid at now (seconds since
+// 1970; 0 when the clock is not known: dates are then not checked).
+// Returns 0 and fills info, or -1 with a reason in err.
+int ub_check_cert_key(const uint8_t *cert, size_t cert_len, const uint8_t *key, size_t key_len, long long now,
+                      ub_cert_info_t *info, char *err, size_t errcap);
+
 // A secret derived from the node key for label (HMAC-SHA256): groups of 4
 // lower case letters and digits joined by '-' (out needs groups * 5 bytes).
 // Stays the same as long as the key does. Returns 0 or -1.

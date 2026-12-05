@@ -164,7 +164,8 @@ ESP only: `Setup(ssid, wifiPassword, pagePassword, name)`, `Login`,
 `Logout`, `SetPassword(old, new)` (new `admin` goes back to the default),
 `SetName`, `SetWifi(ssid, password)`, `ScanWifi`, `SetupMode`, `Reboot`,
 `SetTestDevice(count)`, `TestPlug(n, present)`, `SetAccess(key, all,
-names)` (refused while the password is `admin`), and `POST api/ota` with
+names)` (refused while the password is `admin`), `SetWebCert(cert, key)`,
+`ClearWebCert`, and `POST api/ota` with
 the raw image. All but `GetOverview`, `GetLocal`, `Login` and `Logout` need
 a login (`PairCode` also works for setup network clients during button
 setup mode). `GetOverview` tells a logged in user `esp.defaultPassword` and
@@ -191,10 +192,25 @@ presets written with the firmware. Changing who may use a device
 The page is served over HTTPS on port 443 with a self-signed certificate
 made at every start from the node's own P-256 key (the key the paired nodes
 pin), so there is no second key to store. The certificate names the device
-(`NAME`, `NAME.local` and `usb-bridge-xxxxxx.local`) and is valid for server
-use only. Browsers warn once, because no authority signed it; the Status tab
-shows the certificate's SHA-256 so it can be compared with what the browser
-shows.
+(`NAME`, `NAME.local` and `usb-bridge-xxxxxx.local`) and its addresses (on
+the home network and `192.168.4.1` on the setup network; it is made again
+when the address changes) and is valid for server use only. Browsers warn
+once, because no authority signed it; the Status tab shows the
+certificate's SHA-256 so it can be compared with what the browser shows.
+
+**Your own certificate** stops the warning: Settings, Web page certificate,
+paste a certificate for the device's name or address from an authority your
+computers trust (for example your own internal CA), the device's
+certificate first and then the chain, and its key, both PEM, the key without
+a password (API: `SetWebCert(certPEM, keyPEM)`, and `ClearWebCert()` to go
+back). They are checked before they are stored (both parse, the key belongs
+to the certificate, and it is in date when the clock is set; the device
+sets it by SNTP from `pool.ntp.org`), then HTTPS restarts with them within
+a second, without a reboot. They live in NVS (`web_cert`, `web_key`). If a
+stored certificate ever fails to load, the page uses the self-signed one
+and Settings says why. The page shows which certificate is in use, who
+issued it and until when. The same choice exists on the headless web page
+of the other nodes (`--web-cert`, `--web-key`).
 
 Plain HTTP on port 80 stays for two jobs only:
 

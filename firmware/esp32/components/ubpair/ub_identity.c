@@ -186,8 +186,8 @@ int ub_identity_make_cert(ub_identity_t *id, const char *name)
     return ret;
 }
 
-int ub_identity_web_cert(ub_identity_t *id, const char *name, const char *const *dns, int ndns, uint8_t *out,
-                         size_t cap, char sha256_hex[65])
+int ub_identity_web_cert(ub_identity_t *id, const char *name, const char *const *dns, int ndns,
+                         const uint8_t (*ips)[4], int nips, uint8_t *out, size_t cap, char sha256_hex[65])
 {
     static const char hex[] = "0123456789abcdef";
     mbedtls_x509write_cert w;
@@ -202,13 +202,25 @@ int ub_identity_web_cert(ub_identity_t *id, const char *name, const char *const 
     if (ndns > 8) {
         ndns = 8;
     }
-    memset(sans, 0, sizeof(sans));
-    for (int i = 0; i < ndns; i++) {
-        sans[i].node.type = MBEDTLS_X509_SAN_DNS_NAME;
-        sans[i].node.san.unstructured_name.p = (unsigned char *)dns[i];
-        sans[i].node.san.unstructured_name.len = strlen(dns[i]);
-        sans[i].next = i + 1 < ndns ? &sans[i + 1] : NULL;
+    if (nips < 0 || ndns + nips > 8) {
+        nips = 8 - ndns;
     }
+    memset(sans, 0, sizeof(sans));
+    int ns = 0;
+    for (int i = 0; i < ndns; i++, ns++) {
+        sans[ns].node.type = MBEDTLS_X509_SAN_DNS_NAME;
+        sans[ns].node.san.unstructured_name.p = (unsigned char *)dns[i];
+        sans[ns].node.san.unstructured_name.len = strlen(dns[i]);
+    }
+    for (int i = 0; i < nips; i++, ns++) {
+        sans[ns].node.type = MBEDTLS_X509_SAN_IP_ADDRESS;
+        sans[ns].node.san.unstructured_name.p = (unsigned char *)ips[i];
+        sans[ns].node.san.unstructured_name.len = 4;
+    }
+    for (int i = 0; i + 1 < ns; i++) {
+        sans[i].next = &sans[i + 1];
+    }
+    ndns = ns; // used below as "any SAN at all"
     if (ret == 0) {
         mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3);
         mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
@@ -258,6 +270,83 @@ int ub_identity_web_cert(ub_identity_t *id, const char *name, const char *const 
     }
     mbedtls_x509write_crt_free(&w);
     return ret; // length (>0) or a negative error
+}
+
+static long long days_from_civil(int y, int m, int d)
+{
+    y -= m <= 2;
+    long long era = (y >= 0 ? y : y - 399) / 400;
+    long long yoe = y - era * 400;
+    long long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+static long long x509_epoch(const mbedtls_x509_time *t)
+{
+    return days_from_civil(t->year, t->mon, t->day) * 86400LL + t->hour * 3600 + t->min * 60 + t->sec;
+}
+
+static void cn_of(const mbedtls_x509_name *n, char *out, size_t cap)
+{
+    out[0] = 0;
+    for (; n; n = n->next) {
+        if (MBEDTLS_OID_CMP(MBEDTLS_OID_AT_CN, &n->oid) == 0) {
+            snprintf(out, cap, "%.*s", (int)n->val.len, (const char *)n->val.p);
+            return;
+        }
+    }
+}
+
+int ub_check_cert_key(const uint8_t *cert, size_t cert_len, const uint8_t *key, size_t key_len, long long now,
+                      ub_cert_info_t *info, char *err, size_t errcap)
+{
+    memset(info, 0, sizeof(*info));
+    mbedtls_x509_crt crt;
+    mbedtls_pk_context pk;
+    mbedtls_x509_crt_init(&crt);
+    mbedtls_pk_init(&pk);
+    int rc = -1;
+    if (mbedtls_x509_crt_parse(&crt, cert, cert_len) != 0) {
+        snprintf(err, errcap, "the certificate does not parse (PEM, the device's certificate first, then its chain)");
+        goto out;
+    }
+    if (mbedtls_pk_parse_key(&pk, key, key_len, NULL, 0, ub_rng, NULL) != 0) {
+        snprintf(err, errcap, "the key does not parse (PEM, without a password)");
+        goto out;
+    }
+    if (mbedtls_pk_check_pair(&crt.pk, &pk, ub_rng, NULL) != 0) {
+        snprintf(err, errcap, "the key does not belong to the certificate");
+        goto out;
+    }
+    long long from = x509_epoch(&crt.valid_from), to = x509_epoch(&crt.valid_to);
+    if (now > 0 && now > to) {
+        snprintf(err, errcap, "the certificate has expired (%04d-%02d-%02d)", crt.valid_to.year, crt.valid_to.mon,
+                 crt.valid_to.day);
+        goto out;
+    }
+    if (now > 0 && now + 86400 < from) {
+        snprintf(err, errcap, "the certificate is not valid yet");
+        goto out;
+    }
+    cn_of(&crt.subject, info->subject, sizeof(info->subject));
+    cn_of(&crt.issuer, info->issuer, sizeof(info->issuer));
+    snprintf(info->expires, sizeof(info->expires), "%04d-%02d-%02d", crt.valid_to.year, crt.valid_to.mon,
+             crt.valid_to.day);
+    info->expires_epoch = to;
+    uint8_t sum[32];
+    static const char hex[] = "0123456789abcdef";
+    mbedtls_sha256(crt.raw.p, crt.raw.len, sum, 0);
+    for (int i = 0; i < 32; i++) {
+        info->sha256[2 * i] = hex[sum[i] >> 4];
+        info->sha256[2 * i + 1] = hex[sum[i] & 15];
+    }
+    info->sha256[64] = 0;
+    rc = 0;
+out:
+    mbedtls_x509_crt_free(&crt);
+    mbedtls_pk_free(&pk);
+    return rc;
 }
 
 int ub_identity_secret(ub_identity_t *id, const char *label, char *out, int groups)

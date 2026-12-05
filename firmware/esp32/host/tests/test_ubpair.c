@@ -138,7 +138,8 @@ static void test_identity(void)
     uint8_t wc[1024];
     char sha[65];
     const char *names[] = {"espfake", "espfake.local", "usb-bridge-a1b2c3.local"};
-    int wl = ub_identity_web_cert(&id, "espfake", names, 3, wc, sizeof(wc), sha);
+    const uint8_t ips[2][4] = {{192, 168, 0, 85}, {192, 168, 4, 1}};
+    int wl = ub_identity_web_cert(&id, "espfake", names, 3, ips, 2, wc, sizeof(wc), sha);
     CHECK(wl > 0);
     CHECK_EQ(strlen(sha), 64);
     mbedtls_x509_crt wcrt;
@@ -152,8 +153,42 @@ static void test_identity(void)
         sans++;
         found_local |= s->buf.len == strlen("espfake.local") && memcmp(s->buf.p, "espfake.local", s->buf.len) == 0;
     }
-    CHECK_EQ(sans, 3);
+    CHECK_EQ(sans, 5);
     CHECK(found_local);
+    // The IP addresses parse back as IP SANs.
+    int found_ip = 0;
+    for (mbedtls_x509_sequence *s = &wcrt.subject_alt_names; s && s->buf.p; s = s->next) {
+        mbedtls_x509_subject_alternative_name san;
+        if (mbedtls_x509_parse_subject_alt_name(&s->buf, &san) == 0) {
+            if (san.type == MBEDTLS_X509_SAN_IP_ADDRESS && san.san.unstructured_name.len == 4 &&
+                memcmp(san.san.unstructured_name.p, ips[0], 4) == 0) {
+                found_ip = 1;
+            }
+            mbedtls_x509_free_subject_alt_name(&san);
+        }
+    }
+    CHECK(found_ip);
+
+    // Checking a certificate and key for the page.
+    uint8_t kder[256];
+    int kl = ub_identity_key_der(&id, kder, sizeof(kder));
+    ub_cert_info_t ci;
+    char cerr[160];
+    CHECK_EQ(ub_check_cert_key(wc, (size_t)wl, kder, (size_t)kl, 1767225600LL /* 2026 */, &ci, cerr, sizeof(cerr)), 0);
+    CHECK_STR(ci.subject, "espfake");
+    CHECK_STR(ci.expires, "2049-12-31");
+    CHECK_STR(ci.sha256, sha);
+    CHECK_EQ(ub_check_cert_key(wc, (size_t)wl, kder, (size_t)kl, 0, &ci, cerr, sizeof(cerr)), 0); // clock unknown
+    CHECK_EQ(ub_check_cert_key(wc, (size_t)wl, kder, (size_t)kl, 2556144000LL /* 2051 */, &ci, cerr, sizeof(cerr)), -1);
+    CHECK(strstr(cerr, "expired") != NULL);
+    ub_identity_t other;
+    CHECK_EQ(ub_identity_generate(&other), 0);
+    uint8_t oder[256];
+    int ol = ub_identity_key_der(&other, oder, sizeof(oder));
+    CHECK_EQ(ub_check_cert_key(wc, (size_t)wl, oder, (size_t)ol, 0, &ci, cerr, sizeof(cerr)), -1);
+    CHECK(strstr(cerr, "does not belong") != NULL);
+    CHECK_EQ(ub_check_cert_key((const uint8_t *)"junk", 5, kder, (size_t)kl, 0, &ci, cerr, sizeof(cerr)), -1);
+    ub_identity_free(&other);
     mbedtls_x509_crt_free(&wcrt);
 
     ub_identity_free(&id2);

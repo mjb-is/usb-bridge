@@ -57,6 +57,11 @@ typedef struct {
 // over plain HTTP as the fallback), else -1.
 int ubweb_start(const ubweb_config_t *cfg);
 
+// Once a second from the main loop: restarts HTTPS when its certificate
+// changed (SetWebCert, ClearWebCert) or the device's address changed (the
+// self-signed certificate names it).
+void ubweb_tick(void);
+
 // 1 once the page's API has answered a request since the start (the update
 // check waits for it before keeping new firmware).
 int ubweb_answered(void);

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "esp_app_desc.h"
@@ -33,7 +34,7 @@ static ubweb_config_t cfg;
 #define MIN_PASSWORD 8
 #define SESSIONS 4
 #define SESSION_IDLE_S (24 * 3600)
-#define MAX_BODY 4096
+#define MAX_BODY 12288 // SetWebCert carries a certificate chain and key
 
 // ---- settings in NVS ----
 
@@ -130,6 +131,14 @@ static char cookie_hdr[2][160];
 static volatile int answered;
 static int https_up;
 static char cert_sha[65];
+#define KEY_WEB_CERT "web_cert"
+#define KEY_WEB_KEY "web_key"
+#define MAX_CERT_PEM 8192
+static int cert_own;                 // the user's own certificate is in use
+static ub_cert_info_t cert_info;     // of the certificate in use
+static char own_error[160];          // why a stored certificate was not used
+static volatile int reload_wanted;   // ubweb_tick restarts HTTPS
+static long long clock_now(void);
 
 #define HTTPS_PORT 443
 
@@ -494,6 +503,13 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     cJSON_AddBoolToObject(e, "https", is_tls(r));
     cJSON_AddBoolToObject(e, "httpsUp", https_up);
     cJSON_AddStringToObject(e, "certSHA256", cert_sha);
+    cJSON *ce = cJSON_AddObjectToObject(e, "cert");
+    cJSON_AddBoolToObject(ce, "own", cert_own);
+    cJSON_AddStringToObject(ce, "subject", cert_info.subject);
+    cJSON_AddStringToObject(ce, "issuer", cert_info.issuer);
+    cJSON_AddStringToObject(ce, "expires", cert_info.expires);
+    cJSON_AddStringToObject(ce, "problem", own_error);
+    cJSON_AddBoolToObject(ce, "clockSet", clock_now() != 0);
     if (cfg.mdns_name) {
         cJSON_AddStringToObject(e, "mdnsName", cfg.mdns_name);
     }
@@ -930,6 +946,64 @@ static esp_err_t m_test_plug(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+static int nvs_put_blob(const char *key, const void *v, size_t n)
+{
+    nvs_handle_t h;
+    if (nvs_open(UBWEB_NVS, NVS_READWRITE, &h) != ESP_OK) {
+        return -1;
+    }
+    esp_err_t e = v ? nvs_set_blob(h, key, v, n) : nvs_erase_key(h, key);
+    if (e == ESP_ERR_NVS_NOT_FOUND) {
+        e = ESP_OK;
+    }
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK ? 0 : -1;
+}
+
+// SetWebCert [certPEM, keyPEM]: the page's own certificate (the device's
+// certificate first, then the chain) and its key, checked before they are
+// stored. HTTPS restarts with it a moment later.
+static esp_err_t m_set_web_cert(httpd_req_t *r, cJSON *args)
+{
+    const char *c = arg_str(args, 0), *k = arg_str(args, 1);
+    if (!c || !k || !c[0] || !k[0]) {
+        return reply_error(r, "SetWebCert takes the certificate and the key, both PEM");
+    }
+    size_t cl = strlen(c) + 1, kl = strlen(k) + 1; // PEM parsing counts the NUL
+    if (cl > MAX_CERT_PEM || kl > 4096) {
+        return reply_error(r, "the certificate or key is too long");
+    }
+    ub_cert_info_t ci;
+    char err[160];
+    if (ub_check_cert_key((const uint8_t *)c, cl, (const uint8_t *)k, kl, clock_now(), &ci, err, sizeof(err)) != 0) {
+        return reply_error(r, err);
+    }
+    if (nvs_put_blob(KEY_WEB_CERT, c, cl) != 0 || nvs_put_blob(KEY_WEB_KEY, k, kl) != 0) {
+        return reply_error(r, "storing the certificate failed");
+    }
+    UB_LOGI("web: own certificate stored: %s (%s, until %s)", ci.subject, ci.issuer, ci.expires);
+    reload_wanted = 1;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "subject", ci.subject);
+    cJSON_AddStringToObject(o, "issuer", ci.issuer);
+    cJSON_AddStringToObject(o, "expires", ci.expires);
+    cJSON_AddStringToObject(o, "sha256", ci.sha256);
+    return reply_result(r, o);
+}
+
+// ClearWebCert: back to the self-signed certificate.
+static esp_err_t m_clear_web_cert(httpd_req_t *r, cJSON *args)
+{
+    if (nvs_put_blob(KEY_WEB_CERT, NULL, 0) != 0 || nvs_put_blob(KEY_WEB_KEY, NULL, 0) != 0) {
+        return reply_error(r, "removing the certificate failed");
+    }
+    reload_wanted = 1;
+    return reply_result(r, NULL);
+}
+
 static esp_err_t m_reboot(httpd_req_t *r, cJSON *args)
 {
     ubweb_restart_later(1000);
@@ -960,6 +1034,8 @@ static const method_t methods[] = {
     {"SetupMode", 0, AUTH, m_setup_mode},
     {"Reboot", 0, AUTH, m_reboot},
     {"SetTestDevice", 1, AUTH, m_set_test},
+    {"SetWebCert", 2, AUTH, m_set_web_cert},
+    {"ClearWebCert", 0, AUTH, m_clear_web_cert},
     {"TestPlug", 2, AUTH, m_test_plug},
 };
 
@@ -1209,33 +1285,57 @@ static void register_all(httpd_handle_t srv)
     httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, not_found);
 }
 
-// HTTPS with a certificate for the node key. The key and certificate stay
-// in memory (esp_https_server keeps pointers to them).
-static int start_https(void)
+// ---- the HTTPS certificate: the user's own (NVS), else self-signed ----
+
+#define AP_IP_BYTES {192, 168, 4, 1}
+
+static httpd_handle_t https_srv;
+static uint8_t *own_cert, *own_key; // in use while HTTPS runs with them
+static uint32_t cert_ip;             // the station address the self-signed one names
+
+// Seconds since 1970, or 0 while the clock is not set (no SNTP answer yet).
+static long long clock_now(void)
 {
-    static uint8_t cert[1024], key[256];
-    ub_node_t *n = cfg.node;
-    char local[UB_NAME_MAX + 8];
-    snprintf(local, sizeof(local), "%s.local", n->name);
-    const char *dns[4];
-    int nd = 0;
-    dns[nd++] = n->name;
-    dns[nd++] = local;
-    if (cfg.mdns_name && cfg.mdns_name[0]) {
-        dns[nd++] = cfg.mdns_name;
+    time_t t = time(NULL);
+    return t > 1735689600 ? (long long)t : 0; // after 2025-01-01
+}
+
+static uint8_t *nvs_blob(const char *key, size_t *len)
+{
+    nvs_handle_t h;
+    *len = 0;
+    if (nvs_open(UBWEB_NVS, NVS_READONLY, &h) != ESP_OK) {
+        return NULL;
     }
-    int cl = ub_identity_web_cert(&n->id, n->name, dns, nd, cert, sizeof(cert), cert_sha);
-    int kl = ub_identity_key_der(&n->id, key, sizeof(key));
-    if (cl <= 0 || kl <= 0) {
-        UB_LOGE("web: cannot make the HTTPS certificate (%d, %d)", cl, kl);
-        cert_sha[0] = 0;
-        return -1;
+    uint8_t *b = NULL;
+    size_t n = 0;
+    if (nvs_get_blob(h, key, NULL, &n) == ESP_OK && n > 0 && (b = malloc(n)) != NULL &&
+        nvs_get_blob(h, key, b, &n) != ESP_OK) {
+        free(b);
+        b = NULL;
     }
+    nvs_close(h);
+    *len = b ? n : 0;
+    return b;
+}
+
+static void free_own(void)
+{
+    if (own_key) {
+        memset(own_key, 0, strlen((char *)own_key));
+    }
+    free(own_cert);
+    free(own_key);
+    own_cert = own_key = NULL;
+}
+
+static int start_https_with(const uint8_t *cert, size_t cl, const uint8_t *key, size_t kl)
+{
     httpd_ssl_config_t sc = HTTPD_SSL_CONFIG_DEFAULT();
     sc.servercert = cert;
-    sc.servercert_len = (size_t)cl;
+    sc.servercert_len = cl;
     sc.prvtkey_pem = key; // DER works too: mbedTLS tells them apart
-    sc.prvtkey_len = (size_t)kl;
+    sc.prvtkey_len = kl;
     sc.port_secure = HTTPS_PORT;
     sc.httpd.stack_size = 16384; // TLS handshakes, and Pair runs one more on this task
     sc.httpd.max_open_sockets = 4;
@@ -1250,8 +1350,103 @@ static int start_https(void)
         return -1;
     }
     register_all(srv);
-    UB_LOGI("web: page on https port %d, certificate SHA-256 %s", HTTPS_PORT, cert_sha);
+    https_srv = srv;
     return 0;
+}
+
+// Starts HTTPS: with the stored certificate when it is good, else with a
+// self-signed one made from the node key, naming the device, its .local
+// names, its address on the network and the setup network's.
+static int start_https(void)
+{
+    own_error[0] = 0;
+    size_t cl = 0, kl = 0;
+    uint8_t *c = nvs_blob(KEY_WEB_CERT, &cl), *k = nvs_blob(KEY_WEB_KEY, &kl);
+    if (c && k) {
+        ub_cert_info_t ci;
+        if (ub_check_cert_key(c, cl, k, kl, clock_now(), &ci, own_error, sizeof(own_error)) == 0 &&
+            start_https_with(c, cl, k, kl) == 0) {
+            own_cert = c;
+            own_key = k;
+            cert_own = 1;
+            cert_info = ci;
+            snprintf(cert_sha, sizeof(cert_sha), "%s", ci.sha256);
+            UB_LOGI("web: page on https port %d with its own certificate %s (%s, until %s)", HTTPS_PORT, ci.subject,
+                    ci.issuer, ci.expires);
+            return 0;
+        }
+        if (!own_error[0]) {
+            snprintf(own_error, sizeof(own_error), "HTTPS did not start with it");
+        }
+        UB_LOGW("web: the stored certificate is not used (%s): self-signed instead", own_error);
+    }
+    if (k) {
+        memset(k, 0, kl);
+    }
+    free(c);
+    free(k);
+    cert_own = 0;
+
+    static uint8_t cert[1200], key[256];
+    ub_node_t *n = cfg.node;
+    char local[UB_NAME_MAX + 8];
+    snprintf(local, sizeof(local), "%s.local", n->name);
+    const char *dns[4];
+    int nd = 0;
+    dns[nd++] = n->name;
+    dns[nd++] = local;
+    if (cfg.mdns_name && cfg.mdns_name[0]) {
+        dns[nd++] = cfg.mdns_name;
+    }
+    uint8_t ips[2][4] = {{0}, AP_IP_BYTES};
+    int ni = 0;
+    cert_ip = netif_addr("WIFI_STA_DEF");
+    if (cert_ip) {
+        memcpy(ips[0], &cert_ip, 4); // network byte order, as the SAN wants
+        ni = 2;
+    } else {
+        memcpy(ips[0], ips[1], 4);
+        ni = 1;
+    }
+    int len = ub_identity_web_cert(&n->id, n->name, dns, nd, (const uint8_t (*)[4])ips, ni, cert, sizeof(cert),
+                                   cert_sha);
+    int klen = ub_identity_key_der(&n->id, key, sizeof(key));
+    if (len <= 0 || klen <= 0) {
+        UB_LOGE("web: cannot make the HTTPS certificate (%d, %d)", len, klen);
+        cert_sha[0] = 0;
+        return -1;
+    }
+    memset(&cert_info, 0, sizeof(cert_info));
+    snprintf(cert_info.subject, sizeof(cert_info.subject), "%s", n->name);
+    snprintf(cert_info.issuer, sizeof(cert_info.issuer), "itself (self-signed)");
+    snprintf(cert_info.expires, sizeof(cert_info.expires), "2049-12-31");
+    snprintf(cert_info.sha256, sizeof(cert_info.sha256), "%s", cert_sha);
+    if (start_https_with(cert, (size_t)len, key, (size_t)klen) != 0) {
+        return -1;
+    }
+    UB_LOGI("web: page on https port %d, self-signed certificate SHA-256 %s", HTTPS_PORT, cert_sha);
+    return 0;
+}
+
+void ubweb_tick(void)
+{
+    uint32_t ip = netif_addr("WIFI_STA_DEF");
+    int moved = !cert_own && https_up && ip != 0 && ip != cert_ip;
+    if (!reload_wanted && !moved) {
+        return;
+    }
+    reload_wanted = 0;
+    if (moved) {
+        UB_LOGI("web: address changed: new self-signed certificate");
+    }
+    if (https_srv) {
+        httpd_ssl_stop(https_srv);
+        https_srv = NULL;
+    }
+    free_own();
+    // Should HTTPS not come back, plain HTTP serves the page everywhere
+    // (https_up 0), so the next update still gets in.
+    https_up = start_https() == 0;
 }
 
 int ubweb_start(const ubweb_config_t *c)
