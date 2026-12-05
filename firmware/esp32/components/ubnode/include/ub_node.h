@@ -1,5 +1,7 @@
-// The usb-bridge node as the ESP32 runs it: one identity, one paired peer
-// reached by reverse connect, one shared device from a device backend.
+// The usb-bridge node as the ESP32 runs it: one identity, up to
+// UB_MAX_PEERS paired peers (each reached by reverse connect or connecting
+// in), the devices of a device backend, each used by one peer at a time and
+// limited to chosen peers if wanted.
 // Portable: BSD sockets, pthreads and eventfd, so the same code runs on the
 // ESP32-S3 (lwIP, FreeRTOS pthreads) and on Linux for tests against a real
 // Go node.
@@ -28,7 +30,7 @@ typedef struct {
     void *ctx;
 } ub_store_t;
 
-// The one paired peer. Paired from here (ub_node_pair): host and port set,
+// A paired peer. Paired from here (ub_node_pair): host and port set,
 // reverse on, this node connects out. Paired from there (the peer used a
 // code this node issued): no host, reverse off, the peer connects in.
 typedef struct {
@@ -39,12 +41,14 @@ typedef struct {
     int reverse;
 } ub_peer_t;
 
+#define UB_MAX_PEERS 4
+
 // Incoming connections being set up at once (handshake and hello), and the
 // time they get (Go preAuthTimeout).
 #define UB_MAX_PREAUTH 2
 #define UB_PREAUTH_TIMEOUT_S 10
 
-// Idle connections kept open to the peer (Go standbySlots).
+// Idle connections kept open to each reverse peer (Go standbySlots).
 #define UB_STANDBY_SLOTS 2
 // Requests served at once: device sessions (one per device) plus lists.
 // Each runs on its own thread, so this also bounds stack memory.
@@ -61,6 +65,23 @@ typedef struct {
 #endif
 #endif
 
+// A peer slot: the peer and the state of its reverse connect.
+typedef struct {
+    int used;
+    unsigned gen;        // changes whenever the slot gets a different peer
+    ub_peer_t p;
+    int idle;            // idle offered connections to it now
+    char last_err[160];
+    ub_tls_t *slot_conn[UB_STANDBY_SLOTS];
+} ub_peer_slot_t;
+
+// Which peers may use a device (by key). No entry: every paired peer.
+typedef struct {
+    char key[128];
+    int n;
+    char fp[UB_MAX_PEERS][UB_FP_LEN];
+} ub_access_t;
+
 typedef struct ub_node {
     char name[UB_NAME_MAX + 1];
     ub_identity_t id;
@@ -69,16 +90,16 @@ typedef struct ub_node {
 
     pthread_mutex_t lock;
     pthread_cond_t cond;
-    ub_peer_t peer;
-    int have_peer;
+    ub_peer_slot_t peers[UB_MAX_PEERS];
+    int npeers;
+    ub_access_t access[UB_MAX_KNOWN];
+    int naccess;
     char known[UB_MAX_KNOWN][128]; // keys of devices seen, newest last
     int nknown;
+    int known_dirty;     // known changed, not stored yet (ub_node_tick)
     int running;
-    int idle;            // idle offered connections now
     int serving;         // requests being served
-    char last_err[160];
     struct ub_active *active; // sessions holding devices (one per busid)
-    ub_tls_t *slot_conn[UB_STANDBY_SLOTS];
 
     ub_codes_t codes;    // pairing codes this node issues
     int listen_fd;       // -1 when not listening
@@ -87,16 +108,30 @@ typedef struct ub_node {
 } ub_node_t;
 
 // Loads the identity (creating and storing a key on first start), builds
-// the certificate for name, and loads the stored peer.
+// the certificate for name, and loads the stored peers (a single peer
+// stored by older firmware moves to the list) and device access.
 int ub_node_init(ub_node_t *n, const char *name, ub_store_t store, ub_backend_t *backend);
 
 // Pairs with the node at addr ("host", "host:port" or "[v6]:port") using a
-// code it issued; with reverse, stores the peer for reverse connect.
-// Returns 0 or -1 with a reason in err.
-int ub_node_pair(ub_node_t *n, const char *addr, const char *code, int reverse, char *err, size_t errcap);
+// code it issued; with reverse, stores the peer for reverse connect. The
+// same peer again updates its entry; a new one needs a free place (up to
+// UB_MAX_PEERS). peer_name (may be NULL) gets the peer's name. Returns 0 or
+// -1 with a reason in err.
+int ub_node_pair(ub_node_t *n, const char *addr, const char *code, int reverse, char *err, size_t errcap,
+                 char peer_name[UB_NAME_MAX + 1]);
 
-// Forgets the peer.
-int ub_node_unpair(ub_node_t *n);
+// Forgets the peer called name (any case): ends its connections and
+// sessions and takes it out of device access lists. 0, or -1 when there is
+// no such peer.
+int ub_node_unpair(ub_node_t *n, const char *name);
+
+// Limits device key to the peers named (all: every paired peer, the
+// default). Returns 0, or -1 with a reason in err (unknown name, full).
+int ub_node_set_access(ub_node_t *n, const char *key, int all, const char *const *names, int nnames, char *err,
+                       size_t errcap);
+// Who may use key: returns 1 for every peer, else 0 and the names of the
+// allowed peers in names (up to UB_MAX_PEERS).
+int ub_node_get_access(ub_node_t *n, const char *key, char names[UB_MAX_PEERS][UB_NAME_MAX + 1], int *nnames);
 
 // Issues a pairing code for a peer to pair with this node ("usbbridge pair
 // THIS-HOST CODE" there); needs ub_node_listen. Returns 0 or -1.
@@ -111,23 +146,34 @@ int ub_node_start(ub_node_t *n);
 int ub_node_listen(ub_node_t *n, int port);
 // Stops the slots and ends sessions (best effort, for tests and shutdown).
 void ub_node_stop(ub_node_t *n);
+// Stores what changed in the background (keys of devices seen). Call
+// about once a second from a thread that may write flash (the main loop):
+// request threads run on PSRAM stacks on the ESP and never write flash.
+void ub_node_tick(ub_node_t *n);
 
 typedef struct {
-    int have_peer;
-    ub_peer_t peer;
-    int idle;
+    ub_peer_t p;
+    int idle;            // waiting reverse connections
+    char last_err[160];  // of its reverse connect, empty while connected
+    int using;           // devices it has attached now
+} ub_peer_status_t;
+
+typedef struct {
+    int npeers;
+    ub_peer_status_t peers[UB_MAX_PEERS];
+    int idle;            // over all peers
     int serving;
     int session_active;  // devices in use
-    char in_use[UB_BACKEND_MAX_DEVICES][32]; // their busids
-    char last_err[160];
+    char in_use[UB_BACKEND_MAX_DEVICES][32];               // their busids
+    char in_use_by[UB_BACKEND_MAX_DEVICES][UB_NAME_MAX + 1]; // and who
     int listen_port;     // 0 when not listening
     int code_valid_s;    // seconds left on the active pairing code, or 0
     char code[UB_CODE_DISPLAY];
 } ub_node_status_t;
 void ub_node_status(ub_node_t *n, ub_node_status_t *st);
 
-// 1 when busid is attached by the peer now.
-int ub_node_in_use(const ub_node_status_t *st, const char *busid);
+// The name of the peer that has busid attached now, or NULL.
+const char *ub_node_in_use(const ub_node_status_t *st, const char *busid);
 
 // Keys of devices seen but not plugged in now (for the page). Returns how
 // many were written (up to max).

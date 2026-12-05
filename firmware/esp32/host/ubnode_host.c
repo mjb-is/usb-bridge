@@ -4,7 +4,8 @@
 //   ubnode_host --dir DIR --name NAME pair HOST[:PORT] CODE
 //   ubnode_host --dir DIR --name NAME run [--seconds N] [--listen PORT [--code]]
 //     (--code prints a pairing code for "usbbridge pair HOST:PORT CODE")
-//   ubnode_host --dir DIR --name NAME fp
+//   ubnode_host --dir DIR --name NAME fp | peers | unpair NAME
+//   ubnode_host --dir DIR --name NAME access KEY all|NAME...
 //
 // DIR holds the node key and the paired peer, one file per key (what the
 // ESP keeps in NVS).
@@ -83,7 +84,8 @@ static void on_signal(int sig)
 static int usage(void)
 {
     fprintf(stderr, "usage: ubnode_host [--dir DIR] [--name NAME] [--fakes N] [--debug] pair HOST[:PORT] CODE |\n"
-                    "       run [--seconds N] [--listen PORT [--code]] | fp\n");
+                    "       run [--seconds N] [--listen PORT [--code]] | fp | peers | unpair NAME |\n"
+                    "       access KEY all|NAME...\n");
     return 2;
 }
 
@@ -128,12 +130,38 @@ int main(int argc, char **argv)
         if (i + 2 >= argc) {
             return usage();
         }
-        char err[256];
-        if (ub_node_pair(&node, argv[i + 1], argv[i + 2], 1, err, sizeof(err)) != 0) {
+        char err[256], pname[UB_NAME_MAX + 1];
+        if (ub_node_pair(&node, argv[i + 1], argv[i + 2], 1, err, sizeof(err), pname) != 0) {
             fprintf(stderr, "pairing failed: %s\n", err);
             return 1;
         }
-        printf("paired with %s\n", node.peer.name);
+        printf("paired with %s\n", pname);
+        return 0;
+    }
+    if (strcmp(cmd, "peers") == 0) {
+        static ub_node_status_t st;
+        ub_node_status(&node, &st);
+        for (int k = 0; k < st.npeers; k++) {
+            printf("%s %s %s:%d reverse=%d\n", st.peers[k].p.name, st.peers[k].p.fp, st.peers[k].p.host,
+                   st.peers[k].p.port, st.peers[k].p.reverse);
+        }
+        return 0;
+    }
+    if (strcmp(cmd, "unpair") == 0) {
+        return i + 1 < argc && ub_node_unpair(&node, argv[i + 1]) == 0 ? 0 : 1;
+    }
+    if (strcmp(cmd, "access") == 0) {
+        // access KEY all | access KEY NAME...
+        if (i + 2 >= argc) {
+            return usage();
+        }
+        char err[160];
+        int all = strcmp(argv[i + 2], "all") == 0;
+        if (ub_node_set_access(&node, argv[i + 1], all, (const char *const *)&argv[i + 2], all ? 0 : argc - i - 2,
+                               err, sizeof(err)) != 0) {
+            fprintf(stderr, "%s\n", err);
+            return 1;
+        }
         return 0;
     }
     if (strcmp(cmd, "run") == 0) {
@@ -168,11 +196,11 @@ int main(int argc, char **argv)
             printf("Pairing code: %s (valid %d s)\n", c, valid);
             fflush(stdout);
         }
-        UB_LOGI("running; reverse connect to %s:%d (SIGUSR1 unplugs or plugs the fake device)", node.peer.host,
-                node.peer.port);
+        UB_LOGI("running with %d peers (SIGUSR1 unplugs or plugs the fake device)", node.npeers);
         int present = 1, present2 = 1;
         for (int t = 0; !stop && (seconds == 0 || t < seconds); t++) {
             sleep(1);
+            ub_node_tick(&node);
             if (toggle_plug) {
                 toggle_plug = 0;
                 present = !present;
@@ -186,10 +214,10 @@ int main(int argc, char **argv)
                 UB_LOGI("fake device 1-2 %s", present2 ? "plugged in" : "unplugged");
             }
             if (t % 10 == 9) {
-                ub_node_status_t st;
+                static ub_node_status_t st;
                 ub_node_status(&node, &st);
-                UB_LOGI("status: idle %d, serving %d, session %s%s%s", st.idle, st.serving,
-                        st.session_active ? "active" : "none", st.last_err[0] ? ", last error: " : "", st.last_err);
+                UB_LOGI("status: %d peers, idle %d, serving %d, %d sessions", st.npeers, st.idle, st.serving,
+                        st.session_active);
             }
         }
         ub_node_stop(&node);

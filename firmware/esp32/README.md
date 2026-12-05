@@ -1,17 +1,20 @@
 # usb-bridge on the ESP32-S3
 
 Firmware that turns an ESP32-S3 (N16R8: 16 MB flash, 8 MB octal PSRAM)
-into a usb-bridge **sharing node**: a full speed USB stick (Zigbee, Z-Wave,
-serial) plugged into the S3's OTG port is shared to one paired usb-bridge
-node (Linux, Windows or the Home Assistant app), which attaches it with its
-normal USB/IP client. Either the ESP connects out (reverse connect, so only
-the other node needs to be reachable), or the other node connects to the
-ESP's listener on port 3241.
+into a usb-bridge **sharing node**: full speed USB sticks (Zigbee, Z-Wave,
+serial) plugged into the S3's OTG port, directly or through a simple hub,
+are shared to up to 4 paired usb-bridge nodes (Linux, Windows or the Home
+Assistant app), which attach them with their normal USB/IP client. Each
+device is used by one node at a time and can be limited to chosen nodes.
+For each node, either the ESP connects out (reverse connect, so only the
+other node needs to be reachable), or the other node connects to the ESP's
+listener on port 3241.
 
-Status: second stage. On the board (fake device): Wi-Fi, pairing both ways,
-reverse connect and incoming connections, attach through vhci-hcd, serial
-loopback, the web page, firmware update with rollback. The USB host backend
-compiles but has not met a real stick yet.
+Status: second stage. On the board (test devices): Wi-Fi, pairing both
+ways, several peers, reverse connect and incoming connections, attach
+through vhci-hcd, serial loopback, the HTTPS web page, firmware update with
+rollback. The USB host backend has seen hubs and enumerated real devices,
+but no real stick has been attached through it yet.
 
 ## What works on the ESP32
 
@@ -121,6 +124,14 @@ the link through one (see Throughput).
    * **The node connects to this device**: press "Show a pairing code" and
      run the command shown (`usbbridge pair ESP-ADDRESS CODE`) on the node.
 5. On the node: `usbbridge remote NAME`, `usbbridge attach NAME KEY`.
+6. Repeat 4 for more nodes, up to 4. Each USB device is used by one node at
+   a time: another node that asks for it gets "in use by NAME" and waits.
+   Under Status, "Who may use it" limits a device to chosen nodes (others
+   do not see it); the default is every paired node.
+
+Firmware from before several peers kept one paired node in NVS key `peer`;
+it moves to the list (`peers`) on the first start, so that pairing keeps
+working without pairing again.
 
 If the stored network cannot be joined within 30 seconds after a start, the
 setup network comes up as well (and goes again once the device is on the
@@ -134,10 +145,11 @@ first pairing; the code is erased after one try) or in menuconfig.
 
 The page has tabs (the URL hash keeps the tab across refresh and back):
 **Status** (readable without logging in: name, address, Wi-Fi network and
-signal, firmware and slot, key, the setup network, the shared device and
-whether it is attached, the paired node with its key and connection state,
-and Forget when logged in), **Pairing** (both ways), **Settings** (rename,
-Wi-Fi, open the setup network for 10 minutes, page password) and
+signal, firmware and slot, key and certificate, the setup network, the
+shared devices with who uses them and who may, the paired nodes with their
+keys and connection state; logged in also Forget and "Who may use it"),
+**Pairing** (the paired nodes, and pairing both ways), **Settings** (rename,
+Wi-Fi, the setup network and its password, test devices, page password) and
 **Firmware** (update, restart). Logged out there are Status and **Log in**;
 during button setup mode the pairing code shows on Status to devices on the
 setup network. The header button cycles the theme (Auto follows the
@@ -151,7 +163,8 @@ and `GetLocal` return the Go shapes (the ESP's extras are under `esp`);
 ESP only: `Setup(ssid, wifiPassword, pagePassword, name)`, `Login`,
 `Logout`, `SetPassword(old, new)` (new `admin` goes back to the default),
 `SetName`, `SetWifi(ssid, password)`, `ScanWifi`, `SetupMode`, `Reboot`,
-`SetTestDevice(count)`, `TestPlug(n, present)`, and `POST api/ota` with
+`SetTestDevice(count)`, `TestPlug(n, present)`, `SetAccess(key, all,
+names)` (refused while the password is `admin`), and `POST api/ota` with
 the raw image. All but `GetOverview`, `GetLocal`, `Login` and `Logout` need
 a login (`PairCode` also works for setup network clients during button
 setup mode). `GetOverview` tells a logged in user `esp.defaultPassword` and
@@ -170,7 +183,8 @@ banner. Pairings made before keep working, so a device that was paired
 under the default password goes on sharing. Two routes that need someone at
 the device still pair with the default password: the code shown during
 button setup mode on the setup network, and the `pair_addr`/`pair_code`
-presets written with the firmware.
+presets written with the firmware. Changing who may use a device
+(`SetAccess`) is refused with the default password too.
 
 ### HTTPS
 
@@ -216,11 +230,11 @@ first setup.
 | Light | Meaning |
 |---|---|
 | blue, blinking | setup network on |
-| amber, blinking | joining Wi-Fi, or reaching the paired node |
+| amber, blinking | joining Wi-Fi, or reaching a paired node |
 | white, slow blink | on the network, not paired |
 | green | paired, ready |
-| cyan | the paired node has the device attached |
-| red, fast blink | cannot reach the paired node, or no USB backend |
+| cyan | a paired node has a device attached |
+| red, fast blink | cannot reach a paired node, or no USB backend |
 
 Hold BOOT for 3 seconds (light turns blue): setup mode for 10 minutes, the
 setup network plus a fresh pairing code that the page shows to devices on

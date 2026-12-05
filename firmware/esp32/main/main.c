@@ -151,7 +151,7 @@ static led_state_t led_state(void)
 {
     ubweb_wifi_t w;
     wifi_status(&w);
-    ub_node_status_t st;
+    static ub_node_status_t st; // large for the light's small stack; only the light task calls this
     ub_node_status(&node, &st);
     if (backend == NULL || (!usb_ok && !test_device_on())) {
         return LED_ERROR;
@@ -162,16 +162,23 @@ static led_state_t led_state(void)
     if (!w.sta_connected) {
         return LED_CONNECTING;
     }
-    if (!st.have_peer) {
+    if (st.npeers == 0) {
         return LED_UNPAIRED;
     }
     if (st.session_active) {
         return LED_ATTACHED;
     }
-    if (st.peer.reverse && st.idle == 0) {
-        return st.last_err[0] ? LED_ERROR : LED_CONNECTING;
+    // Any reverse peer not reached: red when it failed, amber while trying.
+    led_state_t worst = LED_IDLE;
+    for (int i = 0; i < st.npeers; i++) {
+        if (st.peers[i].p.reverse && st.peers[i].idle == 0) {
+            if (st.peers[i].last_err[0]) {
+                return LED_ERROR;
+            }
+            worst = LED_CONNECTING;
+        }
     }
-    return LED_IDLE;
+    return worst;
 }
 
 // Setup mode: the setup network for 10 minutes, and a pairing code that the
@@ -322,6 +329,7 @@ void app_main(void)
         ubweb_wifi_t w;
         wifi_status(&w);
         wifi_tick();
+        ub_node_tick(&node);
         check_update(w.sta_configured, w.sta_connected);
 
         // First pairing from NVS or menuconfig (before the page existed;
@@ -331,9 +339,9 @@ void app_main(void)
             char addr[128], code[32];
             setting("pair_addr", CONFIG_UB_PAIR_ADDR, addr, sizeof(addr));
             setting("pair_code", CONFIG_UB_PAIR_CODE, code, sizeof(code));
-            for (int attempt = 0; !node.have_peer && addr[0] && code[0] && attempt < 5; attempt++) {
+            for (int attempt = 0; node.npeers == 0 && addr[0] && code[0] && attempt < 5; attempt++) {
                 char e[200];
-                if (ub_node_pair(&node, addr, code, 1, e, sizeof(e)) == 0) {
+                if (ub_node_pair(&node, addr, code, 1, e, sizeof(e), NULL) == 0) {
                     break;
                 }
                 ESP_LOGW(TAG, "pairing with %s failed: %s", addr, e);
@@ -354,12 +362,16 @@ void app_main(void)
         }
 
         if (t % 60 == 59) {
-            ub_node_status_t st;
+            static ub_node_status_t st;
             ub_node_status(&node, &st);
-            ESP_LOGI(TAG, "peer %s: %d waiting connections, %s%s%s; Wi-Fi %s %d dBm; free heap %u internal, %u total",
-                     st.have_peer ? st.peer.name : "(none)", st.idle, st.session_active ? "device in use" : "device free",
-                     st.last_err[0] ? ", last error: " : "", st.last_err, w.sta_connected ? w.ip : "down", w.rssi,
+            ESP_LOGI(TAG, "%d peers, %d waiting connections, %d devices in use; Wi-Fi %s %d dBm; free heap %u internal, %u total",
+                     st.npeers, st.idle, st.session_active, w.sta_connected ? w.ip : "down", w.rssi,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)esp_get_free_heap_size());
+            for (int i = 0; i < st.npeers; i++) {
+                if (st.peers[i].last_err[0]) {
+                    ESP_LOGI(TAG, "  %s: %s", st.peers[i].p.name, st.peers[i].last_err);
+                }
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

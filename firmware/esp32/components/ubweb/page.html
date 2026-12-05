@@ -99,6 +99,12 @@ h3 { font-size: 14px; margin: 0 0 6px; }
 .devs .st { font-size: 13px; font-weight: 600; }
 .devs .st.free { color: var(--ok); } .devs .st.busy { color: var(--accent); }
 .devs .st.unav { color: var(--warn); } .devs .st.gone { color: var(--muted); }
+.devs .st.bad { color: var(--bad); }
+.devs .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.devs .acts button { min-height: 32px; padding: 0 10px; font-size: 13px; }
+.access { margin-top: 8px; padding: 10px; border-radius: 8px; background: var(--chip); }
+.access label { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: var(--text); font-size: 14px; }
+.access input[type=checkbox] { width: auto; }
 .hidden, .offtab { display: none !important; }
 progress { width: 100%; }
 </style>
@@ -192,27 +198,28 @@ progress { width: 100%; }
     <h2>Shared USB devices</h2>
     <ul class="devs" id="uList"></ul>
     <p class="hint" id="uNote"></p>
+    <div class="msg" id="uMsg"></div>
   </section>
 </div>
 
 <section class="card" data-tab="status">
-  <h2>Paired node</h2>
+  <h2>Paired nodes</h2>
   <div id="pNone" class="hint">Not paired yet.</div>
-  <dl class="grid hidden" id="pInfo">
-    <dt>Name</dt><dd id="pName"></dd>
-    <dt>Key</dt><dd class="mono" id="pKey"></dd>
-    <dt>Address</dt><dd id="pAddr"></dd>
-    <dt>How</dt><dd id="pRel"></dd>
-    <dt>Connection</dt><dd id="pLink"></dd>
-  </dl>
-  <div class="row hidden" id="pForgetRow"><button class="danger" id="pForget">Forget this node</button></div>
+  <ul class="devs" id="pList"></ul>
   <div class="msg" id="pMsg"></div>
+</section>
+
+<section class="card hidden authOnly" data-tab="pair">
+  <h2>Paired nodes</h2>
+  <div id="ppNone" class="hint">Not paired yet.</div>
+  <ul class="devs" id="ppList"></ul>
+  <div class="msg" id="ppMsg"></div>
 </section>
 
 <section class="card hidden authOnly" id="pairCard" data-tab="pair">
   <h2>Pair with a usb-bridge node</h2>
   <div class="msg err hidden" id="pairBlocked">Pairing is off while the page password is the default, admin. <a href="#settings">Change it in Settings</a> first.</div>
-  <p class="hint">Pairing replaces the node this device is paired with now.</p>
+  <p class="hint">This device can be paired with up to 4 nodes (<span id="pairCount">0</span> now). Each device is used by one node at a time; Status sets which nodes may use which device.</p>
   <div class="two" style="margin-top:14px">
     <div>
       <h3>This device connects to the node</h3>
@@ -407,6 +414,58 @@ $("pwBanner").onclick = (ev) => {
 
 function setState(cls, text) { $("state").className = "pill " + cls; $("stateText").textContent = text; }
 
+// Paired nodes, one row each, with Forget when logged in.
+function renderPeers(ulId, noneId, msgId) {
+  const ul = $(ulId), e = ov.esp, sig = JSON.stringify([ov.peers, e.authed]);
+  show(noneId, !ov.peers.length);
+  if (ul.dataset.sig === sig) return;
+  ul.dataset.sig = sig;
+  ul.textContent = "";
+  for (const p of ov.peers) {
+    const li = document.createElement("li");
+    const add = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; x.textContent = text; li.appendChild(x); return x; };
+    add("div", "", p.name + (p.using ? " (using " + p.using + " device" + (p.using > 1 ? "s" : "") + ")" : ""));
+    add("div", "mono muted", p.key + (p.addr ? "  " + p.addr : ""));
+    add("div", "muted", p.relation);
+    add("div", "st " + (p.failing ? "bad" : p.connected ? "free" : "unav"), p.link);
+    if (e.authed) {
+      const acts = add("div", "acts", "");
+      const b = document.createElement("button");
+      b.className = "danger"; b.textContent = "Forget";
+      b.onclick = () => {
+        if (!confirm("Forget " + p.name + "? It can no longer use this device's USB devices until it pairs again.")) return;
+        call("Unpair", p.name).then(() => { msg(msgId, "Forgot " + p.name + ".", "good"); refresh(); }).catch((err) => msg(msgId, err, "err"));
+      };
+      acts.appendChild(b);
+    }
+    ul.appendChild(li);
+  }
+}
+
+// Which nodes may use a device: a small form under the device.
+let accessOpen = null;
+function accessForm(d) {
+  const box = document.createElement("div");
+  box.className = "access";
+  const mk = (text, checked) => {
+    const l = document.createElement("label"), c = document.createElement("input");
+    c.type = "checkbox"; c.checked = checked; l.appendChild(c); l.appendChild(document.createTextNode(text)); box.appendChild(l); return c;
+  };
+  const all = mk("Every paired node (also ones paired later)", d.allowAll);
+  const per = ov.peers.map((p) => [p.name, mk(p.name, d.allowAll || d.allow.includes(p.name))]);
+  const sync = () => per.forEach(([, c]) => { c.disabled = all.checked; if (all.checked) c.checked = true; });
+  all.onchange = sync; sync();
+  const row = document.createElement("div"); row.className = "acts";
+  const save = document.createElement("button"); save.className = "primary"; save.textContent = "Save";
+  const cancel = document.createElement("button"); cancel.textContent = "Cancel";
+  save.onclick = () => call("SetAccess", d.key, all.checked, all.checked ? [] : per.filter(([, c]) => c.checked).map(([n]) => n))
+    .then(() => { accessOpen = null; $("uList").dataset.sig = ""; msg("uMsg", "Access saved.", "good"); refresh(); })
+    .catch((err) => msg("uMsg", err, "err"));
+  cancel.onclick = () => { accessOpen = null; $("uList").dataset.sig = ""; render(); };
+  row.appendChild(save); row.appendChild(cancel); box.appendChild(row);
+  return box;
+}
+
 function render() {
   const e = ov.esp, w = e.wifi, peer = ov.peers[0];
   document.title = ov.name + " (usb-bridge)";
@@ -427,40 +486,52 @@ function render() {
   $("dApMore").textContent = w.apActive ? w.apClients + " joined" + (e.setupWindow ? ", " + mins(e.setupWindow) + " left" : "") : "";
   $("apName").textContent = w.apSSID;
 
-  // One row per device: name, bus id and key, state.
-  const ul = $("uList");
-  ul.textContent = "";
-  for (const d of e.devices) {
-    const li = document.createElement("li");
-    const add = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; x.textContent = text; li.appendChild(x); return x; };
-    add("div", "", d.description + (d.class && d.class !== "-" ? " (" + d.class + ", " + d.speed + ")" : ""));
-    add("div", "mono muted", (d.busid ? d.busid + "  " : "") + d.key);
-    const st = !d.present ? ["gone", "unplugged"] : d.inUse ? ["busy", "attached by " + (peer ? peer.name : "the peer")]
-      : d.unavailable ? ["unav", "unavailable: " + d.unavailable] : ["free", "free"];
-    add("div", "st " + st[0], st[1]);
-    ul.appendChild(li);
+  // One row per device: name, bus id and key, state, who may use it.
+  const ul = $("uList"), usig = JSON.stringify([e.devices, ov.peers.map((p) => p.name), e.authed, accessOpen]);
+  if (ul.dataset.sig !== usig) {
+    ul.dataset.sig = usig;
+    ul.textContent = "";
+    for (const d of e.devices) {
+      const li = document.createElement("li");
+      const add = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; x.textContent = text; li.appendChild(x); return x; };
+      add("div", "", d.description + (d.class && d.class !== "-" ? " (" + d.class + ", " + d.speed + ")" : ""));
+      add("div", "mono muted", (d.busid ? d.busid + "  " : "") + d.key);
+      const st = !d.present ? ["gone", "unplugged"] : d.inUse ? ["busy", "in use by " + (d.inUseBy || "a paired node")]
+        : d.unavailable ? ["unav", "unavailable: " + d.unavailable] : ["free", "free"];
+      add("div", "st " + st[0], st[1]);
+      if (ov.peers.length > 1 || !d.allowAll) add("div", "muted", "May use it: " + (d.allowAll ? "every paired node" : d.allow.length ? d.allow.join(", ") : "nobody"));
+      if (e.authed && ov.peers.length) {
+        if (accessOpen === d.key) li.appendChild(accessForm(d));
+        else {
+          const acts = add("div", "acts", ""), b = document.createElement("button");
+          b.textContent = "Who may use it";
+          b.onclick = () => { accessOpen = d.key; render(); };
+          acts.appendChild(b);
+        }
+      }
+      ul.appendChild(li);
+    }
+    if (!e.devices.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = "Nothing plugged in."; ul.appendChild(li); }
   }
-  if (!e.devices.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = "Nothing plugged in."; ul.appendChild(li); }
   $("uNote").textContent = e.deviceNote || (e.lostDevices
     ? "Some plugged in devices are missing: not enough USB channels to set them up. The ESP32-S3 has 8; each hub takes 2, each device 1, and 1 more per endpoint while attached. Use fewer hubs or devices. Devices that need high speed USB (Wi-Fi dongles, cameras) need a PC node."
     : "");
 
-  show("pNone", !peer); show("pInfo", !!peer); show("pForgetRow", !!peer && e.authed);
-  if (peer) {
-    $("pName").textContent = peer.name;
-    $("pKey").textContent = peer.key;
-    $("pAddr").textContent = peer.addr || "(it connects here)";
-    $("pRel").textContent = peer.relation;
-    $("pLink").textContent = peer.link;
-  }
+  renderPeers("pList", "pNone", "pMsg");
+  renderPeers("ppList", "ppNone", "ppMsg");
+  $("pairCount").textContent = ov.peers.length;
 
   // Colours follow the device's light.
+  const failing = ov.peers.filter((p) => p.failing), waiting = ov.peers.filter((p) => !p.connected && !p.failing);
+  const users = ov.peers.filter((p) => p.using).map((p) => p.name);
+  const names = ov.peers.length === 1 ? peer.name : ov.peers.length + " nodes";
   if (!w.connected && w.apActive) setState("setup", "Setup network on");
   else if (!w.connected) setState("connecting", "Connecting to Wi-Fi");
   else if (!peer) setState("unpaired", "Not paired");
-  else if (e.inUse) setState("attached", (e.inUse > 1 ? e.inUse + " devices attached by " : "Attached by ") + peer.name);
-  else if (peer.reverse && e.reverse.idle === 0) setState(e.reverse.lastError ? "error" : "connecting", e.reverse.lastError ? "Cannot reach " + peer.name : "Connecting to " + peer.name);
-  else setState("ready", "Paired with " + peer.name + ", ready");
+  else if (e.inUse) setState("attached", (e.inUse > 1 ? e.inUse + " devices in use by " : "In use by ") + users.join(", "));
+  else if (failing.length) setState("error", "Cannot reach " + failing.map((p) => p.name).join(", "));
+  else if (waiting.length) setState("connecting", "Connecting to " + waiting.map((p) => p.name).join(", "));
+  else setState("ready", "Paired with " + names + ", ready");
 
   // Joining a network: logged in on the setup network while not on Wi-Fi.
   const needWifi = e.authed && !w.connected;
@@ -562,12 +633,6 @@ $("lGo").onclick = () => {
 };
 $("lPass").onkeydown = (ev) => { if (ev.key === "Enter") $("lGo").click(); };
 $("logout").onclick = () => call("Logout").then(refresh);
-
-$("pForget").onclick = () => {
-  const p = ov.peers[0];
-  if (!p || !confirm("Forget " + p.name + "? It can no longer use the device until it pairs again.")) return;
-  call("Unpair", p.name).then(() => { msg("pMsg", "Forgotten.", "good"); refresh(); }).catch((e) => msg("pMsg", e, "err"));
-};
 
 $("aGo").onclick = () => {
   busy("aGo", true); msg("aMsg", "Pairing...");

@@ -5,10 +5,11 @@ This is the protocol of the Go node (`internal/wire`, `internal/pairing`,
 C code in this directory can match it byte for byte. Where this file and the
 Go code disagree, the Go code is right and this file is out of date.
 
-The ESP32 is a **sharing node** with one paired peer, and it never attaches
-devices. Either it paired with the peer (it dials out and keeps offered
-connections open: reverse connect), or the peer paired with it using a code
-the ESP showed on its web page (the peer dials the ESP's listener). So the C
+The ESP32 is a **sharing node** with up to 4 paired peers, and it never
+attaches devices. For each peer, either it paired with the peer (it dials
+out and keeps offered connections open: reverse connect), or the peer paired
+with it using a code the ESP showed on its web page (the peer dials the
+ESP's listener). So the C
 side implements the TLS client and server, the pairing client and server,
 the `offer` loop, and the *server* half of `list` and `usbip` on both kinds
 of connection.
@@ -149,9 +150,10 @@ does what Go's `handlePair` does:
   and the client certificate's as `C`, and answers
   `{"ok":true,"name":<esp name>,"proof":Q}`. Error texts are Go's, except
   "no active pairing code" points at the ESP's web page.
-* Stores the Go node as its one peer **without an address and with
-  reverse off** (replacing any earlier peer). The Go node stores the ESP
-  with its address and dials it for `list` and `usbip`.
+* Adds the Go node to its peers **without an address and with reverse
+  off** (the same key again only updates the name; with 4 peers already
+  the request is refused before the code is used). The Go node stores the
+  ESP with its address and dials it for `list` and `usbip`.
 
 The listener follows Go's `serveConn`: TLS 1.3 with a required client
 certificate (P-256 only), at most 2 connections before their hello and 10 s
@@ -315,13 +317,15 @@ RET_UNLINK with -104.
 
 * The `offer` server role (holding standby connections for a peer that
   shares devices): the ESP never attaches.
-* More than one peer, and allow lists: the one paired peer is trusted and
-  the one device is shared.
+* More than 4 peers. Every device is shared; a device can be limited to
+  chosen peers (others do not see it in `list` or `devlist`, and an import
+  gets `NODEV`). One peer uses a device at a time: an import by another
+  peer gets `DEV_BUSY`, and `list` tells it `in_use_by` with the holder's
+  name (the holder itself sees "you").
 * Isochronous transfers in the USB host backend (rejected with -EINVAL).
   The codec handles them.
 * Alternate settings other than 0 and configurations other than the one the
   ESP-IDF host library chose at enumeration (both answered with a STALL).
-* Hubs: one device straight on the OTG port, busid `1-1`.
 * Cancelling one transfer: the ESP-IDF host library can only halt and flush
   a whole endpoint, so an unlink flushes the endpoint and the backend
   resubmits the other transfers that were queued on it. A control transfer
