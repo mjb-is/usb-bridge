@@ -24,7 +24,7 @@ Wherever a command takes `DEVICE`, you can write:
 
 ## Running the node
 
-### `daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug] [--web ADDR [--web-allow IP,..]]`
+### `daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug] [--web ADDR ...]`
 
 Runs the node in the foreground. Normally started by the service.
 
@@ -34,14 +34,28 @@ Runs the node in the foreground. Normally started by the service.
 | `--name NAME` | Node name on first start (default: host name). Letters, digits, `.`, `_`, `-`; up to 63 characters. |
 | `--link-timeout SECONDS` | How long a stalled link is kept before reconnecting (20 to 900, default 120). Saved. |
 | `--debug` | More detailed log. |
-| `--web ADDR` | Also serve the web interface (the desktop app's screens in a browser) on this address, for example `127.0.0.1:8099`. Used by the [Home Assistant app](home-assistant.md). Not saved. |
-| `--web-allow IP,..` | Addresses allowed to use the web interface besides loopback. Everything else gets "forbidden". The web interface controls the node fully, so never allow addresses you do not trust; put it behind something that logs users in (as Home Assistant does). |
+| `--web ADDR` | Also serve the web interface (the desktop app's screens in a browser) on this address, for example `:8443`. HTTPS and a password by default. See [Headless installs](headless.md). Not saved. |
+| `--web-allow LIST` | Who may reach the web interface besides this machine (loopback): addresses and ranges such as `192.168.1.0/24,10.0.0.5`, or `any`. Everything else gets "forbidden". Default: loopback only. |
+| `--web-login on\|off\|auto` | The web page password. `auto` (default) is on, except when `--web-allow` names only Home Assistant's ingress proxy (`172.30.32.x`), which logs users in itself. `off` anywhere else logs a warning: everyone allowed controls the node. |
+| `--web-tls on\|off\|auto` | HTTPS. `auto` (default) is on except behind Home Assistant ingress. The certificate is made at start from the node key (self-signed), unless `--web-cert` is given. |
+| `--web-cert FILE --web-key FILE` | Your own certificate and key (PEM), for example from Let's Encrypt. Read again when the file changes. |
 
-### `service install | uninstall | start | stop` (Windows)
+### `web reset-password` and `web set-password`
+
+`web reset-password` puts the web page password back to the default,
+`admin`, and ends every web login. It is the way back in when the password
+is forgotten, so it needs access to the state directory (root on Linux,
+Administrator on Windows). `web set-password` sets it from standard input
+(8 characters or more), for scripted installs:
+`printf '%s' "$PW" | sudo usbbridge web set-password`.
+
+### `service install [DAEMON OPTIONS] | uninstall | start | stop` (Windows)
 
 Installs `usbbridge daemon` as the Windows service `usb-bridge` (automatic
-start, restart on failure), removes it, or starts/stops it. On Linux use the
-systemd unit installed by `install.sh`.
+start, restart on failure), removes it, or starts/stops it. Options after
+`install` are passed to the daemon, for example
+`usbbridge service install --web :8443 --web-allow any`. On Linux use
+`install.sh` (and its `--web` option).
 
 ### `tui`
 

@@ -5,6 +5,8 @@
    * [Linux](install-linux.md) (including Raspberry Pi)
    * [Windows](install-windows.md)
    * [Home Assistant](home-assistant.md): the usb-bridge app for Home Assistant OS
+   * [Headless installs](headless.md): the web page on a Raspberry Pi, thin
+     client or NUC with no screen
 3. Using it
    * [Desktop app](gui.md) (Windows and Linux)
    * [Terminal UI](tui.md) (`usbbridge tui`, also over SSH)

@@ -41,6 +41,10 @@ The installer:
 * creates the group `usb-bridge` and adds you to it (log out and in to use
   `usbbridge` without sudo).
 
+On a machine with no screen add `--web` for the web page (HTTPS on port
+8443, password `admin` until changed): `sudo ./install.sh --web`. See
+[Headless installs](headless.md).
+
 State (node key, config, pairings) lives in `/var/lib/usb-bridge`, readable
 by root only.
 

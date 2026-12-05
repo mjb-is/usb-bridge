@@ -17,6 +17,16 @@ All notable changes are recorded here. The format follows
   peers must pair with it again.
 
 ### Added
+- Web page for headless machines (Raspberry Pi, thin client, NUC): HTTPS with
+  a certificate made from the node key (or `--web-cert`/`--web-key`), a
+  password (default `admin`, hashed; pairing, sharing and reverse connect
+  refused from the page until it is changed, with a banner), sessions in
+  HttpOnly, Secure, SameSite=Strict cookies, rate limited logins, same origin
+  checks. `--web-allow` takes ranges and `any`. `usbbridge web
+  reset-password` and `web set-password`. `install.sh --web [PORT]
+  [--web-allow LIST]` (options in `/etc/default/usb-bridge`), and on Windows
+  `service install --web ...`. Behind Home Assistant ingress the page keeps
+  running without its own login or HTTPS ([Headless installs](docs/manual/headless.md)).
 - Web interface: `daemon --web ADDR [--web-allow IP,..]` serves the desktop
   app's screens in a browser (only to loopback and the allowed addresses).
   The desktop app and the web page share one front end (`internal/ui`).

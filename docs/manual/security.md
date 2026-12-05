@@ -77,6 +77,10 @@ reverse connect to that peer is on.
   share and attach devices, so add only trusted local users to the group.
 * **On Windows, TCP 3240** from usbipd-win: block it in the firewall (see
   [Installing on Windows](install-windows.md)).
+* **The web page**, only when started with `--web`: HTTPS, a password
+  (pairing and sharing refused from the page while it is the default),
+  sessions, rate limited logins, and only the addresses in `--web-allow`.
+  Details in [Headless installs](headless.md#security).
 
 ## Files
 

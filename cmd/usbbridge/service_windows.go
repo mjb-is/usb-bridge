@@ -64,7 +64,7 @@ func runService(run func(ctx context.Context) error) error {
 
 func serviceCommand(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: usbbridge service install|uninstall|start|stop")
+		return errors.New("usage: usbbridge service install [daemon options] | uninstall | start | stop")
 	}
 	m, err := mgr.Connect()
 	if err != nil {
@@ -83,7 +83,7 @@ func serviceCommand(args []string) error {
 			Description:  "Shares USB devices with paired machines over an encrypted tunnel.",
 			StartType:    mgr.StartAutomatic,
 			Dependencies: []string{"Tcpip"},
-		}, "daemon")
+		}, append([]string{"daemon"}, args[1:]...)...)
 		if err != nil {
 			return err
 		}

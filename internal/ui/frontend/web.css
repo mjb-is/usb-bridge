@@ -1,0 +1,22 @@
+/* Web page only: login, password banner, account buttons (web.js). */
+.ub-login { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+  padding: 16px; background: var(--bg); }
+.ub-login.ub-dim { background: rgba(10, 14, 20, .55); }
+.ub-card { width: 100%; max-width: 400px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  padding: 24px 26px; box-shadow: 0 20px 50px rgba(0, 0, 0, .25); }
+.ub-card h3 { margin: 0 0 8px; font-size: 19px; }
+.ub-card p { color: var(--muted); margin: 6px 0 14px; }
+.ub-card label { display: block; font-weight: 600; margin: 12px 0 4px; }
+.ub-card input { width: 100%; padding: 10px 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
+  color: var(--text); font: inherit; }
+.ub-card .ub-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.ub-card .btn { padding: 9px 16px; }
+.ub-brand { font-weight: 700; color: var(--accent); letter-spacing: .02em; margin-bottom: 14px; }
+.ub-err { color: var(--bad); margin-top: 10px; min-height: 1.2em; }
+.ub-small { font-size: 12px; }
+.ub-account { display: flex; flex-direction: column; gap: 6px; padding-bottom: 6px; margin-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, .1); }
+.ub-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn); border-radius: 10px;
+  padding: 10px 14px; margin-bottom: 16px; font-weight: 600; }
+.ub-banner .btn { background: var(--warn); color: #fff; }
