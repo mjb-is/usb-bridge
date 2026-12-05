@@ -2,7 +2,78 @@
 
 Windows 10 1903 or later, Windows 11, Windows Server 2019 or later (x64).
 
-## 1. Drivers
+## With the installer (recommended)
+
+There are two files:
+
+* **`usb-bridge-setup-<version>-x64.exe`** (use this one): first installs
+  the USB/IP client driver [usbip-win2](https://github.com/vadimgrn/usbip-win2)
+  0.9.8.1 if it is missing (needed to use devices from other machines; its
+  own signed installer, which also installs the Microsoft Visual C++
+  runtime it needs; USB devices pause for a moment), then runs the
+  usb-bridge installer below.
+* **`usb-bridge-<version>-x64.msi`**: usb-bridge alone, for machines that
+  already have usbip-win2, only share devices, or are managed with MSI
+  tools. (usbip-win2 cannot be installed from inside an MSI: its Visual
+  C++ runtime installer refuses to run while another installation is in
+  progress. That is why the setup program exists.)
+
+![Setup program](../images/setup-start.png)
+
+The usb-bridge installer installs:
+
+* the **usb-bridge service** (LocalSystem, starts automatically, restarts
+  after failures), with the `usbbridge` command on the system PATH,
+* the **desktop app** with a Start menu entry "usb-bridge",
+* a **Windows Firewall rule** for TCP 3241 (an option): needed when this
+  computer shares devices or accepts reverse connections,
+* optionally the **web page** (HTTPS) on a port and for the addresses you
+  choose: password `admin` until changed on the page.
+
+![Installer options](../images/msi-options.png)
+
+Updates: run the newer setup program or `.msi`; it replaces the old version and keeps the
+options, pairings and shares. Uninstall from Settings > Apps (or
+`msiexec /x usb-bridge-<version>-x64.msi`): it removes the service, the
+program, the firewall rules and the PATH entry, and keeps
+`C:\ProgramData\usb-bridge` (node key, pairings) for a reinstall; delete
+that folder to forget them. usbip-win2 stays installed as its own app
+("USBip" in Settings > Apps): remove it there if nothing else needs it.
+
+Silent install, for example for a fleet:
+
+```
+usb-bridge-setup-<version>-x64.exe /quiet
+```
+
+installs usbip-win2 (when missing) and usb-bridge with the default options.
+To choose the options as well, install usbip-win2 with its own installer
+and then the MSI:
+
+```
+USBip-0.9.8.1-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+msiexec /i usb-bridge-<version>-x64.msi /qn FIREWALL=1 WEBPAGE=1 WEBPORT=8443 WEBALLOW=192.168.1.0/24
+```
+
+`FIREWALL` (default on) and
+`WEBPAGE` (default off) are on with `1` and off with `0`. The options are
+remembered for later updates. If usbip-win2 is installed after usb-bridge,
+restart the service (`usbbridge service stop`, then `usbbridge service
+start`) so it finds it.
+
+Sharing this computer's own devices needs usbipd-win as well (below); the
+installer does not include it.
+
+Signing: the setup program, the `.msi` and the programs in them are not
+code signed yet, so
+Windows SmartScreen may warn on the first run ("More info", "Run anyway").
+usbip-win2 and its drivers are signed by their publisher (Microsoft
+hardware certified drivers), so no test signing mode is needed and Secure
+Boot stays on.
+
+## By hand
+
+### 1. Drivers
 
 usb-bridge uses two existing open source projects for the kernel side:
 
@@ -14,7 +85,7 @@ usb-bridge uses two existing open source projects for the kernel side:
 Install whichever you need (or both). usbip-win2 restarts USB 3 hubs during
 installation, so USB devices pause for a moment.
 
-## 2. Install usb-bridge
+### 2. Install usb-bridge
 
 Unzip the release, copy `usbbridge.exe` to `C:\Program Files\usb-bridge\`,
 then from an **Administrator** prompt:
@@ -32,7 +103,7 @@ Administrators and SYSTEM only. The log is `usbbridge.log` in that folder.
 
 Run `usbbridge` commands from an Administrator prompt.
 
-## 3. Firewall
+### 3. Firewall
 
 * If this machine **shares** devices, allow inbound TCP **3241**:
   `New-NetFirewallRule -DisplayName "usb-bridge" -Direction Inbound -Protocol TCP -LocalPort 3241 -Action Allow`

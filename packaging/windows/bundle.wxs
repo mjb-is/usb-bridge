@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  usb-bridge-setup-<version>-x64.exe: a WiX Burn bundle that installs the
+  usbip-win2 client driver (its own signed installer, only when it is
+  missing) and then usb-bridge-<version>-x64.msi with the MSI's own wizard
+  (options: firewall rule, web page).
+
+  Why a bundle: the usbip-win2 installer installs the Visual C++ runtime
+  with Microsoft's vc_redist, which is itself a Windows Installer package.
+  Run from inside an MSI it fails with 1618 ("another installation is in
+  progress") and usbip-win2's devnode.exe then cannot start. Burn runs the
+  two one after the other instead. usbip-win2 goes first so the usb-bridge
+  service finds it when it starts.
+
+  usbip-win2 is left installed on uninstall (Permanent): it is its own app.
+  The MSI's options (firewall rule, web page) come from its wizard, or its
+  defaults with /quiet; options the MSI remembers are kept on updates. For
+  silent installs with options use the MSI itself (msiexec ... WEBPAGE=1):
+  Burn 3.14 did not apply NAME=value command line overrides in testing.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:bal="http://schemas.microsoft.com/wix/BalExtension"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <Bundle Name="usb-bridge" Version="$(var.Version)" Manufacturer="usb-bridge"
+          UpgradeCode="9DF24F73-C635-4177-879C-4633179CE687"
+          AboutUrl="https://github.com/mjb-is/usb-bridge" IconSourceFile="$(var.SrcDir)\usb-bridge.ico">
+    <!-- No licence page here: the MSI wizard that follows shows it. -->
+    <BootstrapperApplicationRef Id="WixStandardBootstrapperApplication.HyperlinkLicense">
+      <bal:WixStandardBootstrapperApplication LicenseUrl="" LogoFile="$(var.SrcDir)\logo.png"
+                                              SuppressOptionsUI="yes" SuppressRepair="yes" ShowVersion="yes" />
+    </BootstrapperApplicationRef>
+
+    <util:FileSearch Id="UsbipSearch" Variable="UsbipFound" Result="exists" Path="[ProgramFiles64Folder]USBip\usbip.exe" />
+
+    <Chain>
+      <ExePackage Id="UsbipWin2" DisplayName="USB/IP client driver (usbip-win2 $(var.UsbipVersion))"
+                  SourceFile="$(var.UsbipSetup)" Name="USBip-$(var.UsbipVersion)-x64.exe"
+                  InstallCommand="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG=&quot;[WixBundleLog].usbip-win2.log&quot;"
+                  DetectCondition="UsbipFound"
+                  PerMachine="yes" Permanent="yes" Vital="yes" Compressed="yes" />
+      <MsiPackage Id="UsbBridgeMsi" SourceFile="$(var.Msi)" DisplayInternalUI="yes" Vital="yes" Compressed="yes" />
+    </Chain>
+  </Bundle>
+</Wix>

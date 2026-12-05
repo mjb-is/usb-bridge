@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Windows installer for usb-bridge (WiX Toolset 3.14). Built by
+  packaging/windows/build-msi.ps1, which passes:
+    -dVersion=1.2.3  -dBinDir=folder with usbbridge.exe, usbbridge-gui.exe
+    -dUsbipSetup=path to the usbip-win2 installer  -dUsbipVersion=0.9.8.1
+  Installs: the service usb-bridge (LocalSystem, automatic, restarts on
+  failure), the command line tool on PATH, the desktop app with a Start menu
+  entry, a firewall rule for TCP 3241, and optionally the web page. The
+  usbip-win2 client driver comes from usb-bridge-setup.exe (bundle.wxs).
+  Command line properties (msiexec /i usb-bridge.msi /qn ...):
+    FIREWALL=1|0       firewall rule for TCP 3241 (default 1)
+    WEBPAGE=1 WEBPORT=8443 WEBALLOW=any   serve the web page
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension"
+     xmlns:fire="http://schemas.microsoft.com/wix/FirewallExtension">
+  <Product Id="*" Name="usb-bridge" Language="1033" Version="$(var.Version)"
+           Manufacturer="usb-bridge" UpgradeCode="9EC4E575-CC26-4063-846B-D989D8CED562">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64"
+             Description="usb-bridge $(var.Version)" Comments="Share USB devices between machines over an encrypted tunnel." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of usb-bridge is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="usbbridge.ico" SourceFile="$(var.SrcDir)\usb-bridge.ico" />
+    <Property Id="ARPPRODUCTICON" Value="usbbridge.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/mjb-is/usb-bridge" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Options. Checkbox properties are on when "1". -->
+    <Property Id="FIREWALL" Value="1" />
+    <Property Id="WEBPORT" Value="8443" />
+    <Property Id="WEBALLOW" Value="any" />
+    <!-- usbip-win2 already installed? -->
+    <Property Id="USBIPEXE">
+      <DirectorySearch Id="UsbipDir" Path="[ProgramFiles64Folder]USBip" Depth="0">
+        <FileSearch Name="usbip.exe" />
+      </DirectorySearch>
+    </Property>
+    <!-- Remember the options across updates (a major upgrade is a fresh install). -->
+    <Property Id="WEBPAGE">
+      <RegistrySearch Id="RegWebPage" Root="HKLM" Key="Software\usb-bridge" Name="WebPage" Type="raw" Win64="yes" />
+    </Property>
+    <Property Id="SAVEDWEBPORT">
+      <RegistrySearch Id="RegWebPort" Root="HKLM" Key="Software\usb-bridge" Name="WebPort" Type="raw" Win64="yes" />
+    </Property>
+    <Property Id="SAVEDWEBALLOW">
+      <RegistrySearch Id="RegWebAllow" Root="HKLM" Key="Software\usb-bridge" Name="WebAllow" Type="raw" Win64="yes" />
+    </Property>
+    <Property Id="FIREWALLOFF">
+      <RegistrySearch Id="RegFwOff" Root="HKLM" Key="Software\usb-bridge" Name="FirewallOff" Type="raw" Win64="yes" />
+    </Property>
+    <SetProperty Id="WEBPORT" Value="[SAVEDWEBPORT]" After="AppSearch" Sequence="both">SAVEDWEBPORT</SetProperty>
+    <SetProperty Id="WEBALLOW" Value="[SAVEDWEBALLOW]" After="AppSearch" Sequence="both">SAVEDWEBALLOW</SetProperty>
+    <SetProperty Id="FIREWALL" Value="0" After="AppSearch" Sequence="both">FIREWALLOFF="1"</SetProperty>
+    <!-- Daemon options passed to the service. -->
+    <SetProperty Id="SVCARGS" Value="--web :[WEBPORT] --web-allow [WEBALLOW]" Before="InstallInitialize" Sequence="execute">WEBPAGE="1"</SetProperty>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="usb-bridge">
+          <Directory Id="PrereqFolder" Name="usbip-win2" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="CliAndService" Guid="*" Win64="yes">
+        <File Id="usbbridge.exe" Source="$(var.BinDir)\usbbridge.exe" KeyPath="yes" />
+        <ServiceInstall Id="Svc" Name="usb-bridge" DisplayName="usb-bridge"
+                        Description="Shares USB devices with paired machines over an encrypted tunnel."
+                        Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
+                        Arguments="daemon [SVCARGS]" Vital="yes">
+          <ServiceDependency Id="Tcpip" />
+          <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
+                              ThirdFailureActionType="restart" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
+          <ServiceConfig FailureActionsWhen="failedToStopOrReturnedError" OnInstall="yes" OnReinstall="yes" />
+        </ServiceInstall>
+        <ServiceControl Id="SvcCtl" Name="usb-bridge" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+        <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" Permanent="no" />
+      </Component>
+      <Component Id="Gui" Guid="*" Win64="yes">
+        <File Id="usbbridge_gui.exe" Source="$(var.BinDir)\usbbridge-gui.exe" KeyPath="yes">
+          <Shortcut Id="GuiShortcut" Directory="ProgramMenuFolder" Name="usb-bridge" Advertise="no"
+                    WorkingDirectory="INSTALLFOLDER" Description="Share and use USB devices over the network" />
+        </File>
+      </Component>
+      <Component Id="License" Guid="*" Win64="yes">
+        <File Id="LICENSE.txt" Source="$(var.BinDir)\LICENSE.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="Readme" Guid="*" Win64="yes">
+        <File Id="README.txt" Source="$(var.BinDir)\README.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="FirewallRule" Guid="*" Win64="yes">
+        <Condition>FIREWALL="1"</Condition>
+        <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="Firewall" Type="integer" Value="1" KeyPath="yes" />
+        <fire:FirewallException Id="Fw3241" Name="usb-bridge" Port="3241" Protocol="tcp" Scope="any" Profile="all" IgnoreFailure="yes" />
+      </Component>
+      <Component Id="FirewallOffMark" Guid="*" Win64="yes">
+        <Condition>NOT FIREWALL="1"</Condition>
+        <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="FirewallOff" Type="string" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="WebPage" Guid="*" Win64="yes">
+        <Condition>WEBPAGE="1"</Condition>
+        <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="WebPage" Type="string" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="WebPort" Type="string" Value="[WEBPORT]" />
+        <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="WebAllow" Type="string" Value="[WEBALLOW]" />
+        <fire:FirewallException Id="FwWeb" Name="usb-bridge web page" Port="[WEBPORT]" Protocol="tcp" Scope="any" Profile="all" IgnoreFailure="yes" />
+      </Component>
+    </DirectoryRef>
+    <DirectoryRef Id="PrereqFolder">
+      <!-- usbip-win2 is installed by usb-bridge-setup.exe (bundle.wxs), not
+           from inside this package: see the comment there. Its licence is
+           kept here because the setup program distributes it. -->
+      <Component Id="UsbipLicense" Guid="*" Win64="yes">
+        <File Id="UsbipLicenseTxt" Name="LICENSE-usbip-win2.txt" Source="$(var.BinDir)\LICENSE-usbip-win2.txt" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Main" Title="usb-bridge" Level="1">
+      <ComponentRef Id="CliAndService" />
+      <ComponentRef Id="Gui" />
+      <ComponentRef Id="License" />
+      <ComponentRef Id="Readme" />
+      <ComponentRef Id="FirewallRule" />
+      <ComponentRef Id="FirewallOffMark" />
+      <ComponentRef Id="WebPage" />
+      <ComponentRef Id="UsbipLicense" />
+    </Feature>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.SrcDir)\license.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.SrcDir)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.SrcDir)\dialog.bmp" />
+    <UIRef Id="UsbBridgeUI" />
+  </Product>
+</Wix>

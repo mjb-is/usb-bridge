@@ -17,6 +17,14 @@ All notable changes are recorded here. The format follows
   peers must pair with it again.
 
 ### Added
+- Packages: `.deb`, `.rpm` and Arch packages for amd64 and arm64
+  (`scripts/packages.sh`, nfpm) with the systemd service, module loading,
+  the `usb-bridge` group and `/etc/default/usb-bridge` for options such as
+  the web page. Windows: `usb-bridge-setup-<version>-x64.exe` (installs the
+  usbip-win2 client driver when missing, then usb-bridge) and
+  `usb-bridge-<version>-x64.msi` (service, command line on PATH, desktop app
+  in the Start menu, firewall rule, optional web page; options remembered on
+  updates). CI builds them.
 - Paired only listener, on by default: only paired keys finish the TLS
   handshake, and new keys only while a pairing code is active (the pairing
   window, closed when the code is used or expires). Other keys get a TLS

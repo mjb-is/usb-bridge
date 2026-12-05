@@ -51,3 +51,51 @@ jobs:
         with:
           name: gui
           path: dist/
+  packages:
+    # .deb, .rpm and Arch packages for amd64 and arm64 (nfpm), with a quick
+    # install, upgrade and removal check of the amd64 .deb on the runner.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: nfpm
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
+      - name: build packages
+        run: bash scripts/packages.sh "0.0.0-ci.${{ github.run_number }}"
+      - name: install, upgrade and remove the .deb
+        run: |
+          deb=$(ls dist/packages/usb-bridge_*_amd64.deb)
+          sudo apt-get install -y "./$deb"
+          systemctl is-active usb-bridge
+          sudo usbbridge status
+          sudo apt-get install -y --reinstall "./$deb"
+          sudo apt-get purge -y usb-bridge
+          test ! -e /usr/bin/usbbridge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/packages/
+  msi:
+    # Windows installer (WiX 3.14, preinstalled on the windows-2022 image;
+    # the WIX variable points at it). The usbip-win2 installer it bundles is
+    # downloaded and checked against its pinned SHA-256 by build-msi.ps1.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Windows binaries
+        shell: bash
+        run: bash scripts/windows-bin.sh "0.0.0-ci.${{ github.run_number }}"
+      - name: MSI
+        shell: pwsh
+        run: packaging/windows/build-msi.ps1 -Version "0.0.0-ci.${{ github.run_number }}" -BinDir dist/windows -Wix "$env:WIX\bin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: |
+            dist/*.msi
+            dist/usb-bridge-setup-*.exe

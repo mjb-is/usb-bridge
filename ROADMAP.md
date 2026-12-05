@@ -3,6 +3,9 @@
 Rough order. Nothing here is promised; it is the plan.
 
 ## Done recently
+- **Packages**: `.deb`, `.rpm` and Arch packages for amd64 and arm64, and a
+  Windows installer (MSI) with the service, the desktop app, a firewall
+  rule, the web page option and the usbip-win2 client driver.
 - **Paired only listener** (default on): an internet-facing port lets in only
   paired keys, and new keys only while a pairing code is shown.
 - **Headless web page** for any install (Raspberry Pi, thin client, NUC
@@ -22,11 +25,14 @@ Rough order. Nothing here is promised; it is the plan.
 - Tray icon with status and quick attach/detach (Wails v2 has no tray; needs
   Wails v3 or a separate tray helper).
 - Show device names, not only keys, for attachments.
-- Bundle the app in the Windows installer and as a Linux desktop entry.
+- A Linux desktop entry and package for the app (the Windows installer
+  includes it).
 
 ## Next
-- Packages: `.deb`, `.rpm`, Windows installer (MSI) that also installs the
-  usbip-win2 / usbipd-win prerequisites.
+- Packages, next steps: code signing for the MSI and its programs, signed
+  package repositories (apt, dnf), usbipd-win as an option in the MSI for
+  sharing from Windows, a Linux desktop app package, and an MSI for Windows
+  on arm64 (usbip-win2 now publishes an arm64 installer).
 - **Home Assistant app: publish it.** Built and tested as a local app
   (repository `usb-bridge-ha`); next: prebuilt images on a registry so it
   installs from a repository URL, an icon, and a test with a real Zigbee

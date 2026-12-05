@@ -109,6 +109,13 @@ func serviceCommand(args []string) error {
 		}
 		defer s.Close()
 		s.Control(svc.Stop)
+		// Wait for it to stop, so the program file is free to replace or
+		// delete straight after.
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+			if st, err := s.Query(); err != nil || st.State == svc.Stopped {
+				break
+			}
+		}
 		return s.Delete()
 	case "start":
 		s, err := m.OpenService(serviceName)

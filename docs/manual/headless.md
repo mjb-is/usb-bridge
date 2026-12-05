@@ -25,10 +25,17 @@ every address (`/etc/default/usb-bridge` holds the options). Variations:
 | `sudo ./install.sh --web --web-allow 192.168.1.20,10.8.0.0/24` | one PC and a VPN range |
 | `sudo ./install.sh --no-web` | turn the page off again |
 
+Installed from a `.deb`, `.rpm` or Arch package instead: edit
+`/etc/default/usb-bridge` (its comments show the line), for example
+`USBBRIDGE_OPTS=--web :8443 --web-allow 192.168.1.0/24`, then
+`sudo systemctl restart usb-bridge`. The package keeps your change on
+updates.
+
 Open the firewall port if the machine has a firewall, for example
 `sudo ufw allow 8443/tcp`.
 
-On Windows (Administrator):
+On Windows: the installer has a "Web page" option (see
+[Installing on Windows](install-windows.md)); or as Administrator:
 
 ```
 usbbridge.exe service install --web :8443 --web-allow any
