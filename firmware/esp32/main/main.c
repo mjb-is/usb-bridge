@@ -14,6 +14,9 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_vfs_eventfd.h"
+#include "esp_attr.h"
+#include "esp_event.h"
+#include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "mdns.h"
 #include "freertos/FreeRTOS.h"
@@ -105,6 +108,16 @@ static void setting(const char *key, const char *def, char *out, size_t cap)
     snprintf(out, cap, "%s", def);
 }
 
+static void set_setting(const char *key, const char *val)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_CFG, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, key, val);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
 static void erase_setting(const char *key)
 {
     nvs_handle_t h;
@@ -149,10 +162,39 @@ static int test_device_on(void) { return backend != NULL ? ub_mux_test_on(backen
 static int test_plug(int i, int present) { return backend ? ub_mux_test_plug(backend, i, present) : -1; }
 static int test_unplugged(void) { return backend ? ub_mux_test_unplugged(backend) : 0; }
 
+// ---- network: Wi-Fi and the wired side together ----
+
+static char net_mode[8] = "auto"; // NVS net_mode: auto, wired or wifi
+static int eth_skipped;            // Ethernet left off after failed starts
+
+static void net_status(ubweb_wifi_t *w)
+{
+    wifi_status(w);
+    eth_status(w);
+    snprintf(w->net_mode, sizeof(w->net_mode), "%s", net_mode);
+    if (eth_skipped) {
+        snprintf(w->eth_state, sizeof(w->eth_state), "left off: crashed 3 starts in a row");
+    }
+}
+
+// Survives the restart below (not a power cycle): tells the next start that
+// the Ethernet start hung.
+#define ETH_GUARD_MAGIC 0x45544847u
+static RTC_NOINIT_ATTR uint32_t eth_guard_mark;
+
+static void eth_guard(void *arg)
+{
+    ESP_LOGE(TAG, "Ethernet: the start hangs, restarting");
+    eth_guard_mark = ETH_GUARD_MAGIC;
+    esp_restart();
+}
+
+static int net_up(const ubweb_wifi_t *w) { return w->sta_connected || w->eth_up; }
+
 static led_state_t led_state(void)
 {
     ubweb_wifi_t w;
-    wifi_status(&w);
+    net_status(&w);
     static ub_node_status_t st; // large for the light's small stack; only the light task calls this
     ub_node_status(&node, &st);
     if (backend == NULL || (!usb_ok && !test_device_on())) {
@@ -161,7 +203,7 @@ static led_state_t led_state(void)
     if (w.ap_active) {
         return LED_SETUP;
     }
-    if (!w.sta_connected) {
+    if (!net_up(&w)) {
         return LED_CONNECTING;
     }
     if (st.npeers == 0) {
@@ -200,8 +242,11 @@ static void on_hold(int seconds)
         // Someone is at the device: the page password goes back to admin,
         // and the setup network is open for 10 minutes in case its own
         // password is not at hand.
-        ESP_LOGW(TAG, "button: page password back to the default (admin), setup network open for 10 minutes");
+        ESP_LOGW(TAG, "button: page password back to the default (admin), setup network open for 10 minutes, "
+                      "network back to Wi-Fi without an Ethernet module (from the next start)");
         erase_setting("web_pw");
+        erase_setting("eth_board");
+        erase_setting("net_mode");
         wifi_setup_open(600);
     }
     setup_mode();
@@ -339,7 +384,55 @@ void app_main(void)
     if (ub_identity_secret(&node.id, "usb-bridge setup network v1", setup_pass, 3) != 0) {
         setup_pass[0] = 0; // open, rather than no way in
     }
-    wifi_init(name, ssid, pass, setup_pass);
+    // Network: Auto (cable when it is in, Wi-Fi as well), Wired or Wi-Fi.
+    // The wired side runs only with an Ethernet module chosen; Wired falls
+    // back to Wi-Fi when no W5500 answers, so the device stays reachable.
+    char eth_board[24], eth_pins[48];
+    setting("net_mode", "auto", net_mode, sizeof(net_mode));
+    setting("eth_board", "none", eth_board, sizeof(eth_board));
+    setting("eth_pins", "", eth_pins, sizeof(eth_pins));
+    if (strcmp(net_mode, "auto") != 0 && strcmp(net_mode, "wired") != 0 && strcmp(net_mode, "wifi") != 0) {
+        snprintf(net_mode, sizeof(net_mode), "auto");
+    }
+    esp_err_t nerr = esp_netif_init();
+    nerr = nerr == ESP_OK ? esp_event_loop_create_default() : nerr;
+    ESP_ERROR_CHECK(nerr);
+    int eth_ok = 0;
+    if (strcmp(net_mode, "wifi") != 0 && strcmp(eth_board, "none") != 0) {
+        // Three starts in a row that crashed (or hung) within a minute of
+        // starting Ethernet leave it off for this start, so a bad module or
+        // wrong pins cannot lock out a board without a serial cable. Only
+        // crashes count: a power cycle or a normal restart tries again.
+        // eth_tries holds the starts with Ethernet that have not yet run a
+        // minute.
+        char tries[12];
+        setting("eth_tries", "0", tries, sizeof(tries));
+        esp_reset_reason_t rr = esp_reset_reason();
+        int crashed = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT ||
+                      rr == ESP_RST_BROWNOUT || (rr == ESP_RST_SW && eth_guard_mark == ETH_GUARD_MAGIC);
+        eth_guard_mark = 0;
+        int n = crashed ? atoi(tries) : 0;
+        if (n >= 3) {
+            ESP_LOGE(TAG, "Ethernet: the last %d starts with it crashed: left off this time", n);
+            eth_skipped = 1;
+        } else {
+            snprintf(tries, sizeof(tries), "%d", n + 1);
+            set_setting("eth_tries", tries);
+            // A hang counts too: restart if the start takes over 15 s.
+            esp_timer_handle_t guard = NULL;
+            esp_timer_create_args_t ga = {.callback = eth_guard, .name = "ethguard"};
+            if (esp_timer_create(&ga, &guard) == ESP_OK) {
+                esp_timer_start_once(guard, 15 * 1000000ULL);
+            }
+            eth_ok = eth_start(eth_board, eth_pins, name) == 0;
+            if (guard) {
+                esp_timer_stop(guard);
+                esp_timer_delete(guard);
+            }
+        }
+    }
+    int use_sta = !(strcmp(net_mode, "wired") == 0 && eth_ok);
+    wifi_init(name, ssid, pass, setup_pass, use_sta);
     memset(pass, 0, sizeof(pass));
 
     static char mdns_name[32];
@@ -347,10 +440,11 @@ void app_main(void)
     esp_read_mac(smac, ESP_MAC_WIFI_STA);
     snprintf(mdns_name, sizeof(mdns_name), "usb-bridge-%02x%02x%02x.local", smac[3], smac[4], smac[5]);
 
-    ubweb_config_t wc = {.node = &node, .device_note = note, .wifi_status = wifi_status, .setup_mode = setup_mode,
+    ubweb_config_t wc = {.node = &node, .device_note = note, .wifi_status = net_status, .setup_mode = setup_mode,
                           .lost_devices = lost, .setup_password = wifi_setup_password, .mdns_name = mdns_name,
                           .set_test_device = set_test_device, .test_device_on = test_device_on,
-                          .test_plug = test_plug, .test_unplugged = test_unplugged};
+                          .test_plug = test_plug, .test_unplugged = test_unplugged,
+                          .eth_board_label = eth_board_label, .eth_check_pins = eth_check_pins};
     if (ubweb_start(&wc) != 0) {
         ESP_LOGE(TAG, "the web page did not start");
     }
@@ -361,23 +455,52 @@ void app_main(void)
     esp_netif_sntp_init(&sntp);
     ub_node_listen(&node, UB_DEFAULT_PORT);
 
-    if (ssid[0] && !wifi_wait_ip(30000)) {
-        ESP_LOGW(TAG, "cannot join %s yet: setup network on as well", ssid);
-        wifi_ap_start(0);
+    // Up to 30 s for a network (Wi-Fi or the cable), else the setup network
+    // comes up as well.
+    if ((use_sta && ssid[0]) || eth_ok) {
+        ubweb_wifi_t w0;
+        for (int i = 0; i < 300; i++) {
+            net_status(&w0);
+            if (net_up(&w0)) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        if (!net_up(&w0)) {
+            ESP_LOGW(TAG, "no network yet (%s): setup network on as well", use_sta && ssid[0] ? ssid : "cable");
+            wifi_ap_start(0);
+        }
     }
 
     int first_pair_done = 0;
     for (int t = 0;; t++) {
         ubweb_wifi_t w;
-        wifi_status(&w);
+        net_status(&w);
+        // Auto: Wi-Fi steps aside while the cable has an address (else
+        // traffic to the local network would still go out over Wi-Fi), and
+        // joins again when the cable goes.
+        wifi_note_wired(w.eth_up, strcmp(net_mode, "auto") == 0);
         wifi_tick();
         ub_node_tick(&node);
         ubweb_tick();
-        check_update(w.sta_configured, w.sta_connected);
+        // A network is needed to keep new firmware when Wi-Fi is set up or a
+        // cable is in.
+        check_update(w.sta_configured || (eth_ok && w.eth_link), net_up(&w));
+        if (t == 60 && !eth_skipped) {
+            erase_setting("eth_tries"); // ran a minute: Ethernet (if on) is fine
+        }
+        // Wired only and no network for 2 minutes: the setup network comes
+        // up, so the device stays reachable without a cable.
+        static int down_s;
+        down_s = net_up(&w) ? 0 : down_s + 1;
+        if (!use_sta && down_s == 120 && !w.ap_active) {
+            ESP_LOGW(TAG, "no wired network for 2 minutes: setup network on");
+            wifi_ap_start(0);
+        }
 
         // First pairing from NVS or menuconfig (before the page existed;
         // still handy for scripted installs).
-        if (!first_pair_done && w.sta_connected) {
+        if (!first_pair_done && net_up(&w)) {
             first_pair_done = 1;
             char addr[128], code[32];
             setting("pair_addr", CONFIG_UB_PAIR_ADDR, addr, sizeof(addr));
@@ -407,8 +530,9 @@ void app_main(void)
         if (t % 60 == 59) {
             static ub_node_status_t st;
             ub_node_status(&node, &st);
-            ESP_LOGI(TAG, "%d peers, %d waiting connections, %d devices in use; Wi-Fi %s %d dBm; free heap %u internal, %u total",
+            ESP_LOGI(TAG, "%d peers, %d waiting connections, %d devices in use; Wi-Fi %s %d dBm; wired %s; free heap %u internal, %u total",
                      st.npeers, st.idle, st.session_active, w.sta_connected ? w.ip : "down", w.rssi,
+                     w.eth_up ? w.eth_ip : w.eth_state,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)esp_get_free_heap_size());
             for (int i = 0; i < st.npeers; i++) {
                 if (st.peers[i].last_err[0]) {

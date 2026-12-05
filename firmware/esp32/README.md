@@ -96,6 +96,48 @@ and FTDI code follows the Linux drivers and is untested on hardware until
 a real stick is plugged in. The protocol is in [PROTOCOL.md](PROTOCOL.md)
 section 7.
 
+## Wired network (W5500)
+
+The ESP32-S3 has no Ethernet of its own; a WIZnet W5500 on SPI gives it a
+cable connection (ESP-IDF's `esp_eth` driver, lwIP on top, as on Wi-Fi).
+Settings, Network:
+
+* **Auto** (the default): the cable carries the traffic while it is
+  plugged in and has an address. Wi-Fi then leaves its network (otherwise
+  traffic to the local network would still go out over Wi-Fi) and joins
+  again when the cable goes; the cable takes over again when it returns.
+  The wired interface also has the higher route priority.
+* **Wired**: Wi-Fi stays off. If no W5500 answers at start, Wi-Fi is used
+  anyway, so the device stays reachable; with no wired network for 2
+  minutes the setup network comes up.
+* **Wi-Fi**: the module, if any, is not started.
+
+Ethernet module: **None** (default; nothing of the Ethernet code runs),
+**Waveshare ESP32-S3-ETH** (its built in W5500: SCLK 13, MOSI 11, MISO 12,
+CS 14, INT 10, RST 9, from Waveshare's "ESP32-S3-ETH Development
+Environment Setup ESP-IDF" page, docs.waveshare.com/ESP32-S3-ETH),
+**W5500 module on the GoouuuTech board** (wire SCLK 12, MOSI 11, MISO 13,
+CS 10, INT 4, RST 5, 3.3 V and GND: the SPI2 pins of the IO MUX plus two
+free pins, clear of USB 19 and 20, flash and octal PSRAM 26 to 37, the
+strapping pins 0, 3, 45 and 46, the console UART 43 and 44 and the light
+48), or **other pins** (`SCLK,MOSI,MISO,CS,INT,RST`, INT and RST may be
+-1; the page refuses the pins above). Saving restarts the device.
+
+The Status tab shows the module and its state (no W5500 found, no cable,
+cable in, connected), each address, and which network is in use. The
+listener, the web page and mDNS answer on every interface; reverse connect
+follows the default route; the self-signed web certificate names the wired
+address too and is made again when it changes (your own certificate is
+left as it is).
+
+Without a W5500 the start fails in about 0.1 s (111 ms, tested on the
+board with both profiles' pins unconnected: the page was back as fast as
+with no module, Wi-Fi unchanged). If the Ethernet start crashes or hangs
+(15 s) three starts in a row, the next start leaves it off (a power cycle
+or a normal restart tries again), and holding BOOT for 10 seconds sets the
+network back to Wi-Fi with no module, so a wrong module or wiring cannot
+lock out a board without a serial cable. **Wired is untested with a real W5500.**
+
 ## Layout
 
 | Path | What |
@@ -108,7 +150,7 @@ section 7.
 | `components/ubusbhost` | the real backend on the ESP-IDF USB Host Library |
 | `components/ubserial` | serial bridge mode: the CDC ACM, CP210x, CH34x and FTDI drivers on the backend interface, and the RFC 2217 server. Portable C. |
 | `components/ubweb` | the web page and its API, captive portal DNS, password hashes (`ub_pwhash.c` is portable) |
-| `main` | the ESP app: NVS, Wi-Fi and the setup network, mDNS, light and button, update check, start (`idf_component.yml` pulls `espressif/mdns`) |
+| `main` | the ESP app: NVS, Wi-Fi and the setup network, the W5500 wired network (`eth_mgr.c`), mDNS, light and button, update check, start (`idf_component.yml` pulls `espressif/mdns`) |
 | `host` | plain CMake build of the portable parts for Linux: unit tests and `ubnode_host` |
 
 The device backend interface is `components/ubproto/include/ub_backend.h`
@@ -202,7 +244,8 @@ and `GetLocal` return the Go shapes (the ESP's extras are under `esp`);
 ESP only: `Setup(ssid, wifiPassword, pagePassword, name)`, `Login`,
 `Logout`, `SetPassword(old, new)` (new `admin` goes back to the default),
 `SetName`, `SetWifi(ssid, password)`, `ScanWifi`, `SetupMode`, `Reboot`,
-`SetTestDevice(count)`, `TestPlug(n, present)`, `SetAccess(key, all,
+`SetNetwork(mode, module, pins)` (restarts), `SetTestDevice(count)`,
+`TestPlug(n, present)`, `SetAccess(key, all,
 names)` and `SetSerial(key, on, line)` (both refused while the password is
 `admin`), `SetWebCert(cert, key)`,
 `ClearWebCert`, and `POST api/ota` with
@@ -307,8 +350,9 @@ Hold BOOT for 3 seconds (light turns blue): setup mode for 10 minutes, the
 setup network plus a fresh pairing code that the page shows to devices on
 the setup network without a login (they are next to the device). Hold for
 10 seconds (light turns white): the page password also goes back to the
-default, `admin`, and the setup network is open (no password) for those 10
-minutes. Pins: `CONFIG_UB_LED_GPIO` (48; 38 on DevKitC-1
+default, `admin`, the setup network is open (no password) for those 10
+minutes, and from the next start the network is Wi-Fi with no Ethernet
+module. Pins: `CONFIG_UB_LED_GPIO` (48; 38 on DevKitC-1
 v1.1), `CONFIG_UB_BUTTON_GPIO` (0).
 
 ## Firmware update

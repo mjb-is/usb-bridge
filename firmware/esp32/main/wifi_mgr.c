@@ -25,6 +25,8 @@ static EventGroupHandle_t events;
 static char sta_ssid[33];
 static int sta_configured;
 static volatile int sta_up;
+static volatile int wired_up; // the wired network has an address (eth_mgr.c)
+static volatile int sta_paused; // Auto with the cable up: the station stays off its network
 static char ip_str[16];
 static char ap_ssid[33];
 static char ap_pass[64];
@@ -57,7 +59,7 @@ static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
         sta_up = 0;
         ip_str[0] = 0;
         xEventGroupClearBits(events, GOT_IP);
-        if (sta_configured) {
+        if (sta_configured && !sta_paused) {
             // Trying to join scans every channel, which upsets phones on the
             // setup access point: slow down while someone uses it.
             int nb = (int)(sizeof(backoff_s) / sizeof(backoff_s[0]));
@@ -79,12 +81,30 @@ static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-void wifi_init(const char *hostname, const char *ssid, const char *pass, const char *setup_pass)
+void wifi_note_wired(int up, int step_aside)
+{
+    int was = wired_up;
+    wired_up = up;
+    int want_paused = up && step_aside && sta_configured;
+    if (want_paused && !sta_paused) {
+        sta_paused = 1;
+        esp_timer_stop(retry_timer);
+        ESP_LOGI(TAG, "cable up: Wi-Fi leaves %s until the cable goes", sta_ssid);
+        esp_wifi_disconnect();
+    } else if (!want_paused && sta_paused) {
+        sta_paused = 0;
+        fails = 0;
+        ESP_LOGI(TAG, "%s: joining Wi-Fi %s again", was && !up ? "cable gone" : "Wi-Fi back on", sta_ssid);
+        esp_wifi_connect();
+    }
+}
+
+void wifi_init(const char *hostname, const char *ssid, const char *pass, const char *setup_pass, int use_sta)
 {
     snprintf(ap_pass, sizeof(ap_pass), "%s", setup_pass ? setup_pass : "");
     events = xEventGroupCreate();
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    // esp_netif_init and the default event loop: done in main (Ethernet may
+    // start first).
     sta_if = esp_netif_create_default_wifi_sta();
     ap_if = esp_netif_create_default_wifi_ap();
     esp_netif_set_hostname(sta_if, hostname);
@@ -101,7 +121,7 @@ void wifi_init(const char *hostname, const char *ssid, const char *pass, const c
     esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
     snprintf(ap_ssid, sizeof(ap_ssid), "usb-bridge-%02X%02X%02X", mac[3], mac[4], mac[5]);
 
-    sta_configured = ssid && ssid[0];
+    sta_configured = use_sta && ssid && ssid[0];
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     if (sta_configured) {
         snprintf(sta_ssid, sizeof(sta_ssid), "%s", ssid);
@@ -118,6 +138,8 @@ void wifi_init(const char *hostname, const char *ssid, const char *pass, const c
     ESP_ERROR_CHECK(esp_wifi_start());
     if (sta_configured) {
         ESP_LOGI(TAG, "connecting to Wi-Fi %s", ssid);
+    } else if (!use_sta) {
+        ESP_LOGI(TAG, "Network: wired, Wi-Fi only for the setup network");
     } else {
         ESP_LOGW(TAG, "no Wi-Fi network set up: open the setup network %s", ap_ssid);
         wifi_ap_start(0);
@@ -188,7 +210,7 @@ void wifi_setup_open(int seconds)
 
 void wifi_tick(void)
 {
-    if (ap_on && sta_up && now_s() >= ap_until && now_s() >= window_until && ap_clients() == 0) {
+    if (ap_on && (sta_up || wired_up) && now_s() >= ap_until && now_s() >= window_until && ap_clients() == 0) {
         ubweb_captive_dns(0);
         esp_wifi_set_mode(WIFI_MODE_STA);
         esp_wifi_set_ps(WIFI_PS_NONE);

@@ -6,10 +6,16 @@
 
 // ---- Wi-Fi (wifi_mgr.c) ----
 
-// Starts Wi-Fi: the station when ssid is set, else the setup access point.
-// hostname is given to DHCP (routers list the device under it). The setup
-// network uses setup_pass (WPA2), or is open when that is shorter than 8.
-void wifi_init(const char *hostname, const char *ssid, const char *pass, const char *setup_pass);
+// Starts Wi-Fi: the station when ssid is set (and use_sta), else the setup
+// access point (unless the wired network is in use: without use_sta the
+// radio only serves the setup network when it is asked for). hostname is
+// given to DHCP (routers list the device under it). The setup network uses
+// setup_pass (WPA2), or is open when that is shorter than 8.
+void wifi_init(const char *hostname, const char *ssid, const char *pass, const char *setup_pass, int use_sta);
+// The wired network is up (or not): the setup network may then go off as
+// it does once Wi-Fi is up. With step_aside, the station leaves its network
+// while the cable is up and joins again when it goes. From the main loop.
+void wifi_note_wired(int up, int step_aside);
 // The setup network's password.
 const char *wifi_setup_password(void);
 // Like wifi_setup_window, and the setup network is open (no password) for
@@ -26,6 +32,20 @@ void wifi_setup_window(int seconds);
 // Once a second from the main loop.
 void wifi_tick(void);
 void wifi_status(ubweb_wifi_t *out);
+
+// ---- wired network, W5500 on SPI (eth_mgr.c) ----
+
+// Starts Ethernet for board profile board ("waveshare-s3-eth",
+// "goouuu-w5500", or "custom" with pins "SCLK,MOSI,MISO,CS,INT,RST", INT
+// and RST -1 for none). 0 when a W5500 answered; -1 for no profile, bad
+// pins or no chip (everything undone, Wi-Fi carries on).
+int eth_start(const char *board, const char *custom_pins, const char *hostname);
+// Fills the eth_* fields of the status.
+void eth_status(ubweb_wifi_t *out);
+// Checks custom pins (0 or -1), and the label of a profile ("" if unknown).
+int eth_parse_pins(const char *s, int pins[6]);
+int eth_check_pins(const char *s);
+const char *eth_board_label(const char *id);
 
 // ---- light and button (indicator.c) ----
 

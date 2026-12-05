@@ -562,6 +562,22 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     cJSON_AddStringToObject(wi, "apSSID", w.ap_ssid);
     cJSON_AddNumberToObject(wi, "apClients", w.ap_clients);
     cJSON_AddNumberToObject(e, "setupWindow", w.setup_window_s);
+    cJSON *ne = cJSON_AddObjectToObject(e, "net");
+    char board[24], pins[48];
+    cfg_get("eth_board", board, sizeof(board));
+    cfg_get("eth_pins", pins, sizeof(pins));
+    cJSON_AddStringToObject(ne, "mode", w.net_mode[0] ? w.net_mode : "auto");
+    cJSON_AddStringToObject(ne, "board", board[0] ? board : "none");
+    cJSON_AddStringToObject(ne, "pins", pins);
+    cJSON_AddBoolToObject(ne, "supported", cfg.eth_board_label != NULL);
+    cJSON_AddStringToObject(ne, "ethBoard", w.eth_board);
+    cJSON_AddStringToObject(ne, "ethState", w.eth_state[0] ? w.eth_state : "off");
+    cJSON_AddBoolToObject(ne, "ethPresent", w.eth_present);
+    cJSON_AddBoolToObject(ne, "ethLink", w.eth_link);
+    cJSON_AddBoolToObject(ne, "ethUp", w.eth_up);
+    cJSON_AddStringToObject(ne, "ethIp", w.eth_ip);
+    // What carries traffic now: the cable wins while it has an address.
+    cJSON_AddStringToObject(ne, "active", w.eth_up ? "wired" : w.sta_connected ? "wifi" : "");
     cJSON *rv = cJSON_AddObjectToObject(e, "reverse");
     cJSON_AddNumberToObject(rv, "idle", st.idle);
     cJSON_AddNumberToObject(rv, "serving", st.serving);
@@ -914,6 +930,42 @@ static esp_err_t m_set_wifi(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+// SetNetwork [mode, board, pins]: Auto, Wired or Wi-Fi, the Ethernet module
+// ("none", a profile, or "custom" with pins "SCLK,MOSI,MISO,CS,INT,RST").
+// Takes effect after a restart, which follows.
+static esp_err_t m_set_network(httpd_req_t *r, cJSON *args)
+{
+    const char *mode = arg_str(args, 0), *board = arg_str(args, 1), *pins = arg_str(args, 2);
+    if (!mode || !board || !pins) {
+        return reply_error(r, "SetNetwork takes a mode, an Ethernet module and pins (text)");
+    }
+    if (strcmp(mode, "auto") != 0 && strcmp(mode, "wired") != 0 && strcmp(mode, "wifi") != 0) {
+        return reply_error(r, "the network is auto, wired or wifi");
+    }
+    if (cfg.eth_board_label == NULL && strcmp(board, "none") != 0) {
+        return reply_error(r, "this firmware has no wired network support");
+    }
+    if (strcmp(board, "none") != 0 && !cfg.eth_board_label(board)[0]) {
+        return reply_error(r, "unknown Ethernet module");
+    }
+    if (strcmp(board, "custom") == 0 && (strlen(pins) > 40 || cfg.eth_check_pins(pins) != 0)) {
+        return reply_error(r, "pins are six numbers SCLK,MOSI,MISO,CS,INT,RST (INT and RST may be -1), all different, "
+                              "not USB (19, 20), flash or PSRAM (26 to 37), strapping pins (0, 3, 45, 46), the "
+                              "console (43, 44), the light or the button");
+    }
+    if (strcmp(mode, "wired") == 0 && strcmp(board, "none") == 0) {
+        return reply_error(r, "wired needs an Ethernet module: choose one first");
+    }
+    // eth_tries: saving starts the count of failed Ethernet starts afresh.
+    if (cfg_set("net_mode", mode) != 0 || cfg_set("eth_board", board) != 0 ||
+        cfg_set("eth_pins", strcmp(board, "custom") == 0 ? pins : "") != 0 || cfg_set("eth_tries", "0") != 0) {
+        return reply_error(r, "storing the network settings failed");
+    }
+    UB_LOGI("web: network %s, Ethernet module %s: restarting", mode, board);
+    ubweb_restart_later(1500);
+    return reply_result(r, NULL);
+}
+
 static esp_err_t m_scan(httpd_req_t *r, cJSON *args)
 {
     wifi_scan_config_t sc = {.show_hidden = false};
@@ -1076,6 +1128,7 @@ static const method_t methods[] = {
     {"SetSerial", 3, AUTH, m_set_serial},
     {"SetName", 1, AUTH, m_set_name},
     {"SetWifi", 2, AUTH, m_set_wifi},
+    {"SetNetwork", 3, AUTH, m_set_network},
     {"ScanWifi", 0, AUTH, m_scan},
     {"SetupMode", 0, AUTH, m_setup_mode},
     {"Reboot", 0, AUTH, m_reboot},
@@ -1338,6 +1391,7 @@ static void register_all(httpd_handle_t srv)
 static httpd_handle_t https_srv;
 static uint8_t *own_cert, *own_key; // in use while HTTPS runs with them
 static uint32_t cert_ip;             // the station address the self-signed one names
+static uint32_t cert_eth_ip;         // and the wired one
 
 // Seconds since 1970, or 0 while the clock is not set (no SNTP answer yet).
 static long long clock_now(void)
@@ -1444,16 +1498,19 @@ static int start_https(void)
     if (cfg.mdns_name && cfg.mdns_name[0]) {
         dns[nd++] = cfg.mdns_name;
     }
-    uint8_t ips[2][4] = {{0}, AP_IP_BYTES};
+    // Addresses: Wi-Fi, the wired network, and the setup network's.
+    uint8_t ips[3][4] = {{0}, {0}, {0}};
+    static const uint8_t ap_ip[4] = AP_IP_BYTES;
     int ni = 0;
     cert_ip = netif_addr("WIFI_STA_DEF");
+    cert_eth_ip = netif_addr("ETH_DEF");
     if (cert_ip) {
-        memcpy(ips[0], &cert_ip, 4); // network byte order, as the SAN wants
-        ni = 2;
-    } else {
-        memcpy(ips[0], ips[1], 4);
-        ni = 1;
+        memcpy(ips[ni++], &cert_ip, 4); // network byte order, as the SAN wants
     }
+    if (cert_eth_ip) {
+        memcpy(ips[ni++], &cert_eth_ip, 4);
+    }
+    memcpy(ips[ni++], ap_ip, 4);
     int len = ub_identity_web_cert(&n->id, n->name, dns, nd, (const uint8_t (*)[4])ips, ni, cert, sizeof(cert),
                                    cert_sha);
     int klen = ub_identity_key_der(&n->id, key, sizeof(key));
@@ -1476,8 +1533,8 @@ static int start_https(void)
 
 void ubweb_tick(void)
 {
-    uint32_t ip = netif_addr("WIFI_STA_DEF");
-    int moved = !cert_own && https_up && ip != 0 && ip != cert_ip;
+    uint32_t ip = netif_addr("WIFI_STA_DEF"), eip = netif_addr("ETH_DEF");
+    int moved = !cert_own && https_up && ((ip != 0 && ip != cert_ip) || (eip != 0 && eip != cert_eth_ip));
     if (!reload_wanted && !moved) {
         return;
     }

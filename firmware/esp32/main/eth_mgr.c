@@ -1,0 +1,283 @@
+// Wired network: a WIZnet W5500 on SPI (the ESP32-S3 has no Ethernet MAC of
+// its own), through ESP-IDF's esp_eth driver in MAC RAW mode, so lwIP runs
+// on it like on Wi-Fi. Nothing here runs unless an Ethernet module is
+// chosen in Settings; without a W5500 on the pins the driver's chip check
+// fails, the module is reported as not found and Wi-Fi carries on.
+//
+// Wired has the higher route priority, so with both up (Network: Auto) the
+// default route, and so reverse connect, goes over the cable; listeners,
+// the web page and mDNS answer on every interface.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "app.h"
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "esp_eth.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "sdkconfig.h"
+
+static const char *TAG = "usb-bridge";
+
+// Pins of a board profile; -1 for INT (polled) or RST (none).
+typedef struct {
+    const char *id;
+    const char *label;
+    int sclk, mosi, miso, cs, intr, rst;
+} eth_board_t;
+
+// Waveshare ESP32-S3-ETH: W5500 on SPI2, MISO 12, MOSI 11, SCLK 13, CS 14,
+// RST 9, INT 10 (Waveshare, "ESP32-S3-ETH Development Environment Setup
+// ESP-IDF", docs.waveshare.com/ESP32-S3-ETH).
+// GoouuuTech ESP32-S3 N16R8 (DevKitC-1 layout) with a W5500 module wired
+// to the SPI2 IO MUX pins 10 to 13 plus 4 and 5: all on the headers and
+// clear of USB (19, 20), flash and octal PSRAM (26 to 37), the strapping
+// pins (0, 3, 45, 46), the console UART (43, 44) and the light (48).
+static const eth_board_t boards[] = {
+    {"waveshare-s3-eth", "Waveshare ESP32-S3-ETH", 13, 11, 12, 14, 10, 9},
+    {"goouuu-w5500", "W5500 module on the GoouuuTech board", 12, 11, 13, 10, 4, 5},
+};
+
+static esp_netif_t *eth_if;
+static esp_eth_handle_t eth_h;
+static volatile int eth_link, eth_up;
+static char eth_ip[16];
+static char eth_state[48] = "off";
+static char eth_label[48] = "";
+// eth_state and eth_ip are written by the event task and read by others.
+static portMUX_TYPE lk = portMUX_INITIALIZER_UNLOCKED;
+
+static void set_state(const char *s)
+{
+    char tmp[sizeof(eth_state)];
+    snprintf(tmp, sizeof(tmp), "%s", s);
+    taskENTER_CRITICAL(&lk);
+    memcpy(eth_state, tmp, sizeof(tmp));
+    taskEXIT_CRITICAL(&lk);
+}
+
+static void set_ip(const char *s)
+{
+    char tmp[sizeof(eth_ip)];
+    snprintf(tmp, sizeof(tmp), "%s", s);
+    taskENTER_CRITICAL(&lk);
+    memcpy(eth_ip, tmp, sizeof(tmp));
+    taskEXIT_CRITICAL(&lk);
+}
+
+const char *eth_board_label(const char *id)
+{
+    for (size_t i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
+        if (strcmp(boards[i].id, id) == 0) {
+            return boards[i].label;
+        }
+    }
+    return strcmp(id, "custom") == 0 ? "W5500 on custom pins" : "";
+}
+
+// A pin the W5500 may use on an ESP32-S3 N16R8: not USB, not flash or
+// octal PSRAM, not a strapping pin.
+static int pin_ok(int p, int optional)
+{
+    if (p == -1) {
+        return optional;
+    }
+    if (p < 0 || p > 48 || p == 0 || p == 3 || p == 19 || p == 20 || (p >= 22 && p <= 37) || p == 45 || p == 46) {
+        return 0;
+    }
+    if (p == 43 || p == 44 || p == CONFIG_UB_LED_GPIO || p == CONFIG_UB_BUTTON_GPIO) {
+        return 0; // the console UART, the light and the button
+    }
+    return 1;
+}
+
+int eth_parse_pins(const char *s, int pins[6])
+{
+    int n = sscanf(s, "%d,%d,%d,%d,%d,%d", &pins[0], &pins[1], &pins[2], &pins[3], &pins[4], &pins[5]);
+    if (n != 6) {
+        return -1;
+    }
+    for (int i = 0; i < 6; i++) {
+        if (!pin_ok(pins[i], i >= 4)) {
+            return -1;
+        }
+        for (int j = 0; j < i; j++) {
+            if (pins[i] != -1 && pins[i] == pins[j]) {
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+int eth_check_pins(const char *s)
+{
+    int p[6];
+    return eth_parse_pins(s, p);
+}
+
+static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == ETH_EVENT && id == ETHERNET_EVENT_CONNECTED) {
+        eth_link = 1;
+        set_state("cable in, waiting for an address");
+        ESP_LOGI(TAG, "Ethernet: cable in");
+    } else if (base == ETH_EVENT && id == ETHERNET_EVENT_DISCONNECTED) {
+        eth_link = 0;
+        eth_up = 0;
+        set_ip("");
+        set_state("no cable");
+        ESP_LOGI(TAG, "Ethernet: cable out");
+    } else if (base == IP_EVENT && id == IP_EVENT_ETH_GOT_IP) {
+        ip_event_got_ip_t *e = data;
+        char ip[16];
+        snprintf(ip, sizeof(ip), IPSTR, IP2STR(&e->ip_info.ip));
+        set_ip(ip);
+        eth_up = 1;
+        set_state("connected");
+        ESP_LOGI(TAG, "Ethernet up, address %s", ip);
+    } else if (base == IP_EVENT && id == IP_EVENT_ETH_LOST_IP) {
+        eth_up = 0;
+        set_ip("");
+        set_state(eth_link ? "cable in, no address" : "no cable");
+    }
+}
+
+int eth_start(const char *board, const char *custom, const char *hostname)
+{
+    int p[6];
+    const eth_board_t *b = NULL;
+    for (size_t i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
+        if (strcmp(boards[i].id, board) == 0) {
+            b = &boards[i];
+        }
+    }
+    if (b) {
+        int q[6] = {b->sclk, b->mosi, b->miso, b->cs, b->intr, b->rst};
+        memcpy(p, q, sizeof(p));
+    } else if (strcmp(board, "custom") == 0) {
+        if (eth_parse_pins(custom, p) != 0) {
+            set_state("the custom pins are not usable");
+            ESP_LOGE(TAG, "Ethernet: custom pins \"%s\" not usable", custom);
+            return -1;
+        }
+    } else {
+        return -1; // no module chosen: nothing runs
+    }
+    snprintf(eth_label, sizeof(eth_label), "%s", eth_board_label(board));
+    int64_t t0 = esp_timer_get_time();
+    ESP_LOGI(TAG, "Ethernet: looking for a W5500 (%s: SCLK %d, MOSI %d, MISO %d, CS %d, INT %d, RST %d)", eth_label,
+             p[0], p[1], p[2], p[3], p[4], p[5]);
+    spi_bus_config_t bus = {
+        .sclk_io_num = p[0],
+        .mosi_io_num = p[1],
+        .miso_io_num = p[2],
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+    };
+    if (spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) {
+        set_state("the SPI bus did not start");
+        return -1;
+    }
+    if (p[4] >= 0) {
+        esp_err_t e = gpio_install_isr_service(0);
+        if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+            p[4] = -1; // poll instead
+        }
+    }
+    spi_device_interface_config_t dev = {
+        .command_bits = 16,
+        .address_bits = 8,
+        .mode = 0,
+        .clock_speed_hz = 20 * 1000 * 1000,
+        .queue_size = 20,
+        .spics_io_num = p[3],
+    };
+    eth_w5500_config_t wc = ETH_W5500_DEFAULT_CONFIG(SPI2_HOST, &dev);
+    wc.int_gpio_num = p[4];
+    wc.poll_period_ms = p[4] >= 0 ? 0 : 10;
+    eth_mac_config_t mc = ETH_MAC_DEFAULT_CONFIG();
+    eth_phy_config_t pc = ETH_PHY_DEFAULT_CONFIG();
+    pc.reset_gpio_num = p[5];
+    esp_eth_mac_t *mac = esp_eth_mac_new_w5500(&wc, &mc);
+    esp_eth_phy_t *phy = esp_eth_phy_new_w5500(&pc);
+    esp_eth_config_t ec = ETH_DEFAULT_CONFIG(mac, phy);
+    esp_err_t err = mac && phy ? esp_eth_driver_install(&ec, &eth_h) : ESP_ERR_NO_MEM;
+    int ms = (int)((esp_timer_get_time() - t0) / 1000);
+    if (err != ESP_OK) {
+        // Most likely no W5500 on these pins (its version register did not
+        // answer). Undo everything, so the pins and the bus are free again.
+        if (mac) {
+            mac->del(mac);
+        }
+        if (phy) {
+            phy->del(phy);
+        }
+        eth_h = NULL;
+        spi_bus_free(SPI2_HOST);
+        char st[48];
+        snprintf(st, sizeof(st), "no W5500 found (looked for %d ms)", ms);
+        set_state(st);
+        ESP_LOGW(TAG, "Ethernet: no W5500 found (%s, %d ms): Wi-Fi only", esp_err_to_name(err), ms);
+        return -1;
+    }
+    uint8_t mac_addr[6];
+    esp_read_mac(mac_addr, ESP_MAC_ETH);
+    esp_eth_ioctl(eth_h, ETH_CMD_S_MAC_ADDR, mac_addr);
+    esp_netif_inherent_config_t base = ESP_NETIF_INHERENT_DEFAULT_ETH();
+    base.route_prio = 200; // above Wi-Fi (100): the cable wins while it is up
+    esp_netif_config_t nc = {.base = &base, .driver = NULL, .stack = ESP_NETIF_NETSTACK_DEFAULT_ETH};
+    eth_if = esp_netif_new(&nc);
+    esp_eth_netif_glue_handle_t glue = eth_if ? esp_eth_new_netif_glue(eth_h) : NULL;
+    int ok = glue != NULL && esp_netif_attach(eth_if, glue) == ESP_OK;
+    if (ok) {
+        esp_netif_set_hostname(eth_if, hostname);
+        esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, handler, NULL);
+        esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, handler, NULL);
+        esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP, handler, NULL);
+        set_state("no cable"); // before the start: its events may follow at once
+        ok = esp_eth_start(eth_h) == ESP_OK;
+    }
+    if (!ok) {
+        // Back to nothing: Wi-Fi carries on as if no module was chosen.
+        esp_event_handler_unregister(ETH_EVENT, ESP_EVENT_ANY_ID, handler);
+        esp_event_handler_unregister(IP_EVENT, IP_EVENT_ETH_GOT_IP, handler);
+        esp_event_handler_unregister(IP_EVENT, IP_EVENT_ETH_LOST_IP, handler);
+        if (glue) {
+            esp_eth_del_netif_glue(glue);
+        }
+        if (eth_if) {
+            esp_netif_destroy(eth_if);
+            eth_if = NULL;
+        }
+        esp_eth_driver_uninstall(eth_h);
+        mac->del(mac);
+        phy->del(phy);
+        eth_h = NULL;
+        spi_bus_free(SPI2_HOST);
+        set_state("the W5500 did not start");
+        ESP_LOGE(TAG, "Ethernet: the W5500 answered but did not start: Wi-Fi only");
+        return -1;
+    }
+    ESP_LOGI(TAG, "Ethernet: W5500 found (%d ms), MAC %02x:%02x:%02x:%02x:%02x:%02x", ms, mac_addr[0], mac_addr[1],
+             mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
+    return 0;
+}
+
+void eth_status(ubweb_wifi_t *o)
+{
+    snprintf(o->eth_board, sizeof(o->eth_board), "%s", eth_label);
+    taskENTER_CRITICAL(&lk);
+    memcpy(o->eth_state, eth_state, sizeof(o->eth_state));
+    memcpy(o->eth_ip, eth_ip, sizeof(o->eth_ip));
+    taskEXIT_CRITICAL(&lk);
+    o->eth_present = eth_h != NULL;
+    o->eth_link = eth_link;
+    o->eth_up = eth_up;
+}

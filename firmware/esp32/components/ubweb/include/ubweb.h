@@ -36,6 +36,14 @@ typedef struct {
     char ap_ssid[33];
     int ap_clients;
     int setup_window_s;  // seconds left of setup mode started with the button, or 0
+    // The network setting and the wired side (W5500 on SPI).
+    char net_mode[8];    // "auto", "wired" or "wifi"
+    char eth_board[48];  // the Ethernet module chosen, "" for none
+    char eth_state[48];  // "off", "no W5500 found", "no cable", "connected", ...
+    int eth_present;     // a W5500 answered
+    int eth_link;        // cable in
+    int eth_up;          // with an address
+    char eth_ip[16];
 } ubweb_wifi_t;
 
 typedef struct {
@@ -51,6 +59,10 @@ typedef struct {
     int (*test_device_on)(void);            // how many now
     int (*test_plug)(int i, int present);   // unplug or plug test device i (0 based); 0 or -1
     int (*test_unplugged)(void);            // bit i: test device i unplugged
+    // Ethernet module profiles: the label of a profile id ("" if unknown),
+    // and a check of custom pins (0 or -1). NULL: no wired network support.
+    const char *(*eth_board_label)(const char *id);
+    int (*eth_check_pins)(const char *pins);
 } ubweb_config_t;
 
 // Starts the web servers. Returns 0 when the page is served (over HTTPS, or

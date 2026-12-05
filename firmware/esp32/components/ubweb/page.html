@@ -192,6 +192,8 @@ progress { width: 100%; }
       <dt>Name</dt><dd id="dName"></dd>
       <dt>Address</dt><dd id="dIp"></dd>
       <dt>Wi-Fi</dt><dd><span id="dWifi"></span> <span class="muted" id="dSig"></span></dd>
+      <dt class="hidden" id="dEthL">Wired</dt><dd class="hidden" id="dEth"></dd>
+      <dt>Network</dt><dd id="dNet"></dd>
       <dt>Firmware</dt><dd><span id="dVer"></span> <span class="muted" id="dSlot"></span></dd>
       <dt>Key</dt><dd class="mono" id="dKey"></dd>
       <dt>Certificate</dt><dd><span class="mono" id="dCert"></span> <span class="muted">SHA-256, compare with the browser's</span></dd>
@@ -270,6 +272,30 @@ progress { width: 100%; }
   <input id="wPass" type="password" autocomplete="off">
   <div class="row"><button class="primary" id="wGo">Save and restart</button></div>
   <div class="msg" id="wMsg"></div>
+</section>
+
+<section class="card hidden authOnly" data-tab="settings" id="netCard">
+  <h2>Network</h2>
+  <p class="hint">A W5500 Ethernet module on SPI gives this device a cable connection. Wired is untested on hardware so far.</p>
+  <div class="access" id="nMode">
+    <label><input type="radio" name="nMode" value="auto"> Auto: the cable while it is plugged in, Wi-Fi otherwise</label>
+    <label><input type="radio" name="nMode" value="wired"> Wired only (Wi-Fi stays off unless no module answers)</label>
+    <label><input type="radio" name="nMode" value="wifi"> Wi-Fi only</label>
+  </div>
+  <label for="nBoard">Ethernet module</label>
+  <select id="nBoard">
+    <option value="none">None</option>
+    <option value="waveshare-s3-eth">Waveshare ESP32-S3-ETH (built in)</option>
+    <option value="goouuu-w5500">W5500 module on the GoouuuTech board</option>
+    <option value="custom">W5500 on other pins</option>
+  </select>
+  <p class="hint" id="nBoardPins"></p>
+  <div id="nCustomBox" class="hidden">
+    <label for="nPins">Pins: SCLK, MOSI, MISO, CS, INT, RST (INT and RST may be -1)</label>
+    <input id="nPins" class="mono" placeholder="12,11,13,10,4,5" autocomplete="off" spellcheck="false">
+  </div>
+  <div class="row"><button class="primary" id="nNetGo">Save and restart</button></div>
+  <div class="msg" id="nNetMsg"></div>
 </section>
 
 <section class="card hidden authOnly" data-tab="settings">
@@ -555,7 +581,21 @@ function render() {
   $("dSlot").textContent = e.partition ? (e.firmwareState === "checking" ? e.partition + ", new: checking it works" : e.partition) : "";
   $("dWifi").textContent = !w.configured ? "not set up" : w.connected ? w.ssid : "connecting to " + (w.ssid || "the stored network");
   $("dSig").textContent = w.connected ? w.rssi + " dBm, " + signal(w.rssi) : "";
-  $("dIp").textContent = w.ip || "-";
+  const net = e.net || {};
+  $("dIp").textContent = [net.ethUp ? net.ethIp + " (wired)" : "", w.ip ? w.ip + (net.ethUp ? " (Wi-Fi)" : "") : ""].filter(Boolean).join(", ") || "-";
+  const ethOn = net.board && net.board !== "none";
+  show("dEthL", ethOn); show("dEth", ethOn);
+  $("dEth").textContent = ethOn ? (net.ethBoard || net.board) + ": " + (net.ethState || "off") : "";
+  $("dNet").textContent = ({ auto: "Auto", wired: "Wired", wifi: "Wi-Fi" }[net.mode] || "Auto") +
+    (net.active ? ", using " + (net.active === "wired" ? "the cable" : "Wi-Fi") : ", no network");
+  if (!$("netCard").dataset.filled && e.authed) {
+    $("netCard").dataset.filled = "1";
+    const r = document.querySelector("input[name=nMode][value=" + (net.mode || "auto") + "]");
+    if (r) r.checked = true;
+    $("nBoard").value = net.board || "none";
+    $("nPins").value = net.pins || "";
+    netBoardChanged();
+  }
   $("dAp").textContent = w.apActive ? w.apSSID : "off";
   $("dApMore").textContent = w.apActive ? w.apClients + " joined" + (e.setupWindow ? ", " + mins(e.setupWindow) + " left" : "") : "";
   $("apName").textContent = w.apSSID;
@@ -746,6 +786,24 @@ $("wGo").onclick = () => {
   if (!confirm("Switch to " + ssid + " and restart? If it cannot join, the device opens its setup network again.")) return;
   call("SetWifi", ssid, $("wPass").value).then(() => { $("wPass").value = ""; restarting("wMsg", "Saved. Restarting on " + ssid + "..."); })
     .catch((e) => msg("wMsg", e, "err"));
+};
+const BOARD_PINS = {
+  "waveshare-s3-eth": "SCLK 13, MOSI 11, MISO 12, CS 14, INT 10, RST 9 (as Waveshare documents the board).",
+  "goouuu-w5500": "Wire the module to SCLK 12, MOSI 11, MISO 13, CS 10, INT 4, RST 5, 3.3 V and GND. These pins are free on the board.",
+};
+function netBoardChanged() {
+  const b = $("nBoard").value;
+  show("nCustomBox", b === "custom");
+  $("nBoardPins").textContent = BOARD_PINS[b] || (b === "none" ? "No module: Wi-Fi only." : "");
+}
+$("nBoard").onchange = netBoardChanged;
+$("nNetGo").onclick = () => {
+  const m = document.querySelector("input[name=nMode]:checked");
+  const mode = m ? m.value : "auto", board = $("nBoard").value;
+  if (!confirm("Save the network settings and restart?")) return;
+  call("SetNetwork", mode, board, board === "custom" ? $("nPins").value.replace(/\s/g, "") : "")
+    .then(() => restarting("nNetMsg", "Saved. Restarting..."))
+    .catch((e) => msg("nNetMsg", e, "err"));
 };
 $("cGo").onclick = () => {
   call("SetPassword", $("cOld").value, $("cNew").value).then(() => { $("cOld").value = $("cNew").value = ""; msg("cMsg", "Password changed.", "good"); refresh(); })
