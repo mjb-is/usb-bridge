@@ -3,6 +3,11 @@
 Rough order. Nothing here is promised; it is the plan.
 
 ## Done recently
+- **Headless web page** for any install (Raspberry Pi, thin client, NUC
+  without a screen): HTTPS with a certificate from the node key or your own,
+  a login (default `admin`, pairing and sharing refused until changed),
+  sessions and login limits, and `install.sh --web` to turn it on. See
+  [Headless installs](docs/manual/headless.md).
 - **Home Assistant app** (`usb-bridge-ha`): the desktop app's screens in the
   Home Assistant sidebar; attach and share on Home Assistant OS, so a Home
   Assistant VM no longer needs USB passthrough and can move between hosts.
