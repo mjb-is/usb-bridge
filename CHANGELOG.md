@@ -84,6 +84,11 @@ All notable changes are recorded here. The format follows
   Control API: `POST /reverse`, `reverse` in `POST /pair`, `links` in
   `GET /status`.
 - Licensed under GPL-3.0-or-later.
+- ESP32-S3 firmware (`firmware/esp32`): shares USB devices over Wi-Fi, in
+  USB/IP mode or serial mode, with its own HTTPS web page, pairing and
+  reverse connect. See the [ESP32 guide](firmware/esp32/README.md).
+- `usbbridge discover` and mDNS announcements (`daemon --no-mdns` turns them
+  off).
 - Desktop app `usbbridge-gui` for Windows and Linux (Wails): overview, local
   devices with share/unshare, peers with remote devices and attach,
   attachments with detach, pairing dialogs, light and dark themes.
@@ -117,4 +122,4 @@ First working version, built and tested on test machines.
 - Windows service (`usbbridge service install`), Linux systemd unit with
   hardening, Linux installer, release script for linux/amd64, linux/arm64 and
   windows/amd64.
-- Unit tests, in-process two-node tests and a live lab test kit (`test/lab`).
+- Unit tests, in-process two-node tests and a set of live test scripts (`test/lab`).

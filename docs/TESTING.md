@@ -1,5 +1,12 @@
 # Testing
 
+This page records what is tested and how. Live tests ran on virtual machines
+and a few real machines, for example a Raspberry Pi 5 reaching a server over
+4G with WireGuard. Test scripts are in `test/lab`. Results come from the
+development builds. Nothing here is a guarantee for your setup: if something
+fails for you, see [Troubleshooting](manual/troubleshooting.md) and open an
+issue.
+
 ## Automated
 
 `test/ci.sh` (same as the GitHub workflow): gofmt, `go vet` for Linux and
@@ -34,7 +41,7 @@ Unit and in-process tests cover:
   under a flood; status and settings API.
 * Windows tool output parsers (usbipd-win `state`, usbip-win2 `attach`).
 
-## Live lab (test/lab, run on test VMs)
+## Live tests (test/lab, run on test machines)
 
 | Path | Device | Result |
 |---|---|---|
@@ -47,7 +54,7 @@ Unit and in-process tests cover:
 | Linux → Windows | stick, after server restart | Windows reattached by itself |
 | Linux → Windows | virtual FTDI serial | COM port appears, but data shows FTDI status bytes every 62 bytes. Identical with stock `usbipd` + usbip-win2 and no usb-bridge, so it is QEMU's FTDI emulation with the Windows FTDI driver, not usb-bridge |
 | Windows (usbipd-win 5.3.0) → Linux | virtual stick | integrity match (write 6.7 MB/s) |
-| Linux over 4G + WireGuard → Linux | **real Sonoff ZBDongle-P (CC2652P, Z-Stack 2.7.1)** | read-only SYS_VERSION and 100 × SYS_PING: no loss, RTT median 51 ms (5 ms local) |
+| Raspberry Pi 5 over 4G with WireGuard → Linux server | real Sonoff ZBDongle-P (CC2652P, Z-Stack 2.7.1) | read-only SYS_VERSION and 100 × SYS_PING: no loss, RTT median 51 ms (5 ms local) |
 | same, 75 s silent link drop | real dongle | both ends tore down, dongle freed on the server, reattached 2 s after the link returned, 50/50 pings |
 | same, 30 minute soak (link timeout 120 s), port held open, SYS_PING every second | real dongle | 1,429 answered, 34 lost, all 34 inside 6 real 4G outages of 48 to 64 s (logged independently by a TCP probe); the serial port never vanished and the attachment was never dropped |
 | Linux over 4G → Windows Server 2022 | real dongle | device enumerated on Windows with its real name; no COM port because Windows Server has no CP210x driver and Windows Update offered none (install the Silicon Labs VCP driver on Windows) |
@@ -60,7 +67,7 @@ Unit and in-process tests cover:
 | Arch Linux as server | its own QEMU tablet, to a Debian VM | device appears on the Debian VM (lsusb) |
 | Reverse connect, Linux → Linux, the device VM refuses all incoming connections (nftables, `test/lab/fw.sh`) | virtual stick | normal pairing towards it fails (proves the block); `pair --reverse` from it works; status shows the link on both sides; list and attach through the reverse link; 128 MB integrity match; 60 s full outage: stayed attached, 32 MB integrity match after; restart of either daemon: reattached by itself, integrity match; `reverse off`: list refused with advice |
 | Home Assistant app, Home Assistant OS 18.5 VM (kernel 6.18.58) | virtual stick from a Linux VM; HA's own QEMU tablet | page and API through ingress (session cookie); pair HA → Linux and attach: HA lists the stick under Hardware with its by-id path; fresh install with Protection mode on and no full access works; reverse connect Linux → HA, attach over it; HA reboot: app starts and reattaches in 5 s; HA shares its tablet, Linux attaches it (lsusb) |
-| Real hardware over USB 3: USB to SATA M.2 SSD on a Proxmox host, reverse connect to a Windows laptop | SanDisk 32 GB in an ASMedia AS2235 | wiped and formatted NTFS remotely; 1 GB copy at 23 MB/s, SHA-256 match |
+| Real hardware over USB 3: USB to SATA M.2 SSD on a Linux server, reverse connect to a Windows laptop | SanDisk 32 GB in an ASMedia AS2235 | wiped and formatted NTFS remotely; 1 GB copy at 23 MB/s, SHA-256 match |
 | ESP32-S3 N16R8 (firmware/esp32), Wi-Fi -50 dBm, updated over the air only | its virtual test devices | HTTPS checks 15/15 (redirect, API refused on plain HTTP, certificate names, TLS 1.3, Secure cookie, pairing refused with the default password); two peers (the reverse one and one connecting in) each attach their own test device at once: loopback, 512 x 4 KiB bulk and 2 MB stream intact on both, 39 to 40 KiB/s each; the other peer is refused with "in use by home"; access limited to one peer hides the device from the other; unplug and plug: reattached by itself; 17/17, no reboot (internal RAM low point 40 KB); `usbbridge discover` finds the board; certificate from an internal CA installed with SetWebCert: `curl --cacert ROOT https://IP/` verifies, kept across a restart and an update; certificate switches without a reboot |
 | ESP32 serial bridge mode, host build (`ubnode_host`, fake CDC ACM device) with a Go daemon, reverse connect | fake loopback serial port | `serial_test.py` over `rfc2217://`: 8 KiB of every byte value intact, 256 KiB stream intact, baud rate 57600, 9600 and 115200 and 7E2 accepted, DTR and RTS seen back as DSR, DCD and RI in all four combinations (12/12); over `socket://` (plain) the same data checks; unplugged with a client open: the client's connection ends, after replug the port works again; switched back to USB/IP on the node: the attachment moved to vhci by itself (ttyACM). Unit tests: line settings, CH341 and FTDI baud registers against the Linux values, the RFC 2217 codec, the driver on the fake device |
 | ESP32-S3 serial bridge mode on the board (updated over the air), Wi-Fi, a Go daemon pairing in through the ESP's listener | test devices (CDC ACM loopback) | 10/10: `serial_test.py` over `rfc2217://` 12/12 (every byte value, baud and format changes, DTR and RTS seen back), plain the same data checks; stream 91 to 103 KiB/s against 36 KiB/s over USB/IP on the other test device at the same time of night, latency for 32 bytes median 16 to 18 ms either way (the Wi-Fi round trip); unplug with a client open: the client sees the close, the page shows unplugged, works again after plugging in; switched back to USB/IP on the page: the attachment moved to vhci by itself and the loopback works; page form in light and dark, phone and desktop width (Playwright, 22 checks) |
@@ -77,6 +84,11 @@ Unit and in-process tests cover:
 | usbip-win2 inside an MSI (first design) | n/a | fails: its vc_redist gets 1618 (another installation in progress) and devnode.exe cannot start without VCRUNTIME140_1.dll; hence the setup program |
 | Fedora 44 | n/a | usbip modules are in `kernel-modules-extra`, not installed by default; not tested further |
 
+Not yet tested on hardware: the ESP32 with real USB sticks (Zigbee, 433 MHz,
+Z-Wave, Bluetooth, storage), the ESP32 wired network with a real W5500 module,
+Windows on ARM64, and the Home Assistant app with a real Zigbee coordinator in
+Zigbee2MQTT or ZHA.
+
 ## User interfaces
 
 | Interface | How tested | Result |
@@ -88,6 +100,6 @@ Unit and in-process tests cover:
 | Web page with login (`--web :8443 --web-allow any`), Debian 13 | unit tests (`internal/ui`: login, cookie flags, default password refusals, cross site, password change ends other sessions, CLI reset ends sessions, rate limit, ranges, ingress mode, certificate names); live checks with curl and openssl; Playwright (Chromium) light and dark | login form, wrong password, banner, pairing code refused with the default password and issued after a change, change password dialog, log out, `web reset-password` logs the browser out; plain HTTP on the port refused; certificate SHA-256 equals the logged one; cross site login refused; locked out after 5 wrong passwords |
 | `install.sh --web 8444 --web-allow 192.0.2.0/24` | install, checks, `--no-web`, uninstall on Debian 13 | service runs with the options from `/etc/default/usb-bridge`, page over HTTPS, certificate in the journal, login, `--no-web` removes the page, clean uninstall |
 
-Lab scripts: `ub.sh` (isolated test node as a transient systemd unit),
+Test scripts: `ub.sh` (isolated test node as a transient systemd unit),
 `disk-integrity.sh`, `serial-echo.py`, `zstack-ping.py`, `link-drop.sh`,
 `stock-usbipd.sh` (control experiment), `vfat-hash.sh`, `check-modules.sh`.

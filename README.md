@@ -1,9 +1,12 @@
-# usb-bridge (working name)
+# usb-bridge
 
-**Use a USB device plugged into one computer from another computer, over the
-network, as if it were plugged in locally.** Like a network share, but for
-USB: Zigbee, Thread and Bluetooth dongles, serial adapters, printers,
-scanners, storage.
+usb-bridge is a working name. It may change before 1.0.
+
+## What it is
+
+usb-bridge lets one computer use a USB device that is plugged into another
+computer, over the network, as if it were plugged in locally. It is like a
+network share, but for USB.
 
 ```
  Raspberry Pi in the loft                          Home Assistant server
@@ -13,45 +16,53 @@ scanners, storage.
  └───────────────────────┘                        └────────────────────────┘
 ```
 
-usb-bridge does not invent a new USB protocol. It drives the USB/IP drivers
-the operating systems already have, and adds what they lack:
+## Who it is for
 
-* **Pairing.** Machines pair once with a one-time code (`XXXX-XXXX-XXXX`).
-* **Encryption and authentication.** TLS 1.3 with pinned keys on every
-  connection. Plain USB/IP has neither.
-* **Access control.** Each shared device can be limited to named machines.
-* **Stays attached.** Survives network outages, restarts on either side and
-  the device being unplugged and plugged back in. A device follows its serial
-  number, not the USB port.
-* **Built for poor links.** Tested over a 4G link with a minute-long outage
-  every few minutes: a Zigbee coordinator stayed attached throughout.
-* **Works across the internet without a VPN.** The connection is already
+* People who run Home Assistant, Zigbee2MQTT, ZHA, Z-Wave JS or similar in a
+  virtual machine or a container, and want the radio stick somewhere else
+  (a better spot, another room, another site) without USB passthrough.
+* Anyone who needs a serial adapter, dongle, security key or printer on a
+  machine that is not next to it.
+* Small sites on mobile broadband, where the machine with the device cannot
+  accept incoming connections.
+
+It is early software (0.1.0-dev). It works and is tested (see
+[docs/TESTING.md](docs/TESTING.md)), but the command line and configuration
+may still change before 1.0.
+
+## What it adds to USB/IP
+
+usb-bridge does not invent a new USB protocol. It drives the USB/IP drivers
+that Linux and Windows already have, and adds what they lack.
+
+* Pairing. Two machines pair once with a one-time code (`XXXX-XXXX-XXXX`).
+* Encryption and authentication. Every connection uses TLS 1.3 with pinned
+  keys. Plain USB/IP has neither.
+* Access control. A shared device can be limited to named machines.
+* It stays attached. It survives network outages, restarts on either side and
+  the device being unplugged and plugged back in. A device is followed by its
+  serial number, not by the USB port.
+* It copes with poor links. In a test over a 4G link with an outage of about a
+  minute every few minutes, a Zigbee coordinator stayed attached throughout.
+* It works across the internet without a VPN. The connection is already
   encrypted and authenticated. If the machine with the device cannot accept
   connections (4G, CGNAT, no port forward), [reverse connect](docs/manual/reverse-connect.md)
-  has it connect out instead, so only one side needs an open port.
-* **Linux and Windows**, x86-64 and arm64 (Raspberry Pi), sharing or using.
-* **Home Assistant app.** Home Assistant OS can use a Zigbee or Z-Wave stick
-  plugged into another machine, so a Home Assistant VM needs no USB
-  passthrough ([Home Assistant](docs/manual/home-assistant.md)).
-* **ESP32-S3 firmware (in development).** A small board shares a dongle over
-  Wi-Fi ([firmware/esp32](firmware/esp32/README.md)).
+  makes it connect out instead, so only one side needs an open port.
 
-### What works where
+## What is supported
 
-Wi-Fi adapters, drives, webcams, and HDMI or network adapters on a hub or
-dock only really work when shared from a PC or a Raspberry Pi. Bluetooth,
-Zigbee, Thread, Matter, Z-Wave and serial dongles work well from an ESP32-S3
-too, which in effect turns them into network devices. The ESP32-S3 is full
-speed USB only (12 Mbit/s), its throughput is limited by Wi-Fi (42 to 71
-KiB/s measured on a weak signal), and its 8 USB host channels allow one
-simple hub with 2 or 3 small devices; USB-C docks use up every channel and
-do not work. Details: [What works on the ESP32](firmware/esp32/README.md#what-works-on-the-esp32).
+| | |
+|---|---|
+| Linux, x86-64 and arm64 (including Raspberry Pi 4 and 5) | sharing and using |
+| Windows 10, 11 and Server 2019 or later, x64 | sharing and using |
+| Windows on ARM64 | built, but not yet run on ARM64 hardware |
+| Home Assistant OS | an app that uses and shares devices ([usb-bridge-ha](docs/manual/home-assistant.md)) |
+| ESP32-S3 board | shares small devices over Wi-Fi; a wired W5500 module is built but untested. See [firmware/esp32](firmware/esp32/README.md) |
+| macOS, Android | not supported |
 
-> **Status: early development (0.1.0-dev).** It works and is tested (see
-> [docs/TESTING.md](docs/TESTING.md)), but the command line and config may
-> still change before 1.0. Besides the command line there is a terminal UI
-> (`usbbridge tui`) and a desktop app for Windows and Linux
-> ([usbbridge-gui](docs/manual/gui.md)).
+There is a command line, a terminal UI (`usbbridge tui`), a desktop app for
+Windows and Linux ([usbbridge-gui](docs/manual/gui.md)) and a web page for
+machines with no screen ([headless installs](docs/manual/headless.md)).
 
 ## Screenshots
 
@@ -59,46 +70,129 @@ do not work. Details: [What works on the ESP32](firmware/esp32/README.md#what-wo
 |---|---|
 | ![This machine: devices, sharing and who uses them](docs/images/gui-linux-this-machine.png) | ![Peers: what another machine shares, attach](docs/images/gui-windows-peers.png) |
 
-[Terminal UI](docs/manual/tui.md) (`usbbridge tui`), also over SSH:
+The [terminal UI](docs/manual/tui.md) (`usbbridge tui`) also works over SSH:
 
 ![Terminal UI](docs/images/tui-this-machine.png)
 
 ## Quick start
 
-On the machine with the device:
+Install usb-bridge on both machines (see Install below). Then, on the machine
+with the device:
 
 ```
 sudo usbbridge local                     # find the device
 sudo usbbridge share 10c4:ea60           # share it (busid, vid:pid or vid:pid:serial)
-sudo usbbridge pair-code                 # prints a one-time code
+sudo usbbridge pair-code                 # prints a one-time code, valid for 10 minutes
 ```
 
-On the machine that wants it:
+On the machine that wants to use it:
 
 ```
-sudo usbbridge pair loft-pi 7KQD-9MXA-3TRW
-sudo usbbridge remote loft-pi            # what it shares with you
-sudo usbbridge attach loft-pi 10c4:ea60  # attach it, and keep it attached
+sudo usbbridge pair loft-pi 7KQD-9MXA-3TRW     # name or address of the first machine, and the code
+sudo usbbridge remote loft-pi                  # what it shares with you
+sudo usbbridge attach loft-pi 10c4:ea60        # attach it, and keep it attached
 sudo usbbridge status
 ```
 
-The full walk-through is in the [Quick start guide](docs/manual/quick-start.md).
+On Windows, run the same commands from an Administrator prompt, without
+`sudo`. The full walk-through is in the [Quick start guide](docs/manual/quick-start.md).
 
 ## Install
 
+Release files are published on the project's releases page. Until a release
+is published, build them with `scripts/release.sh` and `scripts/packages.sh`,
+or take the files from a CI run.
+
 | Platform | How |
 |---|---|
-| Linux (Debian, Ubuntu, Mint, Raspberry Pi OS, Fedora, ...) | release archive + `sudo ./install.sh` ([guide](docs/manual/install-linux.md)) |
-| Windows 10/11, Server 2019+ | `usbbridge.exe service install` plus usbip-win2 and/or usbipd-win ([guide](docs/manual/install-windows.md)) |
-| Headless (Raspberry Pi, thin client, NUC) | `sudo ./install.sh --web`: managed from a browser over HTTPS with a password ([guide](docs/manual/headless.md)) |
+| Debian, Ubuntu, Mint, Raspberry Pi OS | `sudo apt install ./usb-bridge_<version>-1_<arch>.deb` |
+| Fedora and the RHEL family | `sudo dnf install ./usb-bridge-<version>-1.<arch>.rpm` |
+| Arch Linux | `sudo pacman -U usb-bridge-<version>-1-<arch>.pkg.tar.zst` |
+| Other Linux | release archive, then `sudo ./install.sh` |
+| Windows | `usb-bridge-setup-<version>-x64.exe`: installs the usbip-win2 driver, optionally usbipd-win for sharing, and usb-bridge |
+| Machine with no screen | add the web page: `sudo ./install.sh --web`, or set it in `/etc/default/usb-bridge` for a package |
+| Home Assistant OS | the usb-bridge app, see [Home Assistant](docs/manual/home-assistant.md) |
+
+Guides: [Linux](docs/manual/install-linux.md), [Windows](docs/manual/install-windows.md),
+[headless](docs/manual/headless.md).
+
+Linux needs the kernel modules `usbip-host` (to share) and `vhci-hcd` (to
+use). Most distributions have them; the Linux guide lists the exceptions
+(for example Fedora needs `kernel-modules-extra`, and Debian cloud kernels
+lack them).
+
+## Limits
+
+* One user at a time. A shared device is used by one machine at a time, and
+  the sharing machine cannot use it while it is shared.
+* Delay matters. Dongles, serial adapters, printers and security keys work
+  well, even over 4G. Webcams and audio interfaces need a good LAN or do not
+  work. Storage works but is slow over the internet. See
+  [Devices and links](docs/manual/devices.md).
+* Hubs cannot be shared, only the devices on them.
+* The machine using a device needs the same driver as if the device were
+  plugged in there.
+* Packages and installers are not code signed yet. Windows SmartScreen may
+  warn on the first run.
+* On Windows, using a device needs usbip-win2 and sharing needs usbipd-win.
+  The setup program installs them.
+
+### The ESP32-S3 board
+
+A small ESP32-S3 board can share a USB dongle over Wi-Fi or a cable, which
+turns the dongle into a network device. The board has full speed USB only
+(12 Mbit/s). Measured over Wi-Fi, USB/IP mode moves about 36 to 48 KiB/s and
+serial mode about 100 KiB/s.
+
+* Suits: serial adapters, Zigbee coordinators and 433 MHz sticks. Z-Wave and
+  Bluetooth dongles are expected to work, but are not yet tested on hardware.
+* Does not suit: storage, Wi-Fi or Ethernet adapters, webcams, sound cards,
+  display adapters and USB-C docks.
+* The board's own test devices are fully tested. Tests with real sticks are
+  still in progress.
+
+Details: [What works on the ESP32](firmware/esp32/README.md#what-works-on-the-esp32).
+
+## Security
+
+A USB device is powerful: a keyboard can type commands and a Zigbee
+coordinator controls a building. usb-bridge is built so that only machines you
+have paired can use a shared device.
+
+* Pairing. A one-time code, valid for 10 minutes and used once, binds the two
+  machines' keys. Pairing gives the machine that used the code access to the
+  shares of the machine that issued it, not the other way round.
+* Paired only listener. On by default. The listening port (TCP 3241) lets in
+  only paired keys, and new keys only while a pairing code is shown. Anything
+  else is turned away during the TLS handshake.
+* Encryption. TLS 1.3 with mutual authentication and pinned keys. A changed
+  key is refused.
+* Web page. Optional. HTTPS, with a login. The default password is `admin`
+  and must be changed: pairing and sharing from the page stay off until it is.
+  Only the addresses you list can reach it.
+* Windows. Plain USB/IP on TCP 3240 is not encrypted, so the installer blocks
+  it in the firewall by default.
+* ESP32. The web page is HTTPS with the same default password rule. Holding
+  the BOOT button for 10 seconds resets the page password to `admin` and opens
+  the setup network without a password for 10 minutes, so keep the board
+  physically safe.
+
+Details: [Security](docs/manual/security.md).
+
+## Troubleshooting
+
+Start with `usbbridge status` on both machines, then the log. See
+[Troubleshooting](docs/manual/troubleshooting.md) for messages and fixes.
 
 ## Documentation
 
 * [Manual](docs/manual/README.md): install, quick start, command reference,
   configuration, security, troubleshooting, how it works.
-* [Control API](docs/manual/api.md): the local HTTP API the CLI, TUI and GUI use.
-* [Testing](docs/TESTING.md): what is tested and the live results.
+* [Control API](docs/manual/api.md): the local HTTP API the command line, the
+  terminal UI and the desktop app use.
+* [Testing](docs/TESTING.md): what is tested and the results.
 * [Changelog](CHANGELOG.md) and [Roadmap](ROADMAP.md).
+* Command help: `usbbridge help`.
 
 ## How it works, in one paragraph
 
@@ -113,8 +207,18 @@ plugged in. USB traffic is only copied, never parsed. More in
 
 ## Licence
 
-GNU General Public License v3.0 or later. See [LICENSE](LICENSE).
+usb-bridge is licensed under the GNU General Public License, version 3 or
+later. See [LICENSE](LICENSE).
 
-usb-bridge works with other GPL projects: the Linux USB/IP drivers,
-[usbip-win2](https://github.com/vadimgrn/usbip-win2) and
-[usbipd-win](https://github.com/dorssel/usbipd-win).
+It works with other open source projects:
+
+* The Linux USB/IP drivers, part of the Linux kernel (GPL-2.0).
+* [usbip-win2](https://github.com/vadimgrn/usbip-win2), the Windows driver for
+  using devices (BSD-2-Clause).
+* [usbipd-win](https://github.com/dorssel/usbipd-win), the Windows program
+  for sharing devices (GPL-3.0-only).
+
+The Windows setup program bundles unmodified installers of usbip-win2 and
+usbipd-win, checked against pinned SHA-256 digests. They run as separate
+programs and are not linked into usb-bridge. Their licences are installed with
+usb-bridge, with a link to the source of the usbipd-win version included.
