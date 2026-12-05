@@ -10,18 +10,21 @@ For each node, either the ESP connects out (reverse connect, so only the
 other node needs to be reachable), or the other node connects to the ESP's
 listener on port 3241.
 
-Status: second stage. On the board (test devices): Wi-Fi, pairing both
-ways, several peers, reverse connect and incoming connections, attach
-through vhci-hcd, serial loopback, the HTTPS web page, firmware update with
-rollback. The USB host backend has seen hubs and enumerated real devices,
-but no real stick has been attached through it yet.
+Status: early. On the board, with its built-in test devices, these are
+tested: Wi-Fi, pairing both ways, several peers, reverse connect and
+incoming connections, attach through vhci-hcd, serial loopback, the HTTPS web
+page and firmware update with rollback. The USB host backend has seen hubs
+and enumerated real devices, but no real stick has been used through it end
+to end yet. Wired Ethernet (W5500) is built but untested with a real module.
 
 ## What works on the ESP32
 
 The ESP32-S3 suits small, slow devices that talk in short messages. It turns
-them into network devices: a Bluetooth, Zigbee, Thread, Matter or Z-Wave
-dongle, or a serial adapter, plugged into a small, cheap board anywhere in
-the house, used by Home Assistant or a PC as if it were plugged in there.
+them into network devices: a serial adapter, a Zigbee coordinator or a 433
+or 868 MHz stick, plugged into a small, cheap board anywhere in the house,
+used by Home Assistant or a PC as if it were plugged in there. Bluetooth,
+Thread, Matter and Z-Wave dongles are expected to work too, but are not yet
+tested on hardware.
 
 Devices that move a lot of data, or that need many endpoints, only really
 work when shared from a PC, a Raspberry Pi or another full computer: Wi-Fi
@@ -30,33 +33,32 @@ and HDMI or display adapters on a hub or dock.
 
 Why:
 
-* **Full speed only.** The S3's USB port runs at full speed, 12 Mbit/s,
+* Full speed only. The S3's USB port runs at full speed, 12 Mbit/s,
   whatever the device supports. A USB 2 or 3 drive falls back to full speed
   and crawls.
-* **Wi-Fi sets the pace.** Measured on a board with a weak signal (-67 to
-  -74 dBm): 42 to 71 KiB/s for bulk transfers. A Zigbee or Z-Wave stick at
-  115200 baud needs about 12 KiB/s, so that is plenty for a dongle and far
-  too little for storage or video.
-* **8 host channels.** The S3's USB host has 8 channels. A hub takes 2, and
+* Wi-Fi sets the pace. Measured over Wi-Fi, USB/IP mode moves about 36 to 48
+  KiB/s and serial mode about 100 KiB/s. A Zigbee or Z-Wave stick at 115200
+  baud needs about 12 KiB/s, so that is plenty for a dongle and far too
+  little for storage or video.
+* 8 host channels. The S3's USB host has 8 channels. A hub takes 2, and
   each device takes 1 plus 1 for each endpoint it uses. That is one simple
   hub with 2 or 3 small devices at most. Devices that do not fit show as
   "unavailable: not enough USB channels".
-* **Docks do not work.** A USB-C dock holds several internal hubs, a
+* Docks do not work. A USB-C dock holds several internal hubs, a
   Billboard device, an Ethernet adapter and often HDMI, which use up all 8
   channels before anything plugged into the dock is reached.
-* **5 V out.** The native USB port must supply 5 V to the device. On the
+* 5 V out. The native USB port must supply 5 V to the device. On the
   GoouuuTech ESP32-S3 N16R8 board that means bridging the IN-OUT pads; on
   other boards use a powered OTG arrangement (an OTG Y cable or a powered
   hub that feeds the device). Without it a hub's light blinks and nothing
   is seen.
 
-| Works well | Does not work, or barely |
+| Suits | Does not work, or barely |
 |---|---|
-| Zigbee, Thread and Matter coordinator sticks | Wi-Fi and Ethernet adapters |
-| Bluetooth dongles (BLE best) | USB drives, card readers, SSDs |
-| Z-Wave sticks | Webcams and capture cards (isochronous) |
-| Serial adapters (CP210x, CH34x, FTDI, CDC ACM), 433/868 MHz radio sticks | HDMI and display adapters |
-| One simple hub with 2 or 3 of the above | USB-C docks |
+| Serial adapters (CP210x, CH34x, FTDI, CDC ACM), 433/868 MHz radio sticks | Wi-Fi and Ethernet adapters |
+| Zigbee coordinator sticks | USB drives, card readers, SSDs |
+| Thread and Matter sticks, Z-Wave sticks, Bluetooth dongles (expected to work, not yet tested on hardware) | Webcams and capture cards (isochronous) |
+| One simple hub with 2 or 3 of the above | HDMI and display adapters, USB-C docks |
 
 ## Serial bridge mode
 
@@ -136,7 +138,8 @@ with no module, Wi-Fi unchanged). If the Ethernet start crashes or hangs
 (15 s) three starts in a row, the next start leaves it off (a power cycle
 or a normal restart tries again), and holding BOOT for 10 seconds sets the
 network back to Wi-Fi with no module, so a wrong module or wiring cannot
-lock out a board without a serial cable. **Wired is untested with a real W5500.**
+lock out a board without a serial cable. Wired mode is untested with a real
+W5500.
 
 ## Home Assistant entities (MQTT)
 
@@ -172,6 +175,41 @@ user; an address with a user or password in it is refused. Entities of a
 node or device that went while the device was off stay in Home Assistant
 until deleted there. Plain `mqtt://` only so far (no TLS to the broker).
 Memory: the lists live in PSRAM and only while MQTT is on.
+
+### Using the Mosquitto broker app in Home Assistant (alongside Zigbee2MQTT)
+
+The Mosquitto broker app is the usual broker in Home Assistant OS. The board
+works with it, and with Zigbee2MQTT running on the same broker.
+
+1. Make a separate Home Assistant user for the board: Settings, People,
+   Users, Add user. Call it for example `usb-bridge`, turn on "Can only log
+   in from the local network", and do not make it an administrator. The
+   Mosquitto app accepts Home Assistant users. Do not reuse the login that
+   Zigbee2MQTT uses, so that each can be changed or removed on its own.
+2. On the board's page, Settings, Home Assistant, enter the broker address as
+   `mqtt://HA_IP:1883`, using Home Assistant's IP address (for example
+   `mqtt://192.0.2.20:1883`), not `homeassistant.local`. Enter the new user
+   name and password and turn it on.
+3. The MQTT integration in Home Assistant must have discovery turned on. It is
+   on by default, with the prefix `homeassistant`.
+4. It sits happily next to Zigbee2MQTT. The board uses the topics
+   `usb-bridge/...` and `homeassistant/...`, and Zigbee2MQTT uses
+   `zigbee2mqtt/...`, so they do not clash. If you gave the Mosquitto app a
+   custom ACL file, allow the board's user to read and write those two topic
+   trees.
+5. If the Zigbee stick is plugged into the board, Zigbee2MQTT does not reach
+   it through MQTT. It reaches it through serial mode: attach the stick on the
+   computer that runs Zigbee2MQTT, which offers it
+   as a local network serial port, and point Zigbee2MQTT at
+   `tcp://127.0.0.1:7000` (or the port `usbbridge status` shows). MQTT only
+   carries the board's own status entities.
+6. To remove it, turn MQTT off on the board's page first, then delete the
+   device in Home Assistant (Settings, Devices and services, MQTT). The
+   discovery messages are retained, so the entities stay until you delete
+   them there.
+7. Security: the connection is plain `mqtt://` for now, not encrypted. The
+   password travels unencrypted on the local network, so use a dedicated user
+   and keep this to your home network. Pairing codes never go over MQTT.
 
 ## Layout
 
@@ -245,10 +283,6 @@ the link through one (see Throughput).
    Under Status, "Who may use it" limits a device to chosen nodes (others
    do not see it); the default is every paired node.
 
-Firmware from before several peers kept one paired node in NVS key `peer`;
-it moves to the list (`peers`) on the first start, so that pairing keeps
-working without pairing again.
-
 If the stored network cannot be joined within 30 seconds after a start, the
 setup network comes up as well (and goes again once the device is on the
 network and nobody uses the setup network).
@@ -293,7 +327,7 @@ setup mode). `GetOverview` tells a logged in user `esp.defaultPassword` and
 
 ## Security
 
-**Page password.** It is `admin` until changed; a changed one is stored as
+Page password. It is `admin` until changed; a changed one is stored as
 PBKDF2-HMAC-SHA256 (10000 rounds, random salt), and "no hash stored" means
 the default. A login gives an HttpOnly, SameSite=Strict cookie (Secure over
 HTTPS; 24 hours idle); 5 wrong passwords block logins for a minute. While
@@ -317,7 +351,7 @@ when the address changes) and is valid for server use only. Browsers warn
 once, because no authority signed it; the Status tab shows the
 certificate's SHA-256 so it can be compared with what the browser shows.
 
-**Your own certificate** stops the warning: Settings, Web page certificate,
+Your own certificate stops the warning: Settings, Web page certificate,
 paste a certificate for the device's name or address from an authority your
 computers trust (for example your own internal CA), the device's
 certificate first and then the chain, and its key, both PEM, the key without
@@ -442,6 +476,10 @@ usbbridge --dir /tmp/home attach espin 1209:0001:FAKE0001
 
 ## Throughput
 
+The figures below are development measurements with the test devices, over
+Wi-Fi. The current build moves about 36 to 48 KiB/s in USB/IP mode and about
+100 KiB/s in serial mode.
+
 `host/tools/loopback_test.py` measures two things: `bulk` writes 4 KiB and
 waits for the echo before the next block (bound by round trips), `stream`
 writes and reads at once (bound by how much the host driver keeps in
@@ -456,7 +494,7 @@ times 1 to 100 ms, 20 to 30 ms on average) with the fake device:
 |---|---|---|
 | first hardware test | 20 to 23 KiB/s | (fake device dropped data) |
 | replies batched, larger windows | 42 to 50 KiB/s | 57 to 67 KiB/s |
-| same, 3 m from the access point, -49 to -50 dBm (04/12) | 45 to 48 KiB/s | 43 to 45 KiB/s |
+| same, 3 m from the access point, -49 to -50 dBm | 45 to 48 KiB/s | 43 to 45 KiB/s |
 
 What changed: the session answers a burst of commands with one write (one
 TLS record, one or two TCP segments) instead of a record per URB; it reads
