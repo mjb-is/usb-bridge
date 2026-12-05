@@ -1,11 +1,19 @@
 name: ci
 on:
   push:
-    branches: [main, esp32-firmware, headless-web, go-overnight]
+    branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Release version (for example 0.2.0). Empty builds a CI version.
+        type: string
+        default: ''
 permissions:
   contents: read
+env:
+  VERSION: ${{ inputs.version || format('0.0.0-ci.{0}', github.run_number) }}
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -25,10 +33,11 @@ jobs:
       - name: build
         run: |
           mkdir -p dist
-          GOOS=linux GOARCH=amd64 go build -o dist/usbbridge-linux-amd64 ./cmd/usbbridge
-          GOOS=linux GOARCH=arm64 go build -o dist/usbbridge-linux-arm64 ./cmd/usbbridge
-          GOOS=windows GOARCH=amd64 go build -o dist/usbbridge-windows-amd64.exe ./cmd/usbbridge
-          GOOS=windows GOARCH=arm64 go build -o dist/usbbridge-windows-arm64.exe ./cmd/usbbridge
+          ld="-s -w -X main.version=$VERSION"
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ld" -o dist/usbbridge-linux-amd64 ./cmd/usbbridge
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$ld" -o dist/usbbridge-linux-arm64 ./cmd/usbbridge
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$ld" -o dist/usbbridge-windows-amd64.exe ./cmd/usbbridge
+          GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "$ld" -o dist/usbbridge-windows-arm64.exe ./cmd/usbbridge
       - uses: actions/upload-artifact@v4
         with:
           name: binaries
@@ -49,10 +58,10 @@ jobs:
           go vet -tags desktop,production,webkit2_41 .
       - name: build Linux and Windows
         run: |
-          bash gui/build.sh all ci
-          GUI_ARCH=arm64 bash gui/build.sh windows ci
+          bash gui/build.sh all "$VERSION"
+          GUI_ARCH=arm64 bash gui/build.sh windows "$VERSION"
           mv dist/usbbridge-gui.exe dist/usbbridge-gui-arm64.exe
-          bash gui/build.sh windows ci
+          bash gui/build.sh windows "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: gui
@@ -69,7 +78,7 @@ jobs:
       - name: nfpm
         run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
       - name: build packages
-        run: bash scripts/packages.sh "0.0.0-ci.${{ github.run_number }}"
+        run: bash scripts/packages.sh "$VERSION"
       - name: install, upgrade and remove the .deb
         run: |
           deb=$(ls dist/packages/usb-bridge_*_amd64.deb)
@@ -106,10 +115,10 @@ jobs:
           go-version-file: go.mod
       - name: Windows binaries
         shell: bash
-        run: bash scripts/windows-bin.sh "0.0.0-ci.${{ github.run_number }}" ${{ matrix.goarch }}
+        run: bash scripts/windows-bin.sh "$VERSION" ${{ matrix.goarch }}
       - name: MSI and setup program
         shell: pwsh
-        run: packaging/windows/build-msi.ps1 -Version "0.0.0-ci.${{ github.run_number }}" -Arch ${{ matrix.arch }} -BinDir dist/windows-${{ matrix.goarch }} -Wix "$env:WIX\bin"
+        run: packaging/windows/build-msi.ps1 -Version "$env:VERSION" -Arch ${{ matrix.arch }} -BinDir dist/windows-${{ matrix.goarch }} -Wix "$env:WIX\bin"
       - name: Check architecture
         shell: pwsh
         run: |

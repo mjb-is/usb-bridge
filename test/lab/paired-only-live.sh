@@ -7,7 +7,7 @@
 # Every check looks at a real outcome; the script prints PASS/FAIL per check
 # and a total, and exits non zero on any failure. It cleans up after itself.
 set -uo pipefail
-BIN=${1:-$HOME/go-overnight/bin/usbbridge}
+BIN=${1:-${USBBRIDGE_BIN:-$(command -v usbbridge || echo ./dist/usbbridge)}}
 ROOT=/var/lib/usbbridge-po
 PORTS=(3261 3262 3263)
 NAMES=(a b c)

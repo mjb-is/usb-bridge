@@ -19,7 +19,7 @@ echo "outsider: $(echo "$out2" | head -1)"
 echo "$out2" | grep -q 'permission denied' && ok2=yes
 sudo userdel nobodytest 2>/dev/null
 sudo "$work/usbbridge-0.0.0-lab-linux-amd64/install.sh" uninstall >/dev/null
-sudo gpasswd -d user usb-bridge >/dev/null 2>&1
+sudo gpasswd -d "${TEST_USER:-$(id -un)}" usb-bridge >/dev/null 2>&1
 sudo groupdel usb-bridge 2>/dev/null
 sudo rm -rf /var/lib/usb-bridge "$work" dist
 echo "group member allowed: $ok1, outsider refused: $ok2"

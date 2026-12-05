@@ -1,0 +1,108 @@
+name: release
+# Push a tag such as v0.2.0 (or v0.3.0-rc.1) to build everything with that
+# version and publish a GitHub release: Go binaries, desktop apps, Linux
+# packages, Windows installers, the ESP32 firmware (OTA image and a full
+# flash image), SHA256SUMS.txt and manifest.json.
+# Tags with a suffix, and every v0.x tag, are marked as pre-releases.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - id: v
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          v="${tag#v}"
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "tag $tag is not vMAJOR.MINOR.PATCH[-suffix]" >&2
+            exit 1
+          fi
+          pre=false
+          if [[ "$v" == *-* || "$v" == 0.* ]]; then pre=true; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  firmware:
+    needs: version
+    runs-on: ubuntu-24.04
+    container:
+      image: espressif/idf:v5.5.6
+    env:
+      UB_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: bash
+        working-directory: firmware/esp32
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . "$IDF_PATH/export.sh"
+          idf.py set-target esp32s3
+          idf.py build
+      - name: Images
+        shell: bash
+        working-directory: firmware/esp32/build
+        run: |
+          . "$IDF_PATH/export.sh"
+          mkdir -p ../../../fw
+          cp usbbridge-esp32.bin "../../../fw/usb-bridge-esp32-${UB_VERSION}-ota.bin"
+          python -m esptool --chip esp32s3 merge_bin -o "../../../fw/usb-bridge-esp32-${UB_VERSION}-full.bin" @flash_args
+          ls -l ../../../fw
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: fw/
+
+  release:
+    needs: [version, ci, firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      V: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Gather
+        run: |
+          mkdir rel
+          for a in linux-amd64 linux-arm64 windows-amd64.exe windows-arm64.exe; do
+            cp "artifacts/binaries/usbbridge-$a" "rel/usbbridge-$V-$a"
+          done
+          cp artifacts/gui/usbbridge-gui "rel/usbbridge-gui-$V-linux-amd64"
+          cp artifacts/gui/usbbridge-gui.exe "rel/usbbridge-gui-$V-windows-amd64.exe"
+          cp artifacts/gui/usbbridge-gui-arm64.exe "rel/usbbridge-gui-$V-windows-arm64.exe"
+          find artifacts/packages -type f ! -name 'SHA256SUMS*' -exec cp {} rel/ \;
+          find artifacts/windows-installers-x64 artifacts/windows-installers-arm64 -type f -exec cp {} rel/ \;
+          cp artifacts/firmware/* rel/
+          ls -l rel
+      - name: Checksums and manifest
+        run: |
+          (cd rel && sha256sum -- * > SHA256SUMS.txt)
+          python3 scripts/release-manifest.py rel "$V" "${GITHUB_REF_NAME}" "${GITHUB_SHA}" "${{ needs.version.outputs.prerelease }}"
+          cat rel/SHA256SUMS.txt
+      - name: Publish
+        run: |
+          flags=()
+          if [ "${{ needs.version.outputs.prerelease }}" = true ]; then flags+=(--prerelease); fi
+          gh release create "${GITHUB_REF_NAME}" rel/* \
+            --title "usb-bridge ${V}" \
+            --generate-notes \
+            --verify-tag \
+            "${flags[@]}"

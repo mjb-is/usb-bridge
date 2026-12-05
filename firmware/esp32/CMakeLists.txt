@@ -7,6 +7,10 @@
 # The host/ folder is a separate plain CMake project (unit tests and the
 # node logic on Linux); ESP-IDF does not build it.
 cmake_minimum_required(VERSION 3.16)
-set(PROJECT_VER "0.2.0")
+if(DEFINED ENV{UB_VERSION} AND NOT "$ENV{UB_VERSION}" STREQUAL "")
+  set(PROJECT_VER "$ENV{UB_VERSION}")   # release builds: the tag's version
+else()
+  set(PROJECT_VER "0.2.0")
+endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(usbbridge-esp32)
