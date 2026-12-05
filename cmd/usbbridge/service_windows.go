@@ -45,7 +45,9 @@ func (h *handler) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- sv
 			case svc.Interrogate:
 				st <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
-				st <- svc.Status{State: svc.StopPending}
+				// Stopping ends attachments and gives shared devices back,
+				// which can take some seconds: tell the service manager.
+				st <- svc.Status{State: svc.StopPending, WaitHint: 20000}
 				cancel()
 				select {
 				case <-done:

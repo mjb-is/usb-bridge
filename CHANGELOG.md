@@ -17,6 +17,24 @@ All notable changes are recorded here. The format follows
   peers must pair with it again.
 
 ### Added
+- Windows sharing from the setup program: "Share this computer's USB
+  devices" (or `ShareDevices=1` on the command line) installs usbipd-win
+  5.3.0 (its own signed MSI, pinned by SHA-256, GPL-3.0, licence and source
+  link installed); a usbipd-win that is already installed is left as it is.
+  The MSI blocks plain USB/IP on inbound TCP 3240 (`BLOCKUSBIP`), since
+  usbipd-win listens there on every interface; usb-bridge reaches it on
+  127.0.0.1. On by default, except on a first install where usbipd-win was
+  already there (WSL). The Options page says which drivers are installed.
+- Windows: usbipd-win and usbip-win2 are found while the service runs (no
+  restart after installing them). When one is missing or its service is not
+  running, `usbbridge status`, the desktop app, the web page and the terminal
+  UI say so and how to add it (`share_note` and `attach_note` in
+  `GET /status`). The service gives back the shared devices that are plugged
+  in when it stops, so they do not stay open in usbipd-win after usb-bridge
+  is removed.
+- Windows on ARM64: `usbbridge.exe`, the desktop app, the MSI and the setup
+  program (with the ARM64 usbip-win2 and usbipd-win installers) are built for
+  arm64 too, locally and in CI. Not yet run on ARM64 hardware.
 - Packages: `.deb`, `.rpm` and Arch packages for amd64 and arm64
   (`scripts/packages.sh`, nfpm) with the systemd service, module loading,
   the `usb-bridge` group and `/etc/default/usb-bridge` for options such as

@@ -29,6 +29,10 @@ type StatusReply struct {
 	Links       []LinkStatus       `json:"links"`
 	CanShare    bool               `json:"can_share"`
 	CanAttach   bool               `json:"can_attach"`
+	// ShareNote and AttachNote say why sharing or using devices is not
+	// possible right now and what to add (empty when it is possible).
+	ShareNote  string `json:"share_note,omitempty"`
+	AttachNote string `json:"attach_note,omitempty"`
 	// PairedOnly: the listener finishes TLS handshakes only for paired keys,
 	// and for new keys only while a pairing code is active.
 	PairedOnly bool `json:"paired_only"`
@@ -120,8 +124,9 @@ func (d *Daemon) Handler() http.Handler {
 		st := StatusReply{
 			Name: cfg.Name, Fingerprint: d.ID.FP, Listen: d.Addr(), Version: Version,
 			Shares: cfg.Shares, Peers: cfg.Peers, Attachments: d.Attachments(), Sessions: d.Sessions(), Links: d.Links(),
-			CanShare: d.Host != nil, CanAttach: d.Client != nil, PairedOnly: cfg.PairedOnlyOn(),
+			ShareNote: d.ShareMissing(), AttachNote: d.AttachMissing(), PairedOnly: cfg.PairedOnlyOn(),
 		}
+		st.CanShare, st.CanAttach = st.ShareNote == "", st.AttachNote == ""
 		if open, until := d.PairingOpen(); open {
 			st.PairingUntil = &until
 		}
@@ -143,8 +148,8 @@ func (d *Daemon) Handler() http.Handler {
 		ok(w, nil, nil)
 	})
 	mux.HandleFunc("GET /local", func(w http.ResponseWriter, r *http.Request) {
-		if d.Host == nil {
-			ok(w, errors.New("listing local devices is not supported on this platform"), nil)
+		if m := d.ShareMissing(); m != "" {
+			ok(w, errors.New(m), nil)
 			return
 		}
 		devs, err := d.Host.Devices()

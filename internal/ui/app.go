@@ -55,6 +55,8 @@ type Overview struct {
 	Listen      string                    `json:"listen"`
 	CanShare    bool                      `json:"canShare"`
 	CanAttach   bool                      `json:"canAttach"`
+	ShareNote   string                    `json:"shareNote,omitempty"`  // why sharing is not possible now
+	AttachNote  string                    `json:"attachNote,omitempty"` // why using devices is not possible now
 	PairedOnly  bool                      `json:"pairedOnly"`
 	Accepts     string                    `json:"accepts"`
 	PairingOpen string                    `json:"pairingOpen,omitempty"` // "15:04:05" while a code is active
@@ -106,6 +108,7 @@ func (a *App) GetOverview() Overview {
 	o := Overview{
 		Reachable: true, Name: s.Name, Key: identity.ShortFP(s.Fingerprint), Version: s.Version,
 		Listen: s.Listen, CanShare: s.CanShare, CanAttach: s.CanAttach,
+		ShareNote: s.ShareNote, AttachNote: s.AttachNote,
 		Sessions: s.Sessions, Attachments: s.Attachments,
 		PairedOnly: s.PairedOnly, Accepts: view.AcceptText(s.PairedOnly, s.PairingUntil),
 	}

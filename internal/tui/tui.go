@@ -627,7 +627,13 @@ func (m Model) viewTab() string {
 		if s.Refused > 0 {
 			fmt.Fprintf(&b, "Refused %d unpaired connection(s) since start, %d address(es) blocked now\n", s.Refused, s.Blocked)
 		}
-		fmt.Fprintf(&b, "Can share devices: %s    Can attach devices: %s\n\n", view.Yes(s.CanShare), view.Yes(s.CanAttach))
+		fmt.Fprintf(&b, "Can share devices: %s    Can attach devices: %s\n", view.Yes(s.CanShare), view.Yes(s.CanAttach))
+		for _, n := range []string{s.ShareNote, s.AttachNote} {
+			if n != "" {
+				b.WriteString(warnStyle.Width(w).Render(n) + "\n")
+			}
+		}
+		b.WriteString("\n")
 		fmt.Fprintf(&b, "%d peer(s), %d shared device(s), %d in use by peers, %d attachment(s)\n\n", len(s.Peers), len(s.Shares), len(s.Sessions), len(s.Attachments))
 		if len(s.Sessions) > 0 {
 			b.WriteString(titleStyle.Render("In use by peers") + "\n")
@@ -647,7 +653,11 @@ func (m Model) viewTab() string {
 		}
 	case tabLocal:
 		if !s.CanShare {
-			b.WriteString(warnStyle.Render("Sharing is not available on this machine (usbip-host / usbipd-win missing).") + "\n")
+			n := s.ShareNote
+			if n == "" {
+				n = "Sharing is not available on this machine (usbip-host / usbipd-win missing)."
+			}
+			b.WriteString(warnStyle.Width(w).Render(n) + "\n")
 			break
 		}
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  %-8s %-6s %-8s %-7s %-12s %s", "BUSID", "SPEED", "CLASS", "SHARED", "IN USE", "DEVICE")) + "\n")

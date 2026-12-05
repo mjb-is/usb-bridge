@@ -67,6 +67,8 @@ h2 { margin: 0 0 10px; font-size: 14px; color: var(--muted); font-weight: 600; t
 .btn.danger { background: var(--bad); }
 .btn:disabled { opacity: .5; cursor: default; }
 .empty { color: var(--muted); padding: 24px; text-align: center; background: var(--panel); border: 1px dashed var(--line); border-radius: 12px; }
+.note { background: var(--warn-soft); color: var(--text); border: 1px solid var(--warn); border-radius: 10px; padding: 10px 14px; margin-top: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.note .t { color: var(--warn); display: block; margin-bottom: 2px; font-weight: 600; }
 .banner { background: var(--bad-soft); color: var(--bad); border: 1px solid var(--bad); border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; }
 .toast { position: fixed; right: 24px; bottom: 24px; padding: 11px 16px; border-radius: 10px; background: var(--text); color: var(--bg); box-shadow: 0 8px 24px rgba(0,0,0,.18); max-width: 460px; z-index: 30; }
 .toast.err { background: var(--bad); color: #fff; }

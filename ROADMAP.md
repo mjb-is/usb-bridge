@@ -5,7 +5,9 @@ Rough order. Nothing here is promised; it is the plan.
 ## Done recently
 - **Packages**: `.deb`, `.rpm` and Arch packages for amd64 and arm64, and a
   Windows installer (MSI) with the service, the desktop app, a firewall
-  rule, the web page option and the usbip-win2 client driver.
+  rule, the web page option and the usbip-win2 client driver; sharing from
+  Windows as a setup option (usbipd-win, with plain USB/IP on 3240 blocked);
+  x64 and ARM64 builds.
 - **Paired only listener** (default on): an internet-facing port lets in only
   paired keys, and new keys only while a pairing code is shown.
 - **Headless web page** for any install (Raspberry Pi, thin client, NUC
@@ -30,9 +32,11 @@ Rough order. Nothing here is promised; it is the plan.
 
 ## Next
 - Packages, next steps: code signing for the MSI and its programs, signed
-  package repositories (apt, dnf), usbipd-win as an option in the MSI for
-  sharing from Windows, a Linux desktop app package, and an MSI for Windows
-  on arm64 (usbip-win2 now publishes an arm64 installer).
+  package repositories (apt, dnf), a Linux desktop app package, and a test
+  of the ARM64 Windows build on ARM64 hardware (built and checked, never
+  run). Perhaps a "Change" button in the setup program to add or remove
+  sharing later (today: `/repair /quiet ShareDevices=1`, or install
+  usbipd-win on its own).
 - **Home Assistant app: publish it.** Built and tested as a local app
   (repository `usb-bridge-ha`); next: prebuilt images on a registry so it
   installs from a repository URL, an icon, and a test with a real Zigbee

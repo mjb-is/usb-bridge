@@ -52,6 +52,29 @@ type ClientBackend interface {
 	Attach(ctx context.Context, conn net.Conn, busid string) (Attached, error)
 }
 
+// Availability is implemented by backends whose driver is a separate install
+// that can be added or removed while the daemon runs (on Windows, usbipd-win
+// and usbip-win2). Missing returns "" when the driver is ready, otherwise a
+// sentence saying what is needed and how to add it.
+type Availability interface {
+	Missing() string
+}
+
+// ReleaseOnStop is implemented by host backends that give every device they
+// bound back when the daemon stops. usbipd-win keeps a bound device shared on
+// its own port until it is unbound, even when usb-bridge is gone, so the
+// Windows backend releases them; binding again at start costs nothing there.
+type ReleaseOnStop interface {
+	ReleaseOnStop() bool
+}
+
+func missingOf(b any) string {
+	if a, ok := b.(Availability); ok {
+		return a.Missing()
+	}
+	return ""
+}
+
 // matchDevice reports whether a share or attachment spec selects a device.
 // A spec is a busid ("3-1") or a key "vid:pid" / "vid:pid:serial".
 func matchDevice(spec string, d *wire.RemoteDevice) bool {

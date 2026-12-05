@@ -141,6 +141,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		if err != nil {
 			if ctx.Err() != nil {
 				d.stopAll()
+				d.releaseBound()
 				return nil
 			}
 			if errors.Is(err, net.ErrClosed) {
@@ -187,6 +188,48 @@ func (d *Daemon) gate(ip string) func(fp string) error {
 
 // PairingOpen reports whether a pairing code is active, and until when.
 func (d *Daemon) PairingOpen() (bool, time.Time) { return d.codes.Active() }
+
+// ShareMissing returns "" when this node can share its devices now, otherwise
+// why not and what to add.
+func (d *Daemon) ShareMissing() string {
+	if d.Host == nil {
+		return "Sharing is not supported on this platform."
+	}
+	return missingOf(d.Host)
+}
+
+// AttachMissing returns "" when this node can use devices from other nodes
+// now, otherwise why not and what to add.
+func (d *Daemon) AttachMissing() string {
+	if d.Client == nil {
+		return "Using devices from other machines is not supported on this platform."
+	}
+	return missingOf(d.Client)
+}
+
+// releaseBound gives back every device this daemon bound for export, for host
+// backends that ask for it when the daemon stops (see ReleaseOnStop).
+func (d *Daemon) releaseBound() {
+	r, ok := d.Host.(ReleaseOnStop)
+	if !ok || !r.ReleaseOnStop() {
+		return
+	}
+	d.shareMu.Lock()
+	defer d.shareMu.Unlock()
+	// The service manager waits only so long for a stop: give up after 10 s.
+	deadline := time.Now().Add(10 * time.Second)
+	for busid := range d.bound {
+		if time.Now().After(deadline) {
+			d.Log.Warn("stopping: not all devices given back in time", "left", len(d.bound))
+			return
+		}
+		if err := d.Host.Release(busid); err != nil {
+			d.Log.Warn("could not release device at stop", "busid", busid, "err", err)
+			continue
+		}
+		delete(d.bound, busid)
+	}
+}
 
 // SetPairedOnly turns the paired only listener on or off (saved). It applies
 // to the next handshake; established connections are not affected.
@@ -354,8 +397,8 @@ func (d *Daemon) serveOp(ctx context.Context, c *tls.Conn, h wire.Hello, peer co
 		}
 		reply(wire.Reply{OK: true, Devices: devs})
 	case wire.OpUsbip:
-		if d.Host == nil {
-			reply(wire.Reply{Err: "sharing is not supported on this platform"})
+		if m := d.ShareMissing(); m != "" {
+			reply(wire.Reply{Err: m})
 			return
 		}
 		select {
@@ -413,7 +456,7 @@ func (d *Daemon) handlePair(c *tls.Conn, ip, clientFP string, h wire.Hello, remo
 // sharedFor lists shared devices the peer may use, including shares whose
 // device is currently unplugged (Present false) so the client can wait for it.
 func (d *Daemon) sharedFor(peer config.Peer) ([]wire.RemoteDevice, error) {
-	if d.Host == nil {
+	if d.ShareMissing() != "" {
 		return nil, nil
 	}
 	devs, err := d.Host.Devices()
@@ -647,6 +690,9 @@ func isBoundForExport(drv string) bool { return drv == "usbip-host" || drv == "s
 func (d *Daemon) reconcile(failed map[string]string) {
 	d.shareMu.Lock()
 	defer d.shareMu.Unlock()
+	if d.baseCtx().Err() != nil {
+		return // stopping: releaseBound may already have run
+	}
 	devs, err := d.Host.Devices()
 	if err != nil {
 		return
@@ -859,6 +905,16 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 	defer close(l.done)
 	fail := 0
 	for ctx.Err() == nil {
+		if m := d.AttachMissing(); m != "" {
+			// The client driver is not installed (yet): do not dial the peer,
+			// say what is missing and look again shortly.
+			l.set("waiting", "", m)
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+			}
+			continue
+		}
 		l.mu.Lock()
 		l.attempts++
 		l.mu.Unlock()
@@ -1150,11 +1206,15 @@ func (d *Daemon) Unpair(ctx context.Context, name string) error {
 // Share adds or updates a share and prepares the device. It returns the
 // identifier stored for the share.
 func (d *Daemon) Share(spec string, allow []string) (string, error) {
-	if d.Host == nil {
-		return "", errors.New("sharing is not supported on this platform")
+	if m := d.ShareMissing(); m != "" {
+		return "", errors.New(m)
 	}
 	d.shareMu.Lock()
 	defer d.shareMu.Unlock()
+	if d.baseCtx().Err() != nil {
+		// Stopping: releaseBound may already have run and would not undo a new bind.
+		return "", errors.New("usb-bridge is stopping")
+	}
 	spec = strings.TrimSpace(spec)
 	devs, err := d.Host.Devices()
 	if err != nil {
@@ -1283,8 +1343,8 @@ func (d *Daemon) cancelSessions(busid string) {
 
 // AddAttachment records a wanted attachment and starts it.
 func (d *Daemon) AddAttachment(peer, device string) error {
-	if d.Client == nil {
-		return errors.New("attaching is not supported on this platform")
+	if m := d.AttachMissing(); m != "" {
+		return errors.New(m)
 	}
 	err := d.Store.Update(func(cfg *config.Config) error {
 		p, ok := cfg.PeerByName(peer)

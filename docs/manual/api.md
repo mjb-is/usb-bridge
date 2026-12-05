@@ -46,6 +46,12 @@ body returns `{"ok": true}`. Request bodies reject unknown fields.
 }
 ```
 
+When `can_share` or `can_attach` is false, `share_note` or `attach_note`
+says why and what to add, for example "Sharing needs usbipd-win, which is
+not installed. ..." on Windows. They are left out when empty. On Windows
+both are checked on every request, so installing or removing usbipd-win or
+usbip-win2 shows here within seconds, without restarting the service.
+
 `paired_only` is the [paired only listener](security.md#paired-only-listener-on-by-default)
 setting; `pairing_until` is present while a pairing code is active.
 `refused` counts connections refused because their key is not paired,

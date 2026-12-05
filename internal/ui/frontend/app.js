@@ -5,6 +5,9 @@
 const api = () => window.go.main.App;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// An amber note: a title line, then the text (escaped).
+const noteHTML = (title, text) => `<span class="t">${esc(title)}</span>${esc(text)}`;
+const noteBlock = (title, text) => `<div class="note">${noteHTML(title, text)}</div>`;
 
 let view = "overview";
 let overview = null;
@@ -114,10 +117,14 @@ function render() {
     : `<div class="sub">Nothing attached.</div>`;
   $("ov-machine").innerHTML = [
     ["Name", o.name], ["Key", o.key], ["Listening on", o.listen],
-    ["Can share devices", o.canShare ? "yes" : "no (driver missing)"],
-    ["Can use remote devices", o.canAttach ? "yes" : "no (driver missing)"],
+    ["Can share devices", o.canShare ? "yes" : (o.shareNote ? "no, see below" : "no (driver missing)")],
+    ["Can use remote devices", o.canAttach ? "yes" : (o.attachNote ? "no, see below" : "no (driver missing)")],
     ["Version", o.version],
   ].map(([k, v]) => `<div class="k">${esc(k)}</div><div>${esc(v)}</div>`).join("");
+  $("ov-notes").innerHTML = [
+    [o.canShare, "Sharing this computer's devices", o.shareNote],
+    [o.canAttach, "Using devices from other machines", o.attachNote],
+  ].filter(([can, , note]) => !can && note).map(([, t, note]) => noteBlock(t, note)).join("");
   if (!busy) {
     $("acc-paired").checked = !!o.pairedOnly;
     $("acc-any").checked = !o.pairedOnly;
@@ -134,13 +141,17 @@ function render() {
 
 async function loadLocal() {
   if (!overview || !overview.reachable) return;
-  const empty = $("local-empty"), rows = $("local-rows");
+  const empty = $("local-empty"), rows = $("local-rows"), note = $("local-note");
+  $("local-table").classList.toggle("hidden", !overview.canShare);
   if (!overview.canShare) {
     rows.innerHTML = "";
-    empty.textContent = "Sharing is not available here: the USB/IP sharing driver is missing (usbip-host on Linux, usbipd-win on Windows).";
-    empty.classList.remove("hidden");
+    empty.classList.add("hidden");
+    note.innerHTML = noteHTML("Sharing is not available on this computer",
+      overview.shareNote || "The USB/IP sharing driver is missing (usbip-host on Linux, usbipd-win on Windows).");
+    note.classList.remove("hidden");
     return;
   }
+  note.classList.add("hidden");
   let devs;
   try { devs = await api().GetLocal(); } catch (e) { toast(String(e), true); return; }
   empty.classList.toggle("hidden", devs.length > 0);

@@ -41,6 +41,11 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 			fmt.Fprintf(tw, "Refused:\t%d unpaired connection(s), %d dropped early, %d address(es) blocked now\n", s.Refused, s.Dropped, s.Blocked)
 		}
 		fmt.Fprintf(tw, "Can share:\t%v\tCan attach:\t%v\n", s.CanShare, s.CanAttach)
+		for _, n := range []string{s.ShareNote, s.AttachNote} {
+			if n != "" {
+				fmt.Fprintf(tw, "Note: %s\n", n)
+			}
+		}
 		fmt.Fprintf(tw, "\nPeers (%d):\n", len(s.Peers))
 		for _, pr := range s.Peers {
 			addr := pr.Addr

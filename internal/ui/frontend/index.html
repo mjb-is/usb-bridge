@@ -40,7 +40,7 @@
           <div class="panel"><h2>In use by peers</h2><div id="ov-sessions" class="list"></div></div>
           <div class="panel"><h2>Attached on this machine</h2><div id="ov-attach" class="list"></div></div>
         </div>
-        <div class="panel"><h2>This machine</h2><div id="ov-machine" class="kv"></div></div>
+        <div class="panel"><h2>This machine</h2><div id="ov-machine" class="kv"></div><div id="ov-notes"></div></div>
         <div class="panel" id="panel-accept">
           <h2>Who can connect</h2>
           <div class="radios" role="radiogroup" aria-label="Who can connect">
@@ -54,8 +54,9 @@
       <section id="view-local" class="view hidden">
         <h1>This machine</h1>
         <p class="hint">USB devices plugged into this computer. Sharing a device takes it away from this computer and offers it to paired machines.</p>
-        <table class="tbl"><thead><tr><th>Device</th><th>Port</th><th>Class</th><th>Speed</th><th>Status</th><th></th></tr></thead><tbody id="local-rows"></tbody></table>
+        <table class="tbl" id="local-table"><thead><tr><th>Device</th><th>Port</th><th>Class</th><th>Speed</th><th>Status</th><th></th></tr></thead><tbody id="local-rows"></tbody></table>
         <div id="local-empty" class="empty hidden"></div>
+        <div id="local-note" class="note hidden"></div>
       </section>
 
       <section id="view-peers" class="view hidden">

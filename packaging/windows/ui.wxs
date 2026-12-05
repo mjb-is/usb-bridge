@@ -43,37 +43,48 @@
         <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose what to set up with usb-bridge." />
         <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
 
-        <Control Id="UsbipMissing" Type="Text" X="20" Y="52" Width="330" Height="26" NoPrefix="yes"
-                 Text="The USB/IP client driver (usbip-win2) is not installed, so this computer cannot use devices from other machines yet. usb-bridge-setup.exe installs it.">
+        <!-- What the USB/IP drivers allow on this computer (the setup program installs them). -->
+        <Control Id="UsbipMissing" Type="Text" X="20" Y="50" Width="330" Height="12" NoPrefix="yes"
+                 Text="usbip-win2 is not installed: this computer cannot use other machines' devices.">
           <Condition Action="hide">USBIPEXE</Condition>
         </Control>
-        <Control Id="UsbipFound" Type="Text" X="20" Y="52" Width="330" Height="26" NoPrefix="yes" Hidden="yes"
-                 Text="The USB/IP client driver (usbip-win2) is installed: this computer can use devices from other machines.">
+        <Control Id="UsbipFound" Type="Text" X="20" Y="50" Width="330" Height="12" NoPrefix="yes" Hidden="yes"
+                 Text="usbip-win2 is installed: this computer can use devices from other machines.">
           <Condition Action="show">USBIPEXE</Condition>
         </Control>
+        <Control Id="UsbipdMissing" Type="Text" X="20" Y="64" Width="330" Height="12" NoPrefix="yes"
+                 Text="usbipd-win is not installed: this computer cannot share its own devices.">
+          <Condition Action="hide">USBIPDEXE</Condition>
+        </Control>
+        <Control Id="UsbipdFound" Type="Text" X="20" Y="64" Width="330" Height="12" NoPrefix="yes" Hidden="yes"
+                 Text="usbipd-win is installed: this computer can share its own devices.">
+          <Condition Action="show">USBIPDEXE</Condition>
+        </Control>
 
-        <Control Id="FwBox" Type="CheckBox" X="20" Y="84" Width="330" Height="24" Property="FIREWALL" CheckBoxValue="1"
+        <Control Id="FwBox" Type="CheckBox" X="20" Y="82" Width="330" Height="22" Property="FIREWALL" CheckBoxValue="1"
                  Text="Let other machines connect through Windows Firewall (TCP 3241): needed to share this computer's devices, or to accept reverse connections." />
+        <Control Id="BlockBox" Type="CheckBox" X="20" Y="107" Width="330" Height="22" Property="BLOCKUSBIP" CheckBoxValue="1"
+                 Text="Block plain USB/IP from the network (TCP 3240), so shared devices are only reachable through usb-bridge. Untick if WSL uses usbipd-win." />
 
-        <Control Id="WebBox" Type="CheckBox" X="20" Y="114" Width="330" Height="15" Property="WEBPAGE" CheckBoxValue="1"
+        <Control Id="WebBox" Type="CheckBox" X="20" Y="134" Width="330" Height="12" Property="WEBPAGE" CheckBoxValue="1"
                  Text="Web page to manage this computer from a browser (HTTPS)" />
-        <Control Id="WebPortLabel" Type="Text" X="36" Y="134" Width="72" Height="15" NoPrefix="yes" Text="Port:">
+        <Control Id="WebPortLabel" Type="Text" X="36" Y="152" Width="72" Height="12" NoPrefix="yes" Text="Port:">
           <Condition Action="disable">NOT WEBPAGE="1"</Condition>
           <Condition Action="enable">WEBPAGE="1"</Condition>
         </Control>
-        <Control Id="WebPortEdit" Type="Edit" X="112" Y="132" Width="50" Height="17" Property="WEBPORT" Integer="yes">
+        <Control Id="WebPortEdit" Type="Edit" X="112" Y="150" Width="50" Height="14" Property="WEBPORT" Integer="yes">
           <Condition Action="disable">NOT WEBPAGE="1"</Condition>
           <Condition Action="enable">WEBPAGE="1"</Condition>
         </Control>
-        <Control Id="WebAllowLabel" Type="Text" X="36" Y="156" Width="72" Height="15" NoPrefix="yes" Text="Who may open it:">
+        <Control Id="WebAllowLabel" Type="Text" X="36" Y="170" Width="72" Height="12" NoPrefix="yes" Text="Who may open it:">
           <Condition Action="disable">NOT WEBPAGE="1"</Condition>
           <Condition Action="enable">WEBPAGE="1"</Condition>
         </Control>
-        <Control Id="WebAllowEdit" Type="Edit" X="112" Y="154" Width="238" Height="17" Property="WEBALLOW">
+        <Control Id="WebAllowEdit" Type="Edit" X="112" Y="168" Width="238" Height="14" Property="WEBALLOW">
           <Condition Action="disable">NOT WEBPAGE="1"</Condition>
           <Condition Action="enable">WEBPAGE="1"</Condition>
         </Control>
-        <Control Id="WebHint" Type="Text" X="112" Y="174" Width="238" Height="40" NoPrefix="yes"
+        <Control Id="WebHint" Type="Text" X="112" Y="186" Width="238" Height="44" NoPrefix="yes"
                  Text="any, or addresses and ranges such as 192.168.1.0/24,10.0.0.5. The password is admin until you change it on the page; pairing and sharing from the page stay off until then." />
 
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />

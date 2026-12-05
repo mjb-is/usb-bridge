@@ -2,14 +2,16 @@
 <!--
   Windows installer for usb-bridge (WiX Toolset 3.14). Built by
   packaging/windows/build-msi.ps1, which passes:
-    -dVersion=1.2.3  -dBinDir=folder with usbbridge.exe, usbbridge-gui.exe
-    -dUsbipSetup=path to the usbip-win2 installer  -dUsbipVersion=0.9.8.1
+    -arch x64|arm64  -dVersion=1.2.3  -dBinDir=folder with usbbridge.exe, usbbridge-gui.exe
   Installs: the service usb-bridge (LocalSystem, automatic, restarts on
   failure), the command line tool on PATH, the desktop app with a Start menu
-  entry, a firewall rule for TCP 3241, and optionally the web page. The
-  usbip-win2 client driver comes from usb-bridge-setup.exe (bundle.wxs).
-  Command line properties (msiexec /i usb-bridge.msi /qn ...):
+  entry, a firewall rule for TCP 3241, a firewall rule that blocks plain
+  USB/IP on TCP 3240, and optionally the web page. The USB/IP drivers
+  (usbip-win2, and usbipd-win for sharing) come from usb-bridge-setup.exe
+  (bundle.wxs). Command line properties (msiexec /i usb-bridge.msi /qn ...):
     FIREWALL=1|0       firewall rule for TCP 3241 (default 1)
+    BLOCKUSBIP=1|0     block inbound TCP 3240 (default 1; 0 on a first install
+                       where usbipd-win was already there, as for WSL)
     WEBPAGE=1 WEBPORT=8443 WEBALLOW=any   serve the web page
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
@@ -17,7 +19,8 @@
      xmlns:fire="http://schemas.microsoft.com/wix/FirewallExtension">
   <Product Id="*" Name="usb-bridge" Language="1033" Version="$(var.Version)"
            Manufacturer="usb-bridge" UpgradeCode="9EC4E575-CC26-4063-846B-D989D8CED562">
-    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64"
+    <!-- Platform comes from candle -arch (x64 or arm64); components are 64 bit on both. -->
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
              Description="usb-bridge $(var.Version)" Comments="Share USB devices between machines over an encrypted tunnel." />
     <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="A newer version of usb-bridge is already installed." />
@@ -30,30 +33,54 @@
 
     <!-- Options. Checkbox properties are on when "1". -->
     <Property Id="FIREWALL" Value="1" />
+    <!-- BLOCKUSBIP has no fixed default: see SetBlockUsbipDefault below. -->
+    <Property Id="BLOCKUSBIP" Secure="yes" />
+    <!-- From the setup program: "1" when usbipd-win was installed before it ran. -->
+    <Property Id="USBIPDBEFORE" Secure="yes" />
     <Property Id="WEBPORT" Value="8443" />
     <Property Id="WEBALLOW" Value="any" />
-    <!-- usbip-win2 already installed? -->
+    <!-- The USB/IP drivers: installed already? (shown on the Options page) -->
     <Property Id="USBIPEXE">
       <DirectorySearch Id="UsbipDir" Path="[ProgramFiles64Folder]USBip" Depth="0">
         <FileSearch Name="usbip.exe" />
       </DirectorySearch>
     </Property>
+    <Property Id="USBIPDEXE">
+      <DirectorySearch Id="UsbipdDir" Path="[ProgramFiles64Folder]usbipd-win" Depth="0">
+        <FileSearch Name="usbipd.exe" />
+      </DirectorySearch>
+    </Property>
     <!-- Remember the options across updates (a major upgrade is a fresh install). -->
     <Property Id="WEBPAGE">
-      <RegistrySearch Id="RegWebPage" Root="HKLM" Key="Software\usb-bridge" Name="WebPage" Type="raw" Win64="yes" />
+      <RegistrySearch Id="RegWebPage" Root="HKLM" Key="Software\usb-bridge" Name="WebPage" Type="raw" />
     </Property>
     <Property Id="SAVEDWEBPORT">
-      <RegistrySearch Id="RegWebPort" Root="HKLM" Key="Software\usb-bridge" Name="WebPort" Type="raw" Win64="yes" />
+      <RegistrySearch Id="RegWebPort" Root="HKLM" Key="Software\usb-bridge" Name="WebPort" Type="raw" />
     </Property>
     <Property Id="SAVEDWEBALLOW">
-      <RegistrySearch Id="RegWebAllow" Root="HKLM" Key="Software\usb-bridge" Name="WebAllow" Type="raw" Win64="yes" />
+      <RegistrySearch Id="RegWebAllow" Root="HKLM" Key="Software\usb-bridge" Name="WebAllow" Type="raw" />
     </Property>
     <Property Id="FIREWALLOFF">
-      <RegistrySearch Id="RegFwOff" Root="HKLM" Key="Software\usb-bridge" Name="FirewallOff" Type="raw" Win64="yes" />
+      <RegistrySearch Id="RegFwOff" Root="HKLM" Key="Software\usb-bridge" Name="FirewallOff" Type="raw" />
+    </Property>
+    <!-- One of Firewall / FirewallOff is always written: neither means a first install. -->
+    <Property Id="FIREWALLON">
+      <RegistrySearch Id="RegFwOn" Root="HKLM" Key="Software\usb-bridge" Name="Firewall" Type="raw" />
+    </Property>
+    <Property Id="BLOCKUSBIPOFF">
+      <RegistrySearch Id="RegBlockOff" Root="HKLM" Key="Software\usb-bridge" Name="BlockUsbipOff" Type="raw" />
     </Property>
     <SetProperty Id="WEBPORT" Value="[SAVEDWEBPORT]" After="AppSearch" Sequence="both">SAVEDWEBPORT</SetProperty>
     <SetProperty Id="WEBALLOW" Value="[SAVEDWEBALLOW]" After="AppSearch" Sequence="both">SAVEDWEBALLOW</SetProperty>
     <SetProperty Id="FIREWALL" Value="0" After="AppSearch" Sequence="both">FIREWALLOFF="1"</SetProperty>
+    <!-- Block plain USB/IP by default, except: it was turned off before (kept
+         on updates), or this is the first install and usbipd-win was already
+         there (likely for WSL, which reaches it over the network: blocking
+         would break attaching devices to WSL without warning in a quiet
+         install).
+         A value given on the command line (BLOCKUSBIP=0 or 1) wins. Sequence
+         "first" keeps a box the user unticked in the wizard unticked. -->
+    <SetProperty Action="SetBlockUsbipDefault" Id="BLOCKUSBIP" Value="1" After="AppSearch" Sequence="first"><![CDATA[NOT BLOCKUSBIP AND NOT BLOCKUSBIPOFF="1" AND NOT (NOT FIREWALLON AND NOT FIREWALLOFF AND (USBIPDBEFORE="1" OR (NOT USBIPDBEFORE AND USBIPDEXE)))]]></SetProperty>
     <!-- Daemon options passed to the service. -->
     <SetProperty Id="SVCARGS" Value="--web :[WEBPORT] --web-allow [WEBALLOW]" Before="InstallInitialize" Sequence="execute">WEBPAGE="1"</SetProperty>
 
@@ -61,13 +88,15 @@
       <Directory Id="ProgramFiles64Folder">
         <Directory Id="INSTALLFOLDER" Name="usb-bridge">
           <Directory Id="PrereqFolder" Name="usbip-win2" />
+          <Directory Id="UsbipdLicenseFolder" Name="usbipd-win" />
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder" />
+      <Directory Id="System64Folder" />
     </Directory>
 
     <DirectoryRef Id="INSTALLFOLDER">
-      <Component Id="CliAndService" Guid="*" Win64="yes">
+      <Component Id="CliAndService" Guid="*">
         <File Id="usbbridge.exe" Source="$(var.BinDir)\usbbridge.exe" KeyPath="yes" />
         <ServiceInstall Id="Svc" Name="usb-bridge" DisplayName="usb-bridge"
                         Description="Shares USB devices with paired machines over an encrypted tunnel."
@@ -81,28 +110,32 @@
         <ServiceControl Id="SvcCtl" Name="usb-bridge" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
         <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" Permanent="no" />
       </Component>
-      <Component Id="Gui" Guid="*" Win64="yes">
+      <Component Id="Gui" Guid="*">
         <File Id="usbbridge_gui.exe" Source="$(var.BinDir)\usbbridge-gui.exe" KeyPath="yes">
           <Shortcut Id="GuiShortcut" Directory="ProgramMenuFolder" Name="usb-bridge" Advertise="no"
                     WorkingDirectory="INSTALLFOLDER" Description="Share and use USB devices over the network" />
         </File>
       </Component>
-      <Component Id="License" Guid="*" Win64="yes">
+      <Component Id="License" Guid="*">
         <File Id="LICENSE.txt" Source="$(var.BinDir)\LICENSE.txt" KeyPath="yes" />
       </Component>
-      <Component Id="Readme" Guid="*" Win64="yes">
+      <Component Id="Readme" Guid="*">
         <File Id="README.txt" Source="$(var.BinDir)\README.txt" KeyPath="yes" />
       </Component>
-      <Component Id="FirewallRule" Guid="*" Win64="yes">
+      <Component Id="FirewallRule" Guid="*">
         <Condition>FIREWALL="1"</Condition>
         <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="Firewall" Type="integer" Value="1" KeyPath="yes" />
         <fire:FirewallException Id="Fw3241" Name="usb-bridge" Port="3241" Protocol="tcp" Scope="any" Profile="all" IgnoreFailure="yes" />
       </Component>
-      <Component Id="FirewallOffMark" Guid="*" Win64="yes">
+      <Component Id="FirewallOffMark" Guid="*">
         <Condition>NOT FIREWALL="1"</Condition>
         <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="FirewallOff" Type="string" Value="1" KeyPath="yes" />
       </Component>
-      <Component Id="WebPage" Guid="*" Win64="yes">
+      <Component Id="BlockUsbipOffMark" Guid="*">
+        <Condition>NOT BLOCKUSBIP="1"</Condition>
+        <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="BlockUsbipOff" Type="string" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="WebPage" Guid="*">
         <Condition>WEBPAGE="1"</Condition>
         <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="WebPage" Type="string" Value="1" KeyPath="yes" />
         <RegistryValue Root="HKLM" Key="Software\usb-bridge" Name="WebPort" Type="string" Value="[WEBPORT]" />
@@ -111,13 +144,50 @@
       </Component>
     </DirectoryRef>
     <DirectoryRef Id="PrereqFolder">
-      <!-- usbip-win2 is installed by usb-bridge-setup.exe (bundle.wxs), not
-           from inside this package: see the comment there. Its licence is
-           kept here because the setup program distributes it. -->
-      <Component Id="UsbipLicense" Guid="*" Win64="yes">
+      <!-- usbip-win2 and usbipd-win are installed by usb-bridge-setup.exe
+           (bundle.wxs), not from inside this package: see the comment there.
+           Their licences are kept here because the setup program
+           distributes them. -->
+      <Component Id="UsbipLicense" Guid="*">
         <File Id="UsbipLicenseTxt" Name="LICENSE-usbip-win2.txt" Source="$(var.BinDir)\LICENSE-usbip-win2.txt" KeyPath="yes" />
       </Component>
     </DirectoryRef>
+    <DirectoryRef Id="UsbipdLicenseFolder">
+      <Component Id="UsbipdLicense" Guid="*">
+        <File Id="UsbipdLicenseTxt" Name="LICENSE-usbipd-win.txt" Source="$(var.BinDir)\LICENSE-usbipd-win.txt" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- Block plain USB/IP. usbipd-win listens on TCP 3240 on every network
+         interface and its installer allows that port from the local subnet,
+         so a device shared through usb-bridge would also be open there,
+         unauthenticated. usb-bridge reaches usbipd-win on 127.0.0.1, which
+         Windows Firewall does not filter, so a block rule for inbound 3240
+         leaves usb-bridge working. WiX 3's firewall extension only makes
+         allow rules, hence netsh. The rule is removed first on every run so
+         repairs and updates do not add copies, and on uninstall. -->
+    <CustomAction Id="UsbipBlockDelRollback" Directory="System64Folder" Execute="rollback" Impersonate="no" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall add rule name=&quot;usb-bridge: block plain USB/IP&quot; dir=in action=block protocol=TCP localport=3240 profile=any description=&quot;Shared devices are reachable only through usb-bridge.&quot;" />
+    <CustomAction Id="UsbipBlockDel" Directory="System64Folder" Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall delete rule name=&quot;usb-bridge: block plain USB/IP&quot;" />
+    <CustomAction Id="UsbipBlockAddRollback" Directory="System64Folder" Execute="rollback" Impersonate="no" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall delete rule name=&quot;usb-bridge: block plain USB/IP&quot;" />
+    <!-- Return="ignore": a firewall that netsh cannot change (service off, or
+         another product in charge) must not fail the install; the 3241 rule
+         uses IgnoreFailure for the same reason. -->
+    <CustomAction Id="UsbipBlockAdd" Directory="System64Folder" Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall add rule name=&quot;usb-bridge: block plain USB/IP&quot; dir=in action=block protocol=TCP localport=3240 profile=any description=&quot;Shared devices are reachable only through usb-bridge.&quot;" />
+    <!-- Close the desktop app if it is open (update or removal), so its
+         program file is not left in use. -->
+    <util:CloseApplication Id="CloseGui" Target="usbbridge-gui.exe" CloseMessage="yes" TerminateProcess="1" RebootPrompt="no" />
+
+    <InstallExecuteSequence>
+      <!-- If a repair or removal fails after the delete, put the rule back. -->
+      <Custom Action="UsbipBlockDelRollback" After="InstallFiles">Installed AND NOT BLOCKUSBIPOFF="1"</Custom>
+      <Custom Action="UsbipBlockDel" After="UsbipBlockDelRollback">1</Custom>
+      <Custom Action="UsbipBlockAddRollback" After="UsbipBlockDel">BLOCKUSBIP="1" AND NOT REMOVE~="ALL"</Custom>
+      <Custom Action="UsbipBlockAdd" After="UsbipBlockAddRollback">BLOCKUSBIP="1" AND NOT REMOVE~="ALL"</Custom>
+    </InstallExecuteSequence>
 
     <Feature Id="Main" Title="usb-bridge" Level="1">
       <ComponentRef Id="CliAndService" />
@@ -126,8 +196,10 @@
       <ComponentRef Id="Readme" />
       <ComponentRef Id="FirewallRule" />
       <ComponentRef Id="FirewallOffMark" />
+      <ComponentRef Id="BlockUsbipOffMark" />
       <ComponentRef Id="WebPage" />
       <ComponentRef Id="UsbipLicense" />
+      <ComponentRef Id="UsbipdLicense" />
     </Feature>
 
     <WixVariable Id="WixUILicenseRtf" Value="$(var.SrcDir)\license.rtf" />

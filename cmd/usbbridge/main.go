@@ -244,11 +244,11 @@ func runDaemon(p paths.Paths, args []string) error {
 	}
 	loadModules(log)
 	d := daemon.New(store, id, daemon.NewHostBackend(), daemon.NewClientBackend(), log)
-	if d.Host == nil {
-		log.Warn("sharing local devices is not available on this machine (see README for the driver it needs)")
+	if m := d.ShareMissing(); m != "" {
+		log.Warn("sharing local devices is not available now", "why", m)
 	}
-	if d.Client == nil {
-		log.Warn("attaching remote devices is not available on this machine (see README for the driver it needs)")
+	if m := d.AttachMissing(); m != "" {
+		log.Warn("attaching remote devices is not available now", "why", m)
 	}
 	run := func(ctx context.Context) error {
 		ctl, err := paths.ListenControl(p)
