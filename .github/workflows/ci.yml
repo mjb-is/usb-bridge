@@ -1,8 +1,9 @@
 name: ci
 on:
   push:
-    branches: [main, esp32-firmware, headless-web]
+    branches: [main, esp32-firmware, headless-web, go-overnight]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
