@@ -37,7 +37,22 @@ const (
 	// for the listening node, which later sends an ordinary request (list or
 	// usbip) on it. TLS runs from the dialler; requests run the other way.
 	OpOffer = "offer"
+	// OpSerial (ESP32 serial bridge mode): the device node drives a USB
+	// serial adapter itself and the stream carries only its bytes, plain
+	// (Mode "raw") or as RFC 2217 (Mode "rfc2217", line settings and modem
+	// lines included). Device is the busid.
+	OpSerial = "serial"
 )
+
+// Serial modes for OpSerial.
+const (
+	SerialRaw     = "raw"
+	SerialRFC2217 = "rfc2217"
+)
+
+// ModeSerial in RemoteDevice.Mode: the device is offered as a serial port
+// (OpSerial), not over USB/IP.
+const ModeSerial = "serial"
 
 // MaxLine bounds a hello or reply line.
 const MaxLine = 256 << 10
@@ -48,6 +63,9 @@ type Hello struct {
 	Op    string `json:"op"`
 	Name  string `json:"name,omitempty"`  // pairing: the client's node name
 	Proof string `json:"proof,omitempty"` // pairing: client proof
+	// Serial: the device (busid) and the mode (SerialRaw or SerialRFC2217).
+	Device string `json:"device,omitempty"`
+	Mode   string `json:"mode,omitempty"`
 }
 
 // RemoteDevice is a shared device as a peer sees it.
@@ -67,6 +85,9 @@ type RemoteDevice struct {
 	// when someone else does (other peers' names are not disclosed), or a
 	// peer name in local listings.
 	InUseBy string `json:"in_use_by,omitempty"`
+	// Mode is ModeSerial for a device offered as a serial port (ESP32
+	// serial bridge mode); empty for USB/IP.
+	Mode string `json:"mode,omitempty"`
 }
 
 // Reply is the server's answer line.

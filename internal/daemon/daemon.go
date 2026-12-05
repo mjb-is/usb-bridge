@@ -763,7 +763,9 @@ func (d *Daemon) syncAttachments() {
 		}
 	}
 	for k, a := range want {
-		if _, ok := d.attach[k]; ok || d.Client == nil {
+		// Without a USB/IP client here, attachments still run: a device in
+		// serial mode needs none (USB/IP ones fail with a clear reason).
+		if _, ok := d.attach[k]; ok {
 			continue
 		}
 		lctx, cancel := context.WithCancel(ctx)
@@ -905,25 +907,35 @@ func (d *Daemon) attachOnce(ctx context.Context, peer, device string) (Attached,
 // attachFor resolves device to a busid on peer and attaches it. self is the
 // calling loop (nil outside a loop); it returns the busid attached.
 func (d *Daemon) attachFor(ctx context.Context, self *attachLoop, peer, device string) (Attached, string, error) {
-	busid := device
-	if strings.Contains(device, ":") {
-		devs, err := d.RemoteList(ctx, peer)
-		if err != nil {
-			return nil, "", err
-		}
-		busid = ""
+	// The list gives the busid for a key, and the mode (USB/IP or serial).
+	// A busid needs no list; without one it is attached over USB/IP.
+	busid, mode := device, ""
+	devs, lerr := d.RemoteList(ctx, peer)
+	byKey := strings.Contains(device, ":")
+	if byKey && lerr != nil {
+		return nil, "", lerr
+	}
+	if lerr == nil {
+		found := false
 		for i := range devs {
 			if devs[i].Present && matchDevice(device, &devs[i]) {
-				busid = devs[i].BusID
+				busid, mode, found = devs[i].BusID, devs[i].Mode, true
 				break
 			}
 		}
-		if busid == "" {
+		if !found && byKey {
 			return nil, "", fmt.Errorf("%s does not currently share a device matching %s", peer, device)
 		}
 	}
 	if other := d.heldByOtherLoop(self, peer, busid); other != "" {
 		return nil, "", fmt.Errorf("this device is already attached from %s as %s", peer, other)
+	}
+	if mode == wire.ModeSerial {
+		a, err := d.serialAttach(ctx, peer, device, busid)
+		return a, busid, err
+	}
+	if d.Client == nil {
+		return nil, "", errors.New("attaching USB/IP devices is not supported on this platform (devices an ESP32 shares in serial mode work)")
 	}
 	c, _, err := d.dialPeer(ctx, peer)
 	if err != nil {
@@ -1216,8 +1228,16 @@ func (d *Daemon) cancelSessions(busid string) {
 
 // AddAttachment records a wanted attachment and starts it.
 func (d *Daemon) AddAttachment(peer, device string) error {
-	if d.Client == nil {
-		return errors.New("attaching is not supported on this platform")
+	return d.AddAttachmentListen(peer, device, "")
+}
+
+// AddAttachmentListen is AddAttachment with the local address a device in
+// serial mode is offered on ("" picks one).
+func (d *Daemon) AddAttachmentListen(peer, device, listen string) error {
+	if listen != "" {
+		if _, _, err := net.SplitHostPort(listen); err != nil {
+			return fmt.Errorf("listen address %q: expected HOST:PORT, e.g. 127.0.0.1:7000", listen)
+		}
 	}
 	err := d.Store.Update(func(cfg *config.Config) error {
 		p, ok := cfg.PeerByName(peer)
@@ -1229,7 +1249,7 @@ func (d *Daemon) AddAttachment(peer, device string) error {
 				return fmt.Errorf("already attaching %s from %s", device, p.Name)
 			}
 		}
-		cfg.Attach = append(cfg.Attach, config.Attachment{Peer: p.Name, Device: device})
+		cfg.Attach = append(cfg.Attach, config.Attachment{Peer: p.Name, Device: device, Listen: listen})
 		return nil
 	})
 	if err != nil {

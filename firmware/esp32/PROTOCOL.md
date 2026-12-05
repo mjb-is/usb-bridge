@@ -313,7 +313,57 @@ speed not set" for every full speed device; it is harmless. Closing the tty
 unlinks the driver's pending bulk and interrupt IN URBs, each answered by
 RET_UNLINK with -104.
 
-## 7. What the ESP does not implement
+## 7. The `serial` operation (serial bridge mode)
+
+A device set to serial mode on the ESP's page (`SetSerial`) is not offered
+over USB/IP. The ESP drives the adapter itself (CDC ACM, Silicon Labs
+CP210x, WCH CH34x, FTDI FT232 style) and carries only its data. `list`
+marks such a device with `"mode":"serial"`; an `OP_REQ_IMPORT` for it gets
+`DEV_ERR`.
+
+Hello: `{"v":1,"op":"serial","device":"<busid>","mode":"raw"|"rfc2217"}`.
+Refusals (`ok:false`): `no such device` (also when the peer may not use
+it), `this device is shared as USB/IP, not as a serial port`, `in use by
+NAME` (one user per device, shared with USB/IP sessions), the device's
+unavailable reason, or the adapter not accepting its settings. After
+`{"ok":true,...}` the stream carries:
+
+* **raw**: the serial bytes both ways, unchanged. The ESP sets the line
+  settings stored with the mode (default 115200 8N1) and raises DTR and RTS,
+  as a computer does when it opens a port.
+* **rfc2217**: Telnet with the COM port option, the ESP as the server
+  (RFC 2217). 0xFF in data is doubled both ways. It answers WILL/DO for
+  BINARY, SGA and COM-PORT-OPTION (44) and refuses other options once, so
+  negotiation cannot loop. Supported: SIGNATURE, SET-BAUDRATE, SET-DATASIZE,
+  SET-PARITY, SET-STOPSIZE (0 asks for the current value; a refused change
+  is answered with the value in force), SET-CONTROL (DTR, RTS, break; flow
+  control answers "none"), NOTIFY-MODEMSTATE (a poll) and changes sent with
+  their delta bits, SET-LINESTATE-MASK, SET-MODEMSTATE-MASK, PURGE-DATA,
+  FLOWCONTROL-SUSPEND and RESUME (no answer, as the RFC says; data for the
+  client is held while suspended). SIGNATURE is answered only when asked
+  (empty). The modem state goes out once the client agrees
+  COM-PORT-OPTION and on every change.
+
+The connection ends when the adapter is unplugged, when the mode is
+switched back to USB/IP on the page, when either side closes, or when the
+adapter takes no data for a minute while there is data for it. The ESP
+uses the first bulk IN, bulk OUT and interrupt IN endpoints of the device,
+so a composite device with other interfaces before the serial one (a CDC
+port next to storage, for example) is better shared over USB/IP. The Go
+node offers each serial mode device on a local TCP port and opens one such
+connection per program that connects; a program whose first byte is 0xFF
+gets `rfc2217`, others (silent for 300 ms, or starting with other bytes)
+`raw`; a connection that closes before sending anything opens nothing.
+While no program is connected it asks for
+`list` every 60 s and ends the attachment when the device went back to
+USB/IP or moved to another busid, so it starts again the right way.
+
+Modem lines per adapter: CDC ACM from SERIAL_STATE on the interrupt
+endpoint (DCD, DSR, RI; CDC has no CTS), CP210x by GET_MDMSTS every 250 ms,
+CH34x from its interrupt endpoint, FTDI from the two status bytes at the
+start of every 64 byte packet (stripped from the data).
+
+## 8. What the ESP does not implement
 
 * The `offer` server role (holding standby connections for a peer that
   shares devices): the ESP never attaches.

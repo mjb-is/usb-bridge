@@ -35,6 +35,10 @@ static int hello_member(void *arg, const char *key, const ub_json_value_t *v)
         return take_str(h->name, sizeof(h->name), v);
     } else if (strcmp(key, "proof") == 0) {
         return take_str(h->proof, sizeof(h->proof), v);
+    } else if (strcmp(key, "device") == 0) {
+        return take_str(h->device, sizeof(h->device), v);
+    } else if (strcmp(key, "mode") == 0) {
+        return take_str(h->mode, sizeof(h->mode), v);
     }
     return 0;
 }
@@ -225,6 +229,9 @@ int ub_reply_list_encode(char *out, size_t cap, const char *name, const ub_wire_
             ub_jw_raw(&w, e->info ? "true" : "false");
             if (e->in_use && e->info) {
                 opt_str(&w, &f, "in_use_by", e->in_use_by);
+            }
+            if (e->mode) {
+                opt_str(&w, &f, "mode", e->mode);
             }
             ub_jw_raw(&w, "}");
         }

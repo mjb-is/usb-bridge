@@ -14,6 +14,7 @@
 #include "ub_backend.h"
 #include "ub_codes.h"
 #include "ub_pairing.h"
+#include "ub_serial.h"
 #include "ub_wire.h"
 
 #ifdef __cplusplus
@@ -82,6 +83,17 @@ typedef struct {
     char fp[UB_MAX_PEERS][UB_FP_LEN];
 } ub_access_t;
 
+// A device (by key) in serial bridge mode, with the line settings a plain
+// (raw) connection uses. No entry: USB/IP mode.
+typedef struct {
+    char key[128];
+    ub_line_t line;
+} ub_sermode_t;
+
+// Length of the text describing what a session does ("USB/IP", "serial,
+// RFC 2217, 115200 8N1").
+#define UB_HOW_LEN 48
+
 typedef struct ub_node {
     char name[UB_NAME_MAX + 1];
     ub_identity_t id;
@@ -94,6 +106,8 @@ typedef struct ub_node {
     int npeers;
     ub_access_t access[UB_MAX_KNOWN];
     int naccess;
+    ub_sermode_t serial[UB_MAX_KNOWN];
+    int nserial;
     char known[UB_MAX_KNOWN][128]; // keys of devices seen, newest last
     int nknown;
     int known_dirty;     // known changed, not stored yet (ub_node_tick)
@@ -133,6 +147,14 @@ int ub_node_set_access(ub_node_t *n, const char *key, int all, const char *const
 // allowed peers in names (up to UB_MAX_PEERS).
 int ub_node_get_access(ub_node_t *n, const char *key, char names[UB_MAX_PEERS][UB_NAME_MAX + 1], int *nnames);
 
+// Serial bridge mode for device key: on, with the line settings a plain
+// connection uses (RFC 2217 clients set their own), or off (USB/IP, the
+// default). A session holding the device ends, so the peer comes back in
+// the new mode. 0, or -1 with a reason in err.
+int ub_node_set_serial(ub_node_t *n, const char *key, int on, const ub_line_t *line, char *err, size_t errcap);
+// 1 (and *line, may be NULL) when key is in serial mode, else 0.
+int ub_node_get_serial(ub_node_t *n, const char *key, ub_line_t *line);
+
 // Issues a pairing code for a peer to pair with this node ("usbbridge pair
 // THIS-HOST CODE" there); needs ub_node_listen. Returns 0 or -1.
 int ub_node_pair_code(ub_node_t *n, char display[UB_CODE_DISPLAY], int *valid_s);
@@ -166,6 +188,7 @@ typedef struct {
     int session_active;  // devices in use
     char in_use[UB_BACKEND_MAX_DEVICES][32];               // their busids
     char in_use_by[UB_BACKEND_MAX_DEVICES][UB_NAME_MAX + 1]; // and who
+    char in_use_how[UB_BACKEND_MAX_DEVICES][UB_HOW_LEN];     // and how
     int listen_port;     // 0 when not listening
     int code_valid_s;    // seconds left on the active pairing code, or 0
     char code[UB_CODE_DISPLAY];
@@ -174,6 +197,8 @@ void ub_node_status(ub_node_t *n, ub_node_status_t *st);
 
 // The name of the peer that has busid attached now, or NULL.
 const char *ub_node_in_use(const ub_node_status_t *st, const char *busid);
+// How busid is used now ("USB/IP", "serial, raw, 115200 8N1"), or NULL.
+const char *ub_node_in_use_how(const ub_node_status_t *st, const char *busid);
 
 // Keys of devices seen but not plugged in now (for the page). Returns how
 // many were written (up to max).

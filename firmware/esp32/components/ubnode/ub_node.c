@@ -24,10 +24,12 @@
 #include <strings.h>
 
 #include "ub_log.h"
+#include "ub_rfc2217.h"
 #include "ub_session.h"
 #include "ub_usbip.h"
 
 #define KEY_NODEKEY "nodekey"
+#define KEY_SERIAL "serial" // one line per device in serial mode: key, baud, data bits, parity, stop bits (tabs)
 #define KEY_PEER "peer"   // one peer (older firmware), moved to KEY_PEERS
 #define KEY_PEERS "peers" // one line per peer: name, fp, host, port, reverse (tabs)
 #define KEY_ACCESS "access" // one line per limited device: key, then allowed fps (tabs)
@@ -39,8 +41,10 @@ static const int backoff_s[] = {1, 2, 4, 8, 15, 30};
 typedef struct ub_active {
     ub_tls_t *conn;
     char busid[UB_BUSID_SIZE];
+    char key[128];
     char fp[UB_FP_LEN];             // who holds it
     char name[UB_NAME_MAX + 1];
+    char how[UB_HOW_LEN];           // "USB/IP", "serial, RFC 2217, 115200 8N1" (under the lock)
     struct ub_active *next;
 } ub_active_t;
 
@@ -352,6 +356,143 @@ static void load_access(ub_node_t *n)
     free(buf);
 }
 
+#define SERIAL_BUF (UB_MAX_KNOWN * (128 + 40))
+
+static int store_serial(ub_node_t *n)
+{
+    char *buf = malloc(SERIAL_BUF);
+    if (buf == NULL) {
+        return -1;
+    }
+    size_t len = 0;
+    for (int i = 0; i < n->nserial; i++) {
+        const ub_line_t *l = &n->serial[i].line;
+        len += (size_t)snprintf(buf + len, SERIAL_BUF - len, "%s\t%u\t%u\t%u\t%u\n", n->serial[i].key,
+                                (unsigned)l->baud, l->data_bits, l->parity, l->stop_bits);
+    }
+    int r = len ? n->store.set(n->store.ctx, KEY_SERIAL, (const uint8_t *)buf, len)
+                : (n->store.erase ? n->store.erase(n->store.ctx, KEY_SERIAL) : 0);
+    free(buf);
+    return r;
+}
+
+static void load_serial(ub_node_t *n)
+{
+    char *buf = malloc(SERIAL_BUF + 1);
+    size_t len = 0;
+    if (buf == NULL) {
+        return;
+    }
+    if (n->store.get(n->store.ctx, KEY_SERIAL, (uint8_t *)buf, SERIAL_BUF, &len) == 0) {
+        buf[len] = 0;
+        char *save = NULL;
+        for (char *line = strtok_r(buf, "\n", &save); line && n->nserial < UB_MAX_KNOWN;
+             line = strtok_r(NULL, "\n", &save)) {
+            char *f[5] = {0}, *s2 = NULL;
+            char *tok = strtok_r(line, "\t", &s2);
+            for (int i = 0; i < 5 && tok; i++) {
+                f[i] = tok;
+                tok = strtok_r(NULL, "\t", &s2);
+            }
+            if (!f[4] || strlen(f[0]) >= sizeof(n->serial[0].key)) {
+                UB_LOGW("a stored serial mode setting is unreadable, ignoring it");
+                continue;
+            }
+            ub_line_t l = {(uint32_t)strtoul(f[1], NULL, 10), (uint8_t)atoi(f[2]), (uint8_t)atoi(f[3]),
+                           (uint8_t)atoi(f[4])};
+            if (l.baud < 50 || l.baud > 4000000 || l.data_bits < 5 || l.data_bits > 8 || l.parity > 4 ||
+                l.stop_bits > 2) {
+                UB_LOGW("a stored serial mode setting is out of range, ignoring it");
+                continue;
+            }
+            ub_sermode_t *m = &n->serial[n->nserial++];
+            snprintf(m->key, sizeof(m->key), "%s", f[0]);
+            m->line = l;
+        }
+    }
+    free(buf);
+}
+
+// The serial mode entry for key, or NULL. Lock held.
+static ub_sermode_t *serial_locked(ub_node_t *n, const char *key)
+{
+    for (int i = 0; i < n->nserial; i++) {
+        if (strcmp(n->serial[i].key, key) == 0) {
+            return &n->serial[i];
+        }
+    }
+    return NULL;
+}
+
+int ub_node_get_serial(ub_node_t *n, const char *key, ub_line_t *line)
+{
+    pthread_mutex_lock(&n->lock);
+    ub_sermode_t *m = serial_locked(n, key);
+    if (m && line) {
+        *line = m->line;
+    }
+    pthread_mutex_unlock(&n->lock);
+    return m != NULL;
+}
+
+int ub_node_set_serial(ub_node_t *n, const char *key, int on, const ub_line_t *line, char *err, size_t errcap)
+{
+    if (key == NULL || !key[0] || strlen(key) >= sizeof(n->serial[0].key)) {
+        snprintf(err, errcap, "no such device");
+        return -1;
+    }
+    ub_line_t l = UB_LINE_DEFAULT;
+    if (line) {
+        l = *line;
+    }
+    if (on && (l.baud < 50 || l.baud > 4000000 || l.data_bits < 5 || l.data_bits > 8 || l.parity > 4 ||
+               l.stop_bits > 2)) {
+        snprintf(err, errcap, "invalid line settings");
+        return -1;
+    }
+    pthread_mutex_lock(&n->lock);
+    ub_sermode_t *m = serial_locked(n, key);
+    int was_on = m != NULL;
+    if (on && m) {
+        m->line = l;
+    } else if (on) {
+        if (n->nserial == UB_MAX_KNOWN) {
+            pthread_mutex_unlock(&n->lock);
+            snprintf(err, errcap, "too many devices in serial mode");
+            return -1;
+        }
+        m = &n->serial[n->nserial++];
+        snprintf(m->key, sizeof(m->key), "%s", key);
+        m->line = l;
+    } else if (m) {
+        int idx = (int)(m - n->serial);
+        memmove(&n->serial[idx], &n->serial[idx + 1], sizeof(ub_sermode_t) * (size_t)(n->nserial - idx - 1));
+        n->nserial--;
+    }
+    // A session in the other mode ends; the peer comes back in this one.
+    // (Changing only the line settings leaves a serial session alone.)
+    if (was_on != on) {
+        for (ub_active_t *a = n->active; a; a = a->next) {
+            if (strcmp(a->key, key) == 0) {
+                ub_tls_shutdown(a->conn);
+            }
+        }
+    }
+    int r = store_serial(n);
+    pthread_mutex_unlock(&n->lock);
+    if (r != 0) {
+        snprintf(err, errcap, "storing the setting failed");
+        return -1;
+    }
+    char lt[24];
+    ub_line_text(&l, lt, sizeof(lt));
+    UB_LOGI("%s: %s", key, on ? "serial mode" : "USB/IP mode");
+    if (on) {
+        UB_LOGI("%s: plain connections use %s", key, lt);
+    }
+    return 0;
+}
+
 int ub_node_init(ub_node_t *n, const char *name, ub_store_t store, ub_backend_t *backend)
 {
     memset(n, 0, sizeof(*n));
@@ -402,6 +543,7 @@ int ub_node_init(ub_node_t *n, const char *name, ub_store_t store, ub_backend_t 
     }
     load_peers(n);
     load_access(n);
+    load_serial(n);
     // Keys of devices seen, one per line (older firmware stored one key).
     char *keys = malloc(UB_MAX_KNOWN * 128 + 1);
     size_t kl = 0;
@@ -851,6 +993,9 @@ static void serve_list(ub_node_t *n, ub_tls_t *t)
             w[nw].in_use = h != NULL;
             snprintf(by[i], UB_NAME_MAX + 1, "%s", h == NULL || strcmp(h->fp, t->peer_fp) == 0 ? "you" : h->name);
             w[nw].in_use_by = by[i];
+            char key[128];
+            ub_device_key(&devs[i], key, sizeof(key));
+            w[nw].mode = serial_locked(n, key) ? "serial" : NULL;
             nw++;
         }
         for (int i = 0; i < ng; i++) {
@@ -1026,13 +1171,18 @@ static void serve_import(ub_node_t *n, ub_tls_t *t)
     c = devs ? filter_allowed(n, devs, c, t->peer_fp) : 0; // not allowed: as if not there
     int found = 0;
     char why[96] = "";
+    char key[128] = "";
     for (int i = 0; i < c; i++) {
         if (strcmp(devs[i].dev.busid, busid) == 0) {
             found = 1;
             snprintf(why, sizeof(why), "%s", devs[i].unavailable);
+            ub_device_key(&devs[i], key, sizeof(key));
         }
     }
     free(devs);
+    if (found && !why[0] && ub_node_get_serial(n, key, NULL)) {
+        snprintf(why, sizeof(why), "it is in serial mode (switch it to USB/IP on the ESP's page)");
+    }
     if (!found || why[0]) {
         // Same answer for "not shared" and "not there".
         if (found) {
@@ -1046,6 +1196,8 @@ static void serve_import(ub_node_t *n, ub_tls_t *t)
     }
     ub_active_t mine = {.conn = t};
     snprintf(mine.busid, sizeof(mine.busid), "%s", busid);
+    snprintf(mine.key, sizeof(mine.key), "%s", key);
+    snprintf(mine.how, sizeof(mine.how), "USB/IP");
     memcpy(mine.fp, t->peer_fp, sizeof(mine.fp));
     pthread_mutex_lock(&n->lock);
     ub_peer_slot_t *ps = peer_by_fp(n, t->peer_fp);
@@ -1133,6 +1285,358 @@ static void serve_usbip(ub_node_t *n, ub_tls_t *t)
     }
 }
 
+// ---- serial bridge mode (op "serial", PROTOCOL.md section 7) ----
+
+typedef struct {
+    ub_node_t *n;
+    ub_tls_t *t;
+    ub_serdev_t *sd;
+    ub_active_t *act;
+    int rfc_on;
+    ub_rfc_t rfc;
+    int werr;      // a write to the peer failed
+    uint64_t dropped;
+} ser_ctx_t;
+
+static void ser_how(ser_ctx_t *c)
+{
+    ub_line_t l;
+    ub_serdev_get_line(c->sd, &l);
+    char lt[24];
+    ub_line_text(&l, lt, sizeof(lt));
+    pthread_mutex_lock(&c->n->lock);
+    snprintf(c->act->how, sizeof(c->act->how), "serial, %s, %s", c->rfc_on ? "RFC 2217" : "raw", lt);
+    pthread_mutex_unlock(&c->n->lock);
+}
+
+static void rfc_send(void *arg, const uint8_t *p, size_t n)
+{
+    ser_ctx_t *c = arg;
+    if (!c->werr && ub_tls_write(c->t, p, n) != 0) {
+        c->werr = 1;
+    }
+}
+
+static void rfc_data(void *arg, const uint8_t *p, size_t n)
+{
+    ser_ctx_t *c = arg;
+    size_t took = ub_serdev_write(c->sd, p, n);
+    c->dropped += n - took; // cannot happen: reads are sized to the room
+}
+
+static int set_line_field(ser_ctx_t *c, ub_line_t *l)
+{
+    if (ub_serdev_set_line(c->sd, l) != 0) {
+        return -1;
+    }
+    ser_how(c);
+    return 0;
+}
+
+static uint32_t rfc_baud(void *arg, uint32_t want)
+{
+    ser_ctx_t *c = arg;
+    ub_line_t l;
+    ub_serdev_get_line(c->sd, &l);
+    if (want) {
+        l.baud = want;
+        set_line_field(c, &l);
+        ub_serdev_get_line(c->sd, &l);
+    }
+    return l.baud;
+}
+
+static int rfc_datasize(void *arg, int want)
+{
+    ser_ctx_t *c = arg;
+    ub_line_t l;
+    ub_serdev_get_line(c->sd, &l);
+    if (want) {
+        l.data_bits = (uint8_t)want;
+        set_line_field(c, &l);
+        ub_serdev_get_line(c->sd, &l);
+    }
+    return l.data_bits;
+}
+
+static int rfc_parity(void *arg, int want)
+{
+    ser_ctx_t *c = arg;
+    ub_line_t l;
+    ub_serdev_get_line(c->sd, &l);
+    if (want >= 1 && want <= 5) {
+        l.parity = (uint8_t)(want - 1); // RFC 1 none, 2 odd, 3 even, 4 mark, 5 space
+        set_line_field(c, &l);
+        ub_serdev_get_line(c->sd, &l);
+    }
+    return l.parity + 1;
+}
+
+static int rfc_stopsize(void *arg, int want)
+{
+    ser_ctx_t *c = arg;
+    ub_line_t l;
+    ub_serdev_get_line(c->sd, &l);
+    if (want >= 1 && want <= 3) {
+        l.stop_bits = (uint8_t)(want == 1 ? 0 : want == 2 ? 2 : 1); // RFC 1 one, 2 two, 3 one and a half
+        set_line_field(c, &l);
+        ub_serdev_get_line(c->sd, &l);
+    }
+    return l.stop_bits == 0 ? 1 : l.stop_bits == 2 ? 2 : 3;
+}
+
+static int rfc_control(void *arg, int v)
+{
+    ser_ctx_t *c = arg;
+    int dtr, rts;
+    ub_serdev_get_lines(c->sd, &dtr, &rts);
+    switch (v) {
+    case 0: case 1: case 2: case 3:
+        return 1; // flow control: none (XON/XOFF and hardware are not offered)
+    case 4: return 6; // break state: off
+    case 5: return ub_serdev_brk(c->sd, 1) == 0 ? 5 : 6;
+    case 6: ub_serdev_brk(c->sd, 0); return 6;
+    case 7: return dtr ? 8 : 9;
+    case 8: case 9:
+        ub_serdev_set_lines(c->sd, v == 8, rts);
+        ub_serdev_get_lines(c->sd, &dtr, &rts);
+        return dtr ? 8 : 9;
+    case 10: return rts ? 11 : 12;
+    case 11: case 12:
+        ub_serdev_set_lines(c->sd, dtr, v == 11);
+        ub_serdev_get_lines(c->sd, &dtr, &rts);
+        return rts ? 11 : 12;
+    default:
+        return 14; // inbound flow control: none
+    }
+}
+
+static void rfc_purge(void *arg, int what)
+{
+    ser_ctx_t *c = arg;
+    ub_serdev_purge(c->sd, what & 1, what & 2);
+}
+
+static void run_serial(ser_ctx_t *c, int wakefd)
+{
+    uint8_t *in = malloc(1024), *raw = malloc(1024), *esc = malloc(2048);
+    if (!in || !raw || !esc) {
+        goto out;
+    }
+    ub_tls_t *t = c->t;
+    ub_tls_set_timeout(t, 0);
+    ub_tls_set_nonblock(t, 1);
+    time_t stalled_since = 0; // the adapter took no data while we had some for it
+    size_t last_pending = 0;
+    for (;;) {
+        ub_serdev_service(c->sd);
+        if (ub_serdev_gone(c->sd)) {
+            UB_LOGI("serial: device unplugged, ending");
+            break;
+        }
+        // Adapter to peer (held while an RFC 2217 client asked to suspend).
+        size_t k;
+        while (!c->werr && !(c->rfc_on && c->rfc.suspended) && (k = ub_serdev_read(c->sd, raw, 1024)) > 0) {
+            if (c->rfc_on) {
+                size_t m = ub_rfc_escape(raw, k, esc, 2048);
+                c->werr = ub_tls_write(t, esc, m) != 0;
+            } else {
+                c->werr = ub_tls_write(t, raw, k) != 0;
+            }
+        }
+        if (c->rfc_on) {
+            ub_rfc_modem(&c->rfc, ub_serdev_modem(c->sd));
+        }
+        if (c->werr) {
+            UB_LOGI("serial: write to the peer failed, ending");
+            break;
+        }
+        // Peer to adapter, only as much as fits (unescaping never grows).
+        size_t room = ub_serdev_write_room(c->sd);
+        int want = room >= 1024;
+        if (!want) {
+            // Not reading from the peer now, so a close or shutdown would go
+            // unseen: look for it without taking data, and give up on an
+            // adapter that takes nothing for a minute.
+            uint8_t b;
+            ssize_t pk = recv(t->fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+            if (pk == 0 || (pk < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                UB_LOGI("serial: connection closed");
+                break;
+            }
+            size_t pend = ub_serdev_tx_pending(c->sd);
+            struct timespec mono;
+            clock_gettime(CLOCK_MONOTONIC, &mono);
+            if (pend != last_pending || stalled_since == 0) {
+                last_pending = pend;
+                stalled_since = mono.tv_sec;
+            } else if (mono.tv_sec - stalled_since > 60) {
+                UB_LOGW("serial: the adapter has taken no data for a minute, ending");
+                break;
+            }
+        } else {
+            stalled_since = 0;
+        }
+        int readable = want && ub_tls_pending(t) > 0;
+        if (!readable) {
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(wakefd, &rfds);
+            if (want) {
+                FD_SET(t->fd, &rfds);
+            }
+            int maxfd = t->fd > wakefd ? t->fd : wakefd;
+            struct timeval tv = {0, 200 * 1000}; // CP210x lines are polled
+            int r = select(maxfd + 1, &rfds, NULL, NULL, &tv);
+            if (r < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                UB_LOGW("serial: select failed (%d)", errno);
+                break;
+            }
+            if (r > 0 && FD_ISSET(wakefd, &rfds)) {
+                uint64_t v;
+                ssize_t rr = read(wakefd, &v, sizeof(v));
+                (void)rr;
+            }
+            readable = want && r > 0 && FD_ISSET(t->fd, &rfds);
+        }
+        if (!readable) {
+            continue;
+        }
+        int r = ub_tls_read(t, in, 1024);
+        if (r == UB_TLS_AGAIN) {
+            continue;
+        }
+        if (r <= 0) {
+            UB_LOGI("serial: connection closed (%d)", r);
+            break;
+        }
+        if (c->rfc_on) {
+            ub_rfc_input(&c->rfc, in, (size_t)r);
+        } else {
+            rfc_data(c, in, (size_t)r);
+        }
+    }
+out:
+    free(in);
+    free(raw);
+    free(esc);
+}
+
+static void serve_serial(ub_node_t *n, ub_tls_t *t, const ub_hello_t *hl)
+{
+    int rfc_on = strcmp(hl->mode, "rfc2217") == 0;
+    if (!rfc_on && hl->mode[0] && strcmp(hl->mode, "raw") != 0) {
+        send_reply(n, t, 0, "unknown serial mode (raw or rfc2217)");
+        return;
+    }
+    ub_devinfo_t *devs = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
+    if (devs == NULL) {
+        send_reply(n, t, 0, "out of memory");
+        return;
+    }
+    int c = list_devices(n, devs, UB_BACKEND_MAX_DEVICES);
+    c = filter_allowed(n, devs, c, t->peer_fp);
+    int idx = -1;
+    for (int i = 0; i < c; i++) {
+        if (strcmp(devs[i].dev.busid, hl->device) == 0) {
+            idx = i;
+        }
+    }
+    char key[128] = "", why[96] = "";
+    if (idx >= 0) {
+        ub_device_key(&devs[idx], key, sizeof(key));
+        snprintf(why, sizeof(why), "%s", devs[idx].unavailable);
+    }
+    free(devs);
+    ub_line_t line;
+    if (idx < 0) {
+        send_reply(n, t, 0, "no such device");
+        return;
+    }
+    if (!ub_node_get_serial(n, key, &line)) {
+        send_reply(n, t, 0, "this device is shared as USB/IP, not as a serial port");
+        return;
+    }
+    if (why[0]) {
+        send_reply(n, t, 0, why);
+        return;
+    }
+    ub_active_t *mine = calloc(1, sizeof(*mine));
+    if (mine == NULL) {
+        send_reply(n, t, 0, "out of memory");
+        return;
+    }
+    mine->conn = t;
+    snprintf(mine->busid, sizeof(mine->busid), "%s", hl->device);
+    snprintf(mine->key, sizeof(mine->key), "%s", key);
+    memcpy(mine->fp, t->peer_fp, sizeof(mine->fp));
+    snprintf(mine->how, sizeof(mine->how), "serial");
+    char holder[UB_NAME_MAX + 1] = "";
+    pthread_mutex_lock(&n->lock);
+    ub_peer_slot_t *ps = peer_by_fp(n, t->peer_fp);
+    snprintf(mine->name, sizeof(mine->name), "%s", ps ? ps->p.name : "?");
+    ub_active_t *h = holder_locked(n, mine->busid);
+    if (h) {
+        snprintf(holder, sizeof(holder), "%s", h->name);
+    }
+    pthread_mutex_unlock(&n->lock);
+    int tk = take_over(n, mine);
+    if (tk != 0) {
+        char e[128];
+        if (tk == 1) {
+            snprintf(e, sizeof(e), "in use by %s", holder[0] ? holder : "another node");
+        } else {
+            snprintf(e, sizeof(e), "the device is busy");
+        }
+        send_reply(n, t, 0, e);
+        free(mine);
+        return;
+    }
+    int wakefd = eventfd(0, 0);
+    ser_ctx_t *cx = calloc(1, sizeof(*cx));
+    char err[96] = "out of memory";
+    ub_serdev_t *sd = NULL;
+    if (wakefd >= 0 && cx &&
+        ub_serdev_open(n->backend, mine->busid, &line, wake, (void *)(intptr_t)wakefd, &sd, err, sizeof(err)) == 0) {
+        cx->n = n;
+        cx->t = t;
+        cx->sd = sd;
+        cx->act = mine;
+        cx->rfc_on = rfc_on;
+        if (rfc_on) {
+            ub_rfc_ops_t ops = {cx, rfc_send, rfc_data, rfc_baud, rfc_datasize, rfc_parity, rfc_stopsize, rfc_control,
+                                rfc_purge};
+            ub_rfc_init(&cx->rfc, &ops);
+        }
+        ser_how(cx);
+        if (send_reply(n, t, 1, NULL) == 0) {
+            UB_LOGI("serial started: %s (%s) for %s, %s", mine->busid, ub_serial_kind_name(ub_serdev_kind(sd)),
+                    mine->name, mine->how);
+            run_serial(cx, wakefd);
+            uint64_t rx, tx;
+            ub_serdev_counts(sd, &rx, &tx);
+            UB_LOGI("serial of %s ended: %llu bytes from the device, %llu to it", mine->busid, (unsigned long long)rx,
+                    (unsigned long long)tx);
+        }
+        ub_serdev_close(sd);
+    } else {
+        UB_LOGW("serial of %s refused: %s", mine->busid, err);
+        send_reply(n, t, 0, err);
+    }
+    free(cx);
+    if (wakefd >= 0) {
+        close(wakefd);
+    }
+    pthread_mutex_lock(&n->lock);
+    remove_active(n, mine);
+    pthread_cond_broadcast(&n->cond);
+    pthread_mutex_unlock(&n->lock);
+    free(mine);
+}
+
 typedef struct {
     ub_node_t *node;
     ub_tls_t *conn;
@@ -1166,6 +1670,12 @@ static void serve_request(serve_arg_t *a)
             send_reply(n, t, 0, "sharing is not supported on this platform");
         } else if (send_reply(n, t, 1, NULL) == 0) {
             serve_usbip(n, t);
+        }
+    } else if (strcmp(a->hello.op, UB_OP_SERIAL) == 0) {
+        if (n->backend == NULL) {
+            send_reply(n, t, 0, "sharing is not supported on this platform");
+        } else {
+            serve_serial(n, t, &a->hello);
         }
     } else {
         char e[64];
@@ -1660,6 +2170,16 @@ const char *ub_node_in_use(const ub_node_status_t *st, const char *busid)
     return NULL;
 }
 
+const char *ub_node_in_use_how(const ub_node_status_t *st, const char *busid)
+{
+    for (int i = 0; i < st->session_active; i++) {
+        if (strcmp(st->in_use[i], busid) == 0) {
+            return st->in_use_how[i];
+        }
+    }
+    return NULL;
+}
+
 void ub_node_status(ub_node_t *n, ub_node_status_t *st)
 {
     pthread_mutex_lock(&n->lock);
@@ -1684,6 +2204,7 @@ void ub_node_status(ub_node_t *n, ub_node_status_t *st)
     st->session_active = 0;
     for (ub_active_t *a = n->active; a && st->session_active < UB_BACKEND_MAX_DEVICES; a = a->next) {
         snprintf(st->in_use_by[st->session_active], sizeof(st->in_use_by[0]), "%s", a->name);
+        snprintf(st->in_use_how[st->session_active], sizeof(st->in_use_how[0]), "%s", a->how);
         snprintf(st->in_use[st->session_active++], sizeof(st->in_use[0]), "%s", a->busid);
     }
     st->listen_port = n->listen_port;

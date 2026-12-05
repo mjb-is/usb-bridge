@@ -105,7 +105,10 @@ h3 { font-size: 14px; margin: 0 0 6px; }
 .devs .acts button { min-height: 32px; padding: 0 10px; font-size: 13px; }
 .access { margin-top: 8px; padding: 10px; border-radius: 8px; background: var(--chip); }
 .access label { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: var(--text); font-size: 14px; }
-.access input[type=checkbox] { width: auto; }
+.access input[type=checkbox], .access input[type=radio] { width: auto; flex: none; }
+.row2 { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+.row2 > div { flex: 1 1 140px; }
+.row2 label { display: block; margin: 0 0 4px; }
 .hidden, .offtab { display: none !important; }
 progress { width: 100%; }
 </style>
@@ -484,6 +487,50 @@ function accessForm(d) {
   return box;
 }
 
+// How a device is shared: USB/IP, or as a serial port (the ESP drives the
+// adapter and sends only its data). A small form under the device.
+let modeOpen = null;
+const BAUDS = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+const FORMATS = ["8N1", "8E1", "8O1", "8N2", "7E1", "7O1", "7N1"];
+function modeForm(d) {
+  const box = document.createElement("div");
+  box.className = "access";
+  const name = "mode-" + d.key.replace(/[^A-Za-z0-9]/g, "");
+  const radio = (value, text) => {
+    const l = document.createElement("label"), c = document.createElement("input");
+    c.type = "radio"; c.name = name; c.value = value; c.checked = d.mode === value;
+    l.appendChild(c); l.appendChild(document.createTextNode(text)); box.appendChild(l); return c;
+  };
+  const usbip = radio("usbip", "USB/IP: the computer uses the device with its own driver");
+  const serial = radio("serial", "Serial port: the ESP drives the " + (d.serialKind || "serial") + " adapter and sends only its data");
+  const lines = document.createElement("div"); lines.className = "row2";
+  const parts = (d.line || "115200 8N1").split(" ");
+  const sel = (id, label, opts, cur) => {
+    const w = document.createElement("div"), l = document.createElement("label"), s = document.createElement("select");
+    l.textContent = label; l.htmlFor = id; s.id = id;
+    if (!opts.includes(cur)) opts = opts.concat([cur]);
+    for (const o of opts) { const op = document.createElement("option"); op.value = op.textContent = String(o); op.selected = String(o) === String(cur); s.appendChild(op); }
+    w.appendChild(l); w.appendChild(s); lines.appendChild(w); return s;
+  };
+  const baud = sel(name + "-baud", "Baud rate", BAUDS, Number(parts[0]));
+  const fmt = sel(name + "-fmt", "Data, parity, stop", FORMATS, parts[1] || "8N1");
+  box.appendChild(lines);
+  const hint = document.createElement("p"); hint.className = "hint";
+  hint.textContent = "Baud rate and format are for programs that send plain data (Zigbee2MQTT tcp://, ZHA socket://). RFC 2217 programs set their own.";
+  box.appendChild(hint);
+  const sync = () => { baud.disabled = fmt.disabled = !serial.checked; };
+  usbip.onchange = serial.onchange = sync; sync();
+  const row = document.createElement("div"); row.className = "acts";
+  const save = document.createElement("button"); save.className = "primary"; save.textContent = "Save";
+  const cancel = document.createElement("button"); cancel.textContent = "Cancel";
+  save.onclick = () => call("SetSerial", d.key, serial.checked, baud.value + " " + fmt.value)
+    .then(() => { modeOpen = null; $("uList").dataset.sig = ""; msg("uMsg", serial.checked ? "Shared as a serial port." : "Shared over USB/IP.", "good"); refresh(); })
+    .catch((err) => msg("uMsg", err, "err"));
+  cancel.onclick = () => { modeOpen = null; $("uList").dataset.sig = ""; render(); };
+  row.appendChild(save); row.appendChild(cancel); box.appendChild(row);
+  return box;
+}
+
 function render() {
   const e = ov.esp, w = e.wifi, peer = ov.peers[0];
   document.title = ov.name + " (usb-bridge)";
@@ -514,7 +561,7 @@ function render() {
   $("apName").textContent = w.apSSID;
 
   // One row per device: name, bus id and key, state, who may use it.
-  const ul = $("uList"), usig = JSON.stringify([e.devices, ov.peers.map((p) => p.name), e.authed, accessOpen]);
+  const ul = $("uList"), usig = JSON.stringify([e.devices, ov.peers.map((p) => p.name), e.authed, accessOpen, modeOpen]);
   if (ul.dataset.sig !== usig) {
     ul.dataset.sig = usig;
     ul.textContent = "";
@@ -523,17 +570,27 @@ function render() {
       const add = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; x.textContent = text; li.appendChild(x); return x; };
       add("div", "", d.description + (d.class && d.class !== "-" ? " (" + d.class + ", " + d.speed + ")" : ""));
       add("div", "mono muted", (d.busid ? d.busid + "  " : "") + d.key);
-      const st = !d.present ? ["gone", "unplugged"] : d.inUse ? ["busy", "in use by " + (d.inUseBy || "a paired node")]
+      const st = !d.present ? ["gone", "unplugged"] : d.inUse ? ["busy", "in use by " + (d.inUseBy || "a paired node") + (d.how ? " (" + d.how + ")" : "")]
         : d.unavailable ? ["unav", "unavailable: " + d.unavailable] : ["free", "free"];
       add("div", "st " + st[0], st[1]);
+      if (d.mode === "serial") add("div", "muted", "Shared as a serial port" + (d.serialKind ? " (" + d.serialKind + ")" : "") + ", plain data at " + d.line);
+      else if (d.serialKind) add("div", "muted", "Shared over USB/IP (can also be shared as a serial port)");
       if (ov.peers.length > 1 || !d.allowAll) add("div", "muted", "May use it: " + (d.allowAll ? "every paired node" : d.allow.length ? d.allow.join(", ") : "nobody"));
-      if (e.authed && ov.peers.length) {
-        if (accessOpen === d.key) li.appendChild(accessForm(d));
-        else {
-          const acts = add("div", "acts", ""), b = document.createElement("button");
+      if (e.authed && modeOpen === d.key) li.appendChild(modeForm(d));
+      else if (e.authed && ov.peers.length && accessOpen === d.key) li.appendChild(accessForm(d));
+      else if (e.authed && (ov.peers.length || d.serialKind || d.mode === "serial")) {
+        const acts = add("div", "acts", "");
+        if (ov.peers.length) {
+          const b = document.createElement("button");
           b.textContent = "Who may use it";
-          b.onclick = () => { accessOpen = d.key; render(); };
+          b.onclick = () => { accessOpen = d.key; modeOpen = null; render(); };
           acts.appendChild(b);
+        }
+        if (d.serialKind || d.mode === "serial") {
+          const m = document.createElement("button");
+          m.textContent = "USB/IP or serial";
+          m.onclick = () => { modeOpen = d.key; accessOpen = null; render(); };
+          acts.appendChild(m);
         }
       }
       ul.appendChild(li);

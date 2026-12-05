@@ -133,7 +133,13 @@ func (c *Client) Unpair(name string) error {
 
 // Attach attaches a remote device and keeps it attached.
 func (c *Client) Attach(peer, device string) error {
-	return c.do("POST", "/attach", daemon.AttachReq{Peer: peer, Device: device}, nil)
+	return c.AttachListen(peer, device, "")
+}
+
+// AttachListen is Attach with the local address a device in serial mode is
+// offered on ("" picks one).
+func (c *Client) AttachListen(peer, device, listen string) error {
+	return c.do("POST", "/attach", daemon.AttachReq{Peer: peer, Device: device, Listen: listen}, nil)
 }
 
 // Detach detaches a remote device.

@@ -6,6 +6,7 @@
 //     (--code prints a pairing code for "usbbridge pair HOST:PORT CODE")
 //   ubnode_host --dir DIR --name NAME fp | peers | unpair NAME
 //   ubnode_host --dir DIR --name NAME access KEY all|NAME...
+//   ubnode_host --dir DIR --name NAME serial KEY off|"115200 8N1"
 //
 // DIR holds the node key and the paired peer, one file per key (what the
 // ESP keeps in NVS).
@@ -85,7 +86,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: ubnode_host [--dir DIR] [--name NAME] [--fakes N] [--debug] pair HOST[:PORT] CODE |\n"
                     "       run [--seconds N] [--listen PORT [--code]] | fp | peers | unpair NAME |\n"
-                    "       access KEY all|NAME...\n");
+                    "       access KEY all|NAME... | serial KEY off|\"115200 8N1\"\n");
     return 2;
 }
 
@@ -159,6 +160,24 @@ int main(int argc, char **argv)
         int all = strcmp(argv[i + 2], "all") == 0;
         if (ub_node_set_access(&node, argv[i + 1], all, (const char *const *)&argv[i + 2], all ? 0 : argc - i - 2,
                                err, sizeof(err)) != 0) {
+            fprintf(stderr, "%s\n", err);
+            return 1;
+        }
+        return 0;
+    }
+    if (strcmp(cmd, "serial") == 0) {
+        // serial KEY off | serial KEY "115200 8N1"
+        if (i + 2 >= argc) {
+            return usage();
+        }
+        char err[160];
+        ub_line_t l;
+        int on = strcmp(argv[i + 2], "off") != 0;
+        if (on && ub_line_parse(argv[i + 2], &l) != 0) {
+            fprintf(stderr, "bad line settings %s\n", argv[i + 2]);
+            return 1;
+        }
+        if (ub_node_set_serial(&node, argv[i + 1], on, on ? &l : NULL, err, sizeof(err)) != 0) {
             fprintf(stderr, "%s\n", err);
             return 1;
         }

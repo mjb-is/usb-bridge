@@ -53,6 +53,9 @@ On the machine that wants to use it:
   pair HOST[:PORT] CODE        pair with another node using its code
   remote PEER                  list devices PEER shares with you
   attach PEER DEVICE           attach a remote device and keep it attached
+         [--listen HOST:PORT]  a device in serial mode (ESP32) is offered as a
+                               network serial port here instead (default
+                               127.0.0.1, first free port from 7000)
   detach PEER DEVICE           detach it and stop reconnecting
 
 When the machine with the device cannot accept connections (behind NAT,

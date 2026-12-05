@@ -42,6 +42,8 @@ typedef struct {
     void *done_arg;
     uint8_t config;
     uint8_t line_coding[7];
+    uint8_t serial_state;  // SERIAL_STATE bits as wired by a loopback plug
+    int notify_pending;    // a change not yet sent on the interrupt endpoint
     uint8_t ring[RING];
     size_t head, count;
     ub_urb_t *in_q;   // bulk IN URBs waiting for data (FIFO)
@@ -119,6 +121,8 @@ static int fake_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_
         d->done_arg = arg;
         d->config = 1;
         d->head = d->count = 0;
+        d->serial_state = 0;
+        d->notify_pending = 0;
         fill_info(d, info);
         *h = d;
     }
@@ -198,6 +202,22 @@ static void enqueue(ub_urb_t **q, ub_urb_t *u)
         q = (ub_urb_t **)&(*q)->backend_priv;
     }
     *q = u;
+}
+
+// Sends a waiting SERIAL_STATE notification on the interrupt endpoint.
+// Lock held.
+static void feed_int(fdev_t *d)
+{
+    if (!d->notify_pending || d->int_q == NULL) {
+        return;
+    }
+    ub_urb_t *u = d->int_q;
+    d->int_q = u->backend_priv;
+    d->notify_pending = 0;
+    const uint8_t n[10] = {0xa1, 0x20, 0, 0, 0, 0, 2, 0, d->serial_state, 0};
+    int32_t len = u->length < 10 ? u->length : 10;
+    memcpy(u->buf, n, (size_t)len);
+    complete(d, u, 0, len);
 }
 
 static int dequeue(ub_urb_t **q, ub_urb_t *u)
@@ -280,7 +300,16 @@ static int control(fdev_t *d, ub_urb_t *u, int32_t *actual)
             memcpy(d->line_coding, u->buf, 7);
         }
         return 0;
-    } else if (rt == 0x21 && (req == 0x22 || req == 0x23)) { // SET_CONTROL_LINE_STATE, SEND_BREAK
+    } else if (rt == 0x21 && req == 0x22) { // SET_CONTROL_LINE_STATE
+        // Wired like a loopback plug: DTR to DSR and DCD, RTS to RI (CDC
+        // reports no CTS). The change goes out on the interrupt endpoint.
+        uint8_t st = (uint8_t)((value & 1 ? 0x03 : 0) | (value & 2 ? 0x08 : 0));
+        if (st != d->serial_state) {
+            d->serial_state = st;
+            d->notify_pending = 1;
+        }
+        return 0;
+    } else if (rt == 0x21 && req == 0x23) { // SEND_BREAK
         return 0;
     } else if (rt == 0xa1 && req == 0x21) { // GET_LINE_CODING
         src = d->line_coding;
@@ -308,6 +337,7 @@ static int fake_submit(ub_backend_t *b, void *h, ub_urb_t *u)
         int32_t actual;
         int st = control(d, u, &actual);
         complete(d, u, st, st == 0 ? (u->dir == UB_DIR_IN ? actual : u->length) : 0);
+        feed_int(d);
     } else if (u->ep == 2 && u->dir == UB_DIR_OUT) {
         u->actual_length = 0;
         enqueue(&d->out_q, u);
@@ -317,6 +347,7 @@ static int fake_submit(ub_backend_t *b, void *h, ub_urb_t *u)
         feed_in(d);
     } else if (u->ep == 1 && u->dir == UB_DIR_IN) {
         enqueue(&d->int_q, u);
+        feed_int(d);
     } else {
         rc = -UB_LINUX_EPIPE;
     }

@@ -331,6 +331,20 @@ static void add_allow(cJSON *o, const char *key)
     }
 }
 
+// "serialKind" (the adapter chip when the ESP can drive it as a serial
+// port, else ""), "mode" ("usbip" or "serial") and "line" (the settings
+// plain connections use) of a device key.
+static void add_mode(cJSON *o, const char *key, int kind)
+{
+    ub_line_t l = UB_LINE_DEFAULT;
+    int serial = ub_node_get_serial(cfg.node, key, &l);
+    char lt[24];
+    ub_line_text(&l, lt, sizeof(lt));
+    cJSON_AddStringToObject(o, "serialKind", ub_serial_kind_name(kind));
+    cJSON_AddStringToObject(o, "mode", serial ? "serial" : "usbip");
+    cJSON_AddStringToObject(o, "line", lt);
+}
+
 // The devices as Go DeviceRows: those plugged in (state "free", "in use by
 // NAME" or "unavailable: REASON"), then those seen before but unplugged.
 // With present_only, only the plugged in ones (GetLocal).
@@ -375,6 +389,9 @@ static cJSON *device_rows(const ub_node_status_t *st, int present_only)
         cJSON_AddStringToObject(o, "inUseBy", by ? by : "");
         cJSON_AddStringToObject(o, "unavailable", devs[i].unavailable);
         add_allow(o, key);
+        add_mode(o, key, ub_serial_kind(&devs[i]));
+        const char *how = ub_node_in_use_how(st, devs[i].dev.busid);
+        cJSON_AddStringToObject(o, "how", how ? how : "");
         cJSON_AddItemToArray(a, o);
     }
     int ng = present_only ? 0 : ub_node_unplugged(n, devs, c, gone, UB_MAX_KNOWN);
@@ -392,6 +409,8 @@ static cJSON *device_rows(const ub_node_status_t *st, int present_only)
         cJSON_AddStringToObject(o, "inUseBy", "");
         cJSON_AddStringToObject(o, "unavailable", "");
         add_allow(o, gone[i]);
+        add_mode(o, gone[i], UB_SER_NONE);
+        cJSON_AddStringToObject(o, "how", "");
         cJSON_AddItemToArray(a, o);
     }
     free(devs);
@@ -842,6 +861,32 @@ static esp_err_t m_set_access(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+// SetSerial [deviceKey, on, "115200 8N1"]: serial bridge mode (on) or
+// USB/IP (off) for a device; the line settings are what plain connections
+// use (RFC 2217 clients set their own).
+static esp_err_t m_set_serial(httpd_req_t *r, cJSON *args)
+{
+    const char *key = arg_str(args, 0), *line = arg_str(args, 2);
+    cJSON *on = cJSON_GetArrayItem(args, 1);
+    if (!key || !cJSON_IsBool(on) || !line) {
+        return reply_error(r, "SetSerial takes a device key, true or false, and line settings like \"115200 8N1\"");
+    }
+    if (!password_set()) {
+        return reply_error(r, "change the page password from admin first (Settings): sharing settings are refused "
+                              "while the default is in use");
+    }
+    ub_line_t l = UB_LINE_DEFAULT;
+    if (line[0] && ub_line_parse(line, &l) != 0) {
+        return reply_error(r, "line settings look like \"115200 8N1\": baud rate, data bits 5 to 8, parity N, O, E, M "
+                              "or S, stop bits 1, 1.5 or 2");
+    }
+    char err[120];
+    if (ub_node_set_serial(cfg.node, key, cJSON_IsTrue(on), &l, err, sizeof(err)) != 0) {
+        return reply_error(r, err);
+    }
+    return reply_result(r, NULL);
+}
+
 static esp_err_t m_set_name(httpd_req_t *r, cJSON *args)
 {
     const char *name = arg_str(args, 0);
@@ -1028,6 +1073,7 @@ static const method_t methods[] = {
     {"Pair", 3, AUTH, m_pair},
     {"Unpair", 1, AUTH, m_unpair},
     {"SetAccess", 3, AUTH, m_set_access},
+    {"SetSerial", 3, AUTH, m_set_serial},
     {"SetName", 1, AUTH, m_set_name},
     {"SetWifi", 2, AUTH, m_set_wifi},
     {"ScanWifi", 0, AUTH, m_scan},

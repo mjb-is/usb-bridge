@@ -59,9 +59,14 @@ target_include_directories(ubpair PUBLIC ${C}/ubpair/include)
 target_link_libraries(ubpair PUBLIC ubproto mbedtls mbedx509 mbedcrypto)
 ub_target(ubpair)
 
+add_library(ubserial STATIC ${C}/ubserial/ub_serial.c ${C}/ubserial/ub_rfc2217.c)
+target_include_directories(ubserial PUBLIC ${C}/ubserial/include)
+target_link_libraries(ubserial PUBLIC ubproto)
+ub_target(ubserial)
+
 add_library(ubnode STATIC ${C}/ubnode/ub_node.c)
 target_include_directories(ubnode PUBLIC ${C}/ubnode/include)
-target_link_libraries(ubnode PUBLIC ubpair ubproto)
+target_link_libraries(ubnode PUBLIC ubpair ubproto ubserial)
 ub_target(ubnode)
 
 # Only the portable part of the web component (password hashes).
@@ -78,6 +83,10 @@ add_executable(test_ubpair tests/test_ubpair.c)
 target_link_libraries(test_ubpair ubnode ubpair ubwebpw)
 ub_target(test_ubpair)
 
+add_executable(test_ubserial tests/test_ubserial.c)
+target_link_libraries(test_ubserial ubserial ubfake)
+ub_target(test_ubserial)
+
 add_executable(ubnode_host ubnode_host.c)
 target_link_libraries(ubnode_host ubnode ubfake)
 ub_target(ubnode_host)
@@ -86,3 +95,4 @@ enable_testing()
 set(VEC ${CMAKE_CURRENT_SOURCE_DIR}/tests/go_vectors.txt)
 add_test(NAME ubproto COMMAND test_ubproto ${VEC})
 add_test(NAME ubpair COMMAND test_ubpair ${VEC})
+add_test(NAME ubserial COMMAND test_ubserial)

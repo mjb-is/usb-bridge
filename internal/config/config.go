@@ -49,6 +49,10 @@ type Peer struct {
 type Attachment struct {
 	Peer   string `json:"peer"`
 	Device string `json:"device"` // key or busid on the peer
+	// Listen is the local TCP address a device in serial mode is offered
+	// on (host:port). Empty: 127.0.0.1 and the first free port from 7000,
+	// chosen once and kept here.
+	Listen string `json:"listen,omitempty"`
 }
 
 // DefaultLinkTimeout is how long, in seconds, a tunnel may go without

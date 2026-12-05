@@ -52,7 +52,7 @@ static int t_summary(const char *name)
 
 // Looks up "KEY rest-of-line" in the Go vectors file. Returns a static copy
 // of the rest (without newline) or NULL.
-static const char *t_vector(const char *path, const char *key, int nth)
+__attribute__((unused)) static const char *t_vector(const char *path, const char *key, int nth)
 {
     static char line[8192];
     FILE *f = fopen(path, "r");

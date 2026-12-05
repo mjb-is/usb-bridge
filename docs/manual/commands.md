@@ -127,13 +127,27 @@ device in use. See [Reverse connect](reverse-connect.md).
 
 ### `remote PEER`
 
-Lists the devices `PEER` shares with this node: busid, key, class, speed and
-state (`free`, `in use (by you)`, `in use (by another node)`, `unplugged`).
+Lists the devices `PEER` shares with this node: busid, key, class, speed,
+state (`free`, `in use (by you)`, `in use (by another node)`, `unplugged`)
+and mode (`USB/IP`, or `serial` for a device an ESP32 shares as a serial
+port).
 
-### `attach PEER DEVICE`
+### `attach PEER DEVICE [--listen HOST:PORT]`
 
 Attaches a remote device and keeps it attached (remembered across restarts).
 Prefer the full key: it survives the device moving to another port on the peer.
+
+A device in serial mode (an ESP32 drives the serial adapter itself, see
+[serial bridge mode](../../firmware/esp32/README.md#serial-bridge-mode)) is
+not plugged in here. It is offered as a network serial port on
+`127.0.0.1:7000` (the first free port from 7000, kept in the config), or on
+`--listen HOST:PORT`. Programs open it directly: Zigbee2MQTT with
+`port: tcp://127.0.0.1:7000`, ZHA and zigpy with `socket://127.0.0.1:7000`,
+pyserial and ser2net style tools with `rfc2217://127.0.0.1:7000`. A program
+that speaks RFC 2217 sets its own baud rate and DTR and RTS; others get the
+line settings chosen on the ESP's page. `usbbridge status` shows the
+address. The port has no password: keep it on `127.0.0.1` unless the
+network it listens on is trusted.
 
 ### `detach PEER DEVICE`
 

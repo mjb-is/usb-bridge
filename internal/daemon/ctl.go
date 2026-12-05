@@ -62,6 +62,9 @@ type (
 	AttachReq struct {
 		Peer   string `json:"peer"`
 		Device string `json:"device"`
+		// Listen: for a device in serial mode, the local address it is
+		// offered on (optional).
+		Listen string `json:"listen,omitempty"`
 	}
 	PairCode struct {
 		Code    string    `json:"code"`
@@ -201,7 +204,7 @@ func (d *Daemon) Handler() http.Handler {
 			ok(w, err, nil)
 			return
 		}
-		ok(w, d.AddAttachment(q.Peer, q.Device), nil)
+		ok(w, d.AddAttachmentListen(q.Peer, q.Device, q.Listen), nil)
 	})
 	mux.HandleFunc("POST /detach", func(w http.ResponseWriter, r *http.Request) {
 		var q AttachReq

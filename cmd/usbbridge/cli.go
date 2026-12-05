@@ -14,6 +14,7 @@ import (
 	"github.com/mjb-is/usb-bridge/internal/identity"
 	"github.com/mjb-is/usb-bridge/internal/paths"
 	"github.com/mjb-is/usb-bridge/internal/view"
+	"github.com/mjb-is/usb-bridge/internal/wire"
 )
 
 func need(args []string, n int, what string) error {
@@ -174,16 +175,25 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(tw, "BUSID\tKEY\tCLASS\tSPEED\tSTATE\tDESCRIPTION")
+		fmt.Fprintln(tw, "BUSID\tKEY\tCLASS\tSPEED\tSTATE\tMODE\tDESCRIPTION")
 		for i := range devs {
 			d := &devs[i]
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", view.Dash(d.BusID), d.Key, view.Dash(d.Class), view.Speed(d.Speed), view.RemoteState(d), view.Describe(d))
+			mode := "USB/IP"
+			if d.Mode == wire.ModeSerial {
+				mode = "serial"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", view.Dash(d.BusID), d.Key, view.Dash(d.Class), view.Speed(d.Speed), view.RemoteState(d), mode, view.Describe(d))
 		}
 	case "attach":
-		if err := need(args, 2, "PEER DEVICE"); err != nil {
+		if err := need(args, 2, "PEER DEVICE [--listen HOST:PORT]"); err != nil {
 			return err
 		}
-		if err := c.Attach(args[0], args[1]); err != nil {
+		fs := flag.NewFlagSet("attach", flag.ContinueOnError)
+		listen := fs.String("listen", "", "for a device in serial mode: the local address it is offered on (default 127.0.0.1, first free port from 7000)")
+		if err := fs.Parse(args[2:]); err != nil {
+			return err
+		}
+		if err := c.AttachListen(args[0], args[1], *listen); err != nil {
 			return err
 		}
 		fmt.Printf("Attaching %s from %s (kept attached; see 'usbbridge status')\n", args[1], args[0])

@@ -58,6 +58,41 @@ Why:
 | Serial adapters (CP210x, CH34x, FTDI, CDC ACM), 433/868 MHz radio sticks | HDMI and display adapters |
 | One simple hub with 2 or 3 of the above | USB-C docks |
 
+## Serial bridge mode
+
+Each serial adapter can be shared in one of two ways (Status tab, "USB/IP
+or serial", or `SetSerial(key, on, "115200 8N1")`):
+
+* **USB/IP** (the default): the computer attaches the USB device and its own
+  driver runs it (`/dev/ttyUSB0`, a COM port). Every USB request crosses the
+  network.
+* **Serial port**: the ESP drives the adapter itself and sends only the
+  serial data, the line settings and the DTR and RTS lines. Supported
+  adapters: CDC ACM (most sticks with native USB, CH343, CH9102), Silicon
+  Labs CP210x (CP2102, as on the Sonoff ZBDongle-P and many 433 MHz
+  sticks), WCH CH340/CH341 and FTDI FT232R style chips. The computer needs
+  no USB/IP driver at all, so this also works where vhci-hcd or usbip-win2
+  is missing.
+
+On the computer, `usbbridge attach ESP-NAME KEY` offers a device in serial
+mode as a network serial port, `127.0.0.1:7000` by default (`usbbridge
+status` shows it; `--listen HOST:PORT` to choose). Zigbee2MQTT opens it as
+`tcp://127.0.0.1:7000`, ZHA and zigpy as `socket://127.0.0.1:7000`, pyserial
+tools as `rfc2217://127.0.0.1:7000`. A program that starts with a Telnet
+command gets RFC 2217 and sets its own baud rate, format and DTR and RTS
+lines; any other program gets the plain stream at the baud rate and format
+chosen on the page (default 115200 8N1). One program at a time: a new
+connection takes over from the old one. Switching the mode on the page
+ends the current session; an attached computer comes back in the new mode
+by itself.
+
+Why it helps: fewer round trips per byte (one write instead of a USB/IP
+URB exchange), no 2 KiB `cdc_acm` window, and the adapter's own polling
+stays on the ESP. Tested with the test devices (CDC ACM); the CP210x, CH34x
+and FTDI code follows the Linux drivers and is untested on hardware until
+a real stick is plugged in. The protocol is in [PROTOCOL.md](PROTOCOL.md)
+section 7.
+
 ## Layout
 
 | Path | What |
@@ -68,6 +103,7 @@ Why:
 | `components/ubnode` | the node: pairing both ways, reverse connect slots, the listener, serving `list` and `usbip` |
 | `components/ubfake` | fake CDC ACM loopback devices behind the backend interface, and the mux that adds them to the real USB port as test devices |
 | `components/ubusbhost` | the real backend on the ESP-IDF USB Host Library |
+| `components/ubserial` | serial bridge mode: the CDC ACM, CP210x, CH34x and FTDI drivers on the backend interface, and the RFC 2217 server. Portable C. |
 | `components/ubweb` | the web page and its API, captive portal DNS, password hashes (`ub_pwhash.c` is portable) |
 | `main` | the ESP app: NVS, Wi-Fi and the setup network, mDNS, light and button, update check, start (`idf_component.yml` pulls `espressif/mdns`) |
 | `host` | plain CMake build of the portable parts for Linux: unit tests and `ubnode_host` |
@@ -164,7 +200,8 @@ ESP only: `Setup(ssid, wifiPassword, pagePassword, name)`, `Login`,
 `Logout`, `SetPassword(old, new)` (new `admin` goes back to the default),
 `SetName`, `SetWifi(ssid, password)`, `ScanWifi`, `SetupMode`, `Reboot`,
 `SetTestDevice(count)`, `TestPlug(n, present)`, `SetAccess(key, all,
-names)` (refused while the password is `admin`), `SetWebCert(cert, key)`,
+names)` and `SetSerial(key, on, line)` (both refused while the password is
+`admin`), `SetWebCert(cert, key)`,
 `ClearWebCert`, and `POST api/ota` with
 the raw image. All but `GetOverview`, `GetLocal`, `Login` and `Logout` need
 a login (`PairCode` also works for setup network clients during button
