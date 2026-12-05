@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"sync"
 	"time"
 )
@@ -34,7 +36,55 @@ const (
 	maxTracked = 4096
 	// logEvery is the shortest gap between two refusal summaries in the log.
 	logEvery = time.Minute
+	// blockedPass: a blocked address still gets one handshake this often.
+	blockedPass = 10 * time.Second
 )
+
+// lingerClose ends a refused connection so the client reads the TLS alert.
+// The client's Finished and first request line are still unread here, and
+// closing a socket with unread data sends a TCP reset, which on Windows makes
+// the client drop the alert and report "connection forcibly closed" instead.
+// So shut down our side and read what is left (at most 64 KiB, 1 second).
+func lingerClose(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		tc.CloseWrite()
+		c.SetReadDeadline(time.Now().Add(time.Second))
+		io.Copy(io.Discard, io.LimitReader(c, 64<<10))
+	}
+	c.Close()
+}
+
+// limitedLog logs a warning of one kind at most once every logGap; the
+// rest go to the debug log with a count, so peers that have not proved who
+// they are cannot flood the log.
+type limitedLog struct {
+	mu     sync.Mutex
+	last   map[string]time.Time
+	missed map[string]int
+}
+
+const logGap = 10 * time.Second
+
+func (l *limitedLog) warn(log *slog.Logger, kind, msg string, args ...any) {
+	l.mu.Lock()
+	if l.last == nil {
+		l.last, l.missed = map[string]time.Time{}, map[string]int{}
+	}
+	now := time.Now()
+	if now.Sub(l.last[kind]) < logGap {
+		l.missed[kind]++
+		l.mu.Unlock()
+		log.Debug(msg, args...)
+		return
+	}
+	missed := l.missed[kind]
+	l.last[kind], l.missed[kind] = now, 0
+	l.mu.Unlock()
+	if missed > 0 {
+		args = append(args, "similar_not_logged", missed)
+	}
+	log.Warn(msg, args...)
+}
 
 // errNotPaired is what the gate returns (only the local log could ever show it;
 // the other side sees a TLS alert).
@@ -46,6 +96,7 @@ type refusalRec struct {
 	until   time.Time // blocked until
 	strikes int       // blocks so far, for the doubling
 	last    time.Time
+	pass    time.Time // last connection let through while blocked
 }
 
 // refusals tracks refused handshakes per address.
@@ -67,8 +118,22 @@ func newRefusals() *refusals {
 	return &refusals{now: time.Now, ip: map[string]*refusalRec{}, good: map[string]time.Time{}, pendAddrs: map[string]bool{}}
 }
 
+// addrKey groups addresses the way one user holds them: an IPv4 address as
+// is, an IPv6 address by its /64 (one host usually has a whole /64).
+func addrKey(ip string) string {
+	a := net.ParseIP(ip)
+	if a == nil || a.To4() != nil {
+		return ip
+	}
+	return a.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
 // blocked reports whether connections from ip should be closed before TLS.
+// A blocked address still gets one handshake every blockedPass, so a paired
+// node that shares the address (mobile carrier NAT) gets in within seconds
+// and lifts the block by authenticating.
 func (r *refusals) blocked(ip string) bool {
+	ip = addrKey(ip)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
@@ -77,6 +142,10 @@ func (r *refusals) blocked(ip string) bool {
 	}
 	rec := r.ip[ip]
 	if rec == nil || !now.Before(rec.until) {
+		return false
+	}
+	if now.Sub(rec.pass) >= blockedPass {
+		rec.pass = now
 		return false
 	}
 	r.blockedConns++
@@ -88,6 +157,7 @@ func (r *refusals) blocked(ip string) bool {
 // refused records one refused handshake from ip. It returns true when the
 // address has just been blocked.
 func (r *refusals) refused(ip string) bool {
+	ip = addrKey(ip)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
@@ -123,9 +193,11 @@ func (r *refusals) refused(ip string) bool {
 
 // ok records a successful authentication of a paired node from ip.
 func (r *refusals) ok(ip string) {
+	ip = addrKey(ip)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
+	delete(r.ip, ip) // a paired node got in from here: lift any block
 	if _, seen := r.good[ip]; !seen && len(r.good) >= maxTracked {
 		for k, t := range r.good {
 			if now.Sub(t) >= goodFor {
@@ -137,7 +209,6 @@ func (r *refusals) ok(ip string) {
 		}
 	}
 	r.good[ip] = now
-	delete(r.ip, ip)
 }
 
 func (r *refusals) addPendAddr(ip string) {

@@ -39,7 +39,12 @@ cleanup() {
 }
 trap cleanup EXIT
 code_of() { ub "$1" pair-code | awk '/^Pairing code:/{print $3}'; }
-log_of() { sudo journalctl -u "$(unit "$1")" --no-pager -o cat; }
+# Log of the running instance only (earlier runs used the same unit name).
+log_of() {
+  local inv
+  inv=$(systemctl show -p InvocationID --value "$(unit "$1")")
+  sudo journalctl _SYSTEMD_INVOCATION_ID="$inv" --no-pager -o cat
+}
 
 cleanup 2>/dev/null
 sudo mkdir -p "$ROOT"
@@ -131,7 +136,7 @@ for _ in $(seq 1 300); do timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/3262" 2>
 sleep 11
 lines=$(log_of 1 | grep -c "refused connections from unpaired keys")
 check "log stays quiet under a flood ($lines summary lines)" test "$lines" -le 2
-check "flood counted (dropped before TLS)" test "$(st 1 | jq_ 'd["dropped"]')" -ge 300
+check "flood counted (dropped before TLS)" test "$(st 1 | jq_ 'd["dropped"]')" -ge 250
 rm -rf "$tmp"
 
 # 8. Paired only off: the stranger gets through TLS and is refused by the reply.

@@ -148,9 +148,13 @@ func ServerTLSGated(base *tls.Config, gate func(fp string) error) *tls.Config {
 // because it does not accept this node's key.
 var ErrKeyRefused = errors.New("the other node does not accept this node's key: it is not paired with this node (or no longer is) and is not accepting new pairings now; show a pairing code on it and pair again")
 
-// refusedKey reports whether err is the alert a gated listener sends.
+// refusedKey reports whether err is the alert a gated listener sends: a
+// remote bad_certificate alert (crypto/tls reports remote alerts as a
+// net.OpError with Op "remote error"; the alert type itself is unexported).
 func refusedKey(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "tls: bad certificate")
+	var oe *net.OpError
+	return errors.As(err, &oe) && oe.Op == "remote error" && oe.Err != nil &&
+		strings.HasSuffix(oe.Err.Error(), "bad certificate")
 }
 
 // keyErr turns the gated listener's alert into ErrKeyRefused.

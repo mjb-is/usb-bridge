@@ -84,11 +84,15 @@ reverse connect). By default it lets only paired machines in:
   accepting pairing now" when it was trying to pair).
 * **An address that keeps doing it** (5 refusals within a minute) is then
   dropped straight after `accept`, before any TLS work, for 1 minute; each
-  new block doubles that, up to 15 minutes. An address where a paired node
-  authenticated in the last 24 hours is never blocked, so a paired machine
-  behind the same NAT as a misbehaving one keeps working. The table of
-  addresses is capped (4096), so a flood from many addresses cannot grow
-  memory.
+  new block doubles that, up to 15 minutes. IPv6 addresses count per /64.
+  A blocked address still gets one handshake every 10 seconds, so a paired
+  machine that shares the address (a mobile carrier's NAT) gets in within
+  seconds, and a paired machine getting in lifts the block; an address where
+  a paired node authenticated in the last 24 hours is never blocked. The
+  table of addresses is capped (4096), so a flood from many addresses cannot
+  grow memory. A paired machine that is refused (because it was unpaired
+  there) retries only every 30 seconds, so it is not blocked and keeps
+  showing the clear message.
 * **Logging cannot be flooded**: refusals are not logged one by one (only
   with `--debug`). A single summary line at most once a minute gives the
   counts and one example address. `usbbridge status`, the app and the web

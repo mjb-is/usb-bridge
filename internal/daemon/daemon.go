@@ -47,6 +47,7 @@ type Daemon struct {
 
 	codes    *pairing.Codes
 	ref      *refusals
+	warns    limitedLog
 	preAuth  chan struct{}
 	sessSlot chan struct{}
 
@@ -279,6 +280,10 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 	hctx, cancel := context.WithTimeout(ctx, preAuthTimeout)
 	err := c.HandshakeContext(hctx)
 	cancel()
+	if errors.Is(err, errNotPaired) {
+		lingerClose(c.NetConn())
+		return
+	}
 	if err != nil {
 		d.Log.Debug("tls handshake failed", "remote", remote, "err", err)
 		return
@@ -301,7 +306,7 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 		return
 	}
 	if err := identity.CheckKey(peerCert); err != nil {
-		d.Log.Warn("connection with unsupported key type refused", "remote", remote)
+		d.warns.warn(d.Log, "keytype", "connection with unsupported key type refused", "remote", remote)
 		reply(wire.Reply{Err: "this node only accepts ECDSA P-256 keys; update usb-bridge on the connecting machine"})
 		return
 	}
@@ -379,7 +384,7 @@ func (d *Daemon) handlePair(c *tls.Conn, ip, clientFP string, h wire.Hello, remo
 	}
 	code, err := d.codes.Check(ip, h.Proof, d.ID.FP, clientFP)
 	if err != nil {
-		d.Log.Warn("pairing refused", "remote", remote, "peer", h.Name, "err", err)
+		d.warns.warn(d.Log, "pairing", "pairing refused", "remote", remote, "peer", h.Name, "err", err)
 		wire.WriteLine(c, wire.Reply{Name: name, Err: err.Error()})
 		return
 	}
@@ -868,6 +873,11 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 				d.Log.Warn("attach failed", "peer", l.peer, "device", l.device, "err", err)
 			}
 			wait := backoff[min(fail, len(backoff)-1)]
+			if errors.Is(err, wire.ErrKeyRefused) {
+				// Not paired there (any more): retry slowly, so this address
+				// is not blocked by the peer and the clear error stays.
+				wait = backoff[len(backoff)-1]
+			}
 			fail++
 			select {
 			case <-ctx.Done():

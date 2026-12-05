@@ -151,9 +151,14 @@ func TestBlockedAddressDroppedBeforeTLS(t *testing.T) {
 	if _, _, b := srv.d.ref.counts(); b != 1 {
 		t.Fatalf("blocked addresses %d, want 1", b)
 	}
-	// Now even the TLS handshake does not start.
-	_, err := tls.Dial("tcp", srv.d.Addr(), wire.ClientTLS(st.d.ID, ""))
-	if err == nil {
+	// One connection per blockedPass still gets a handshake (so a paired node
+	// behind the same address can get in); the next is dropped before TLS.
+	c, err := tls.Dial("tcp", srv.d.Addr(), wire.ClientTLS(st.d.ID, ""))
+	if err != nil {
+		t.Fatalf("the throttled pass should get a handshake: %v", err)
+	}
+	c.Close()
+	if _, err = tls.Dial("tcp", srv.d.Addr(), wire.ClientTLS(st.d.ID, "")); err == nil {
 		t.Fatal("handshake from a blocked address completed")
 	}
 	if _, d, _ := srv.d.ref.counts(); d < 1 {
@@ -165,6 +170,8 @@ func TestRefusalsTracker(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	r := newRefusals()
 	r.now = func() time.Time { return now }
+	// blockedNow skips the throttled pass a blocked address gets.
+	blockedNow := func(ip string) bool { r.blocked(ip); return r.blocked(ip) }
 	for i := 0; i < refuseBurst-1; i++ {
 		if r.refused("1.2.3.4") {
 			t.Fatal("blocked too early")
@@ -181,11 +188,18 @@ func TestRefusalsTracker(t *testing.T) {
 	for i := 0; i < refuseBurst-1; i++ {
 		r.refused("1.2.3.4")
 	}
+	if r.blocked("1.2.3.4") {
+		t.Fatal("the first connection while blocked should get the throttled pass")
+	}
 	if !r.blocked("1.2.3.4") {
 		t.Fatal("burst should block")
 	}
+	now = now.Add(blockedPass)
+	if r.blocked("1.2.3.4") || !r.blocked("1.2.3.4") {
+		t.Fatal("one pass per blockedPass while blocked")
+	}
 	now = now.Add(blockFirst + time.Second)
-	if r.blocked("1.2.3.4") {
+	if blockedNow("1.2.3.4") {
 		t.Fatal("block should end")
 	}
 	// Second block is longer.
@@ -193,8 +207,24 @@ func TestRefusalsTracker(t *testing.T) {
 		r.refused("1.2.3.4")
 	}
 	now = now.Add(blockFirst + time.Second)
-	if !r.blocked("1.2.3.4") {
+	if !blockedNow("1.2.3.4") {
 		t.Fatal("second block should last longer than the first")
+	}
+	// A paired node authenticating from the address lifts the block.
+	r.ok("1.2.3.4")
+	if blockedNow("1.2.3.4") {
+		t.Fatal("block survived a paired node authenticating")
+	}
+	delete(r.good, "1.2.3.4")
+	// IPv6 addresses are grouped by /64.
+	for i := 0; i < refuseBurst; i++ {
+		r.refused(fmt.Sprintf("2001:db8:1:2::%x", i+1))
+	}
+	if !blockedNow("2001:db8:1:2::ffff") {
+		t.Fatal("IPv6 /64 not blocked as one")
+	}
+	if blockedNow("2001:db8:1:3::1") {
+		t.Fatal("another /64 blocked")
 	}
 	// Blocks never exceed blockMax.
 	for k := 0; k < 10; k++ {
@@ -204,7 +234,7 @@ func TestRefusalsTracker(t *testing.T) {
 		}
 	}
 	now = now.Add(blockMax + time.Second)
-	if r.blocked("1.2.3.4") {
+	if blockedNow("1.2.3.4") {
 		t.Fatal("block longer than blockMax")
 	}
 	// An address where a paired node authenticated is never blocked.
@@ -212,7 +242,7 @@ func TestRefusalsTracker(t *testing.T) {
 	for i := 0; i < 3*refuseBurst; i++ {
 		r.refused("5.6.7.8")
 	}
-	if r.blocked("5.6.7.8") {
+	if blockedNow("5.6.7.8") {
 		t.Fatal("good address blocked")
 	}
 	// Memory stays bounded however many addresses there are.

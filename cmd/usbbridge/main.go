@@ -66,7 +66,7 @@ Other:
   unpair PEER                  forget a peer
   paired-only on|off           on (default): only paired machines can connect,
                                new ones only while a pairing code is shown
-  web reset-password          web page password back to the default (admin)
+  web reset-password           web page password back to the default (admin)
   web set-password             set it from standard input (8 characters or more)
   service install [DAEMON OPTIONS] | uninstall | start | stop
                                Windows: run the daemon as a service, for
