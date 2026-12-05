@@ -34,10 +34,20 @@ jobs:
         run: |
           mkdir -p dist
           ld="-s -w -X main.version=$VERSION"
-          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ld" -o dist/usbbridge-linux-amd64 ./cmd/usbbridge
-          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$ld" -o dist/usbbridge-linux-arm64 ./cmd/usbbridge
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ld" -o dist/usbbridge-linux-amd64 ./cmd/usbbridge
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$ld" -o dist/usbbridge-linux-arm64 ./cmd/usbbridge
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$ld" -o dist/usbbridge-windows-amd64.exe ./cmd/usbbridge
           GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "$ld" -o dist/usbbridge-windows-arm64.exe ./cmd/usbbridge
+      - name: Linux CLI binaries are static
+        run: |
+          for f in dist/usbbridge-linux-amd64 dist/usbbridge-linux-arm64; do
+            file "$f"
+            if readelf -l "$f" | grep -q INTERP; then
+              echo "$f has a dynamic loader (not static)" >&2
+              exit 1
+            fi
+            file "$f" | grep -q 'statically linked' || { echo "$f is not statically linked" >&2; exit 1; }
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: binaries

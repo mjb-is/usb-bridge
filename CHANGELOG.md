@@ -6,6 +6,21 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-05
+
+### Fixed
+- Linux command line binaries (`usbbridge-<version>-linux-amd64` and
+  `-arm64`) are now statically linked (`CGO_ENABLED=0`). The amd64 build was
+  linked against glibc, so it failed with "not found" on Alpine, which broke
+  the Home Assistant app on amd64. CI now fails if either Linux binary has a
+  dynamic loader.
+
+### Added
+- ESP32 firmware: optional encrypted MQTT (`mqtts://`) with a pasted CA
+  certificate or the built in public CAs.
+
+## [0.2.0] - 2026-12-05
+
 ### Fixed
 - Linux: devices attached from another machine are no longer listed as local
   devices that could be shared (sharing one would loop it back).
