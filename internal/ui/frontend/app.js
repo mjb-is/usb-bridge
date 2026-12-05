@@ -118,6 +118,14 @@ function render() {
     ["Can use remote devices", o.canAttach ? "yes" : "no (driver missing)"],
     ["Version", o.version],
   ].map(([k, v]) => `<div class="k">${esc(k)}</div><div>${esc(v)}</div>`).join("");
+  if (!busy) {
+    $("acc-paired").checked = !!o.pairedOnly;
+    $("acc-any").checked = !o.pairedOnly;
+  }
+  $("ov-accept").textContent = [
+    o.pairingOpen ? `Pairing is open until ${o.pairingOpen} (a pairing code is shown).` : "Pairing is closed: no pairing code is active.",
+    o.refused ? `Refused unpaired connections: ${o.refused}.` : "",
+  ].filter(Boolean).join(" ");
   renderPeers();
   renderAttach();
 }
@@ -269,6 +277,18 @@ function confirmDialog(title, text, okText, onOk, danger) {
     <div class="row"><button class="btn secondary" id="cancel">Cancel</button><button class="btn ${danger ? "danger" : ""}" id="ok">${esc(okText)}</button></div>`,
     () => { $("cancel").onclick = closeModal; $("ok").onclick = () => { closeModal(); onOk(); }; });
 }
+
+document.querySelectorAll('input[name="accept"]').forEach((r) => r.addEventListener("change", () => {
+  const on = $("acc-paired").checked;
+  if (on) {
+    act(() => api().SetPairedOnly(true), "Only paired machines can connect now");
+    return;
+  }
+  confirmDialog("Let any machine connect?", "Unpaired machines can then start an encrypted connection with this computer before they are refused. Pairing works the same either way; this is for troubleshooting connections.", "Allow any machine",
+    () => act(() => api().SetPairedOnly(false), "Any machine can connect now; unpaired ones are refused after connecting"));
+  // Until confirmed, show the setting as it is.
+  $("acc-paired").checked = true;
+}));
 
 $("btn-code").addEventListener("click", async () => {
   let c;

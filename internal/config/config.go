@@ -63,10 +63,15 @@ type Config struct {
 	// declared dead. Mobile links can stall for over a minute; while stalled
 	// the remote device stays plugged in and resumes when the link returns.
 	// 0 means the default. Range 20 to 900.
-	LinkTimeout int          `json:"link_timeout,omitempty"`
-	Shares      []Share      `json:"shares"`
-	Peers       []Peer       `json:"peers"`
-	Attach      []Attachment `json:"attach"`
+	LinkTimeout int `json:"link_timeout,omitempty"`
+	// PairedOnly makes the listener finish TLS handshakes only for keys of
+	// paired nodes, and for new keys only while a pairing code is active.
+	// Unset means on (the default); false lets any key complete the handshake
+	// and be refused afterwards, as before.
+	PairedOnly *bool        `json:"paired_only,omitempty"`
+	Shares     []Share      `json:"shares"`
+	Peers      []Peer       `json:"peers"`
+	Attach     []Attachment `json:"attach"`
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
@@ -121,6 +126,27 @@ func (c Config) LinkTimeoutSeconds() int {
 	return c.LinkTimeout
 }
 
+// PairedOnlyOn reports whether the listener accepts only paired keys (plus
+// new keys while a pairing code is active). On unless set to false.
+func (c Config) PairedOnlyOn() bool { return c.PairedOnly == nil || *c.PairedOnly }
+
+// KeyAllowed answers, without copying the config, the question the listener
+// asks during every TLS handshake: may this key finish it? It returns true
+// for a paired key, or for any key when paired only mode is off.
+func (s *Store) KeyAllowed(fp string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.c.PairedOnlyOn() {
+		return true
+	}
+	for i := range s.c.Peers {
+		if s.c.Peers[i].FP == fp {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) saveLocked() error {
 	b, err := json.MarshalIndent(s.c, "", "  ")
 	if err != nil {
@@ -142,6 +168,10 @@ func clone(c Config) Config {
 	for i, sh := range c.Shares {
 		sh.Allow = slices.Clone(sh.Allow)
 		out.Shares[i] = sh
+	}
+	if c.PairedOnly != nil {
+		v := *c.PairedOnly
+		out.PairedOnly = &v
 	}
 	out.Peers = slices.Clone(c.Peers)
 	out.Attach = slices.Clone(c.Attach)

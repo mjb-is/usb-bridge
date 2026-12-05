@@ -46,6 +46,7 @@ type Daemon struct {
 	Log    *slog.Logger
 
 	codes    *pairing.Codes
+	ref      *refusals
 	preAuth  chan struct{}
 	sessSlot chan struct{}
 
@@ -79,6 +80,7 @@ func New(store *config.Store, id *identity.Identity, host HostBackend, client Cl
 	return &Daemon{
 		Store: store, ID: id, Host: host, Client: client, Log: log,
 		codes:    pairing.NewCodes(),
+		ref:      newRefusals(),
 		preAuth:  make(chan struct{}, maxPreAuth),
 		sessSlot: make(chan struct{}, maxSessions),
 		bound:    map[string]bool{},
@@ -111,15 +113,26 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.ln = ln
 	d.runCtx = ctx
 	d.mu.Unlock()
-	d.Log.Info("listening", "addr", ln.Addr().String(), "name", cfg.Name, "fingerprint", identity.ShortFP(d.ID.FP), "version", Version)
+	d.Log.Info("listening", "addr", ln.Addr().String(), "name", cfg.Name, "fingerprint", identity.ShortFP(d.ID.FP),
+		"version", Version, "paired_only", cfg.PairedOnlyOn())
 
 	go d.reconcileLoop(ctx)
 	d.syncAttachments()
 	d.syncOffers()
 
 	go func() {
-		<-ctx.Done()
-		ln.Close()
+		t := time.NewTicker(10 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				ln.Close()
+				d.ref.flush(d.Log, true)
+				return
+			case <-t.C:
+				d.ref.flush(d.Log, false)
+			}
+		}
 	}()
 	tcfg := wire.ServerTLS(d.ID)
 	for {
@@ -137,14 +150,51 @@ func (d *Daemon) Run(ctx context.Context) error {
 			continue
 		}
 		ip := remoteIP(c)
+		if d.ref.blocked(ip) {
+			// This address kept presenting unknown keys: drop it before any
+			// TLS work. Counted and summarised in the log, not logged per
+			// connection.
+			c.Close()
+			continue
+		}
 		if !d.takePreAuth(ip) {
 			d.Log.Debug("too many unauthenticated connections, refusing", "remote", c.RemoteAddr().String())
 			c.Close()
 			continue
 		}
 		wire.TuneAccepted(c)
-		go d.serveConn(ctx, tls.Server(c, tcfg), ip)
+		go d.serveConn(ctx, tls.Server(c, wire.ServerTLSGated(tcfg, d.gate(ip))), ip)
 	}
+}
+
+// gate decides, during the TLS handshake, whether the client key may finish
+// it: always when paired only mode is off; otherwise for paired keys, and for
+// any key while a pairing code is active.
+func (d *Daemon) gate(ip string) func(fp string) error {
+	return func(fp string) error {
+		if d.Store.KeyAllowed(fp) {
+			return nil
+		}
+		if open, _ := d.codes.Active(); open {
+			return nil
+		}
+		d.ref.refused(ip)
+		d.Log.Debug("handshake refused: key not paired and no pairing code active", "remote", ip, "fingerprint", identity.ShortFP(fp))
+		return errNotPaired
+	}
+}
+
+// PairingOpen reports whether a pairing code is active, and until when.
+func (d *Daemon) PairingOpen() (bool, time.Time) { return d.codes.Active() }
+
+// SetPairedOnly turns the paired only listener on or off (saved). It applies
+// to the next handshake; established connections are not affected.
+func (d *Daemon) SetPairedOnly(on bool) error {
+	err := d.Store.Update(func(c *config.Config) error { c.PairedOnly = &on; return nil })
+	if err == nil {
+		d.Log.Info("paired only listener changed", "paired_only", on)
+	}
+	return err
 }
 
 func remoteIP(c net.Conn) string {
@@ -262,10 +312,14 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 	cfg := d.Store.Get()
 	peer, ok := cfg.PeerByFP(fp)
 	if !ok {
-		d.Log.Warn("connection from unpaired node refused", "remote", remote, "fingerprint", identity.ShortFP(fp))
+		// Counted and summarised like handshake refusals, so it cannot flood
+		// the log either (paired only off, or during a pairing window).
+		d.ref.refused(ip)
+		d.Log.Debug("connection from unpaired node refused", "remote", remote, "fingerprint", identity.ShortFP(fp))
 		reply(wire.Reply{Err: "this node is not paired with " + cfg.Name})
 		return
 	}
+	d.ref.ok(ip)
 	// Authorised: a long-lived connection gives its pre-auth slot back.
 	authorised := func() {
 		if preAuthHeld {
@@ -968,6 +1022,9 @@ func (d *Daemon) Pair(ctx context.Context, addr, code string, reverse bool) (str
 	}
 	me := d.Store.Get().Name
 	r, err := wire.RequestContext(ctx, c, wire.Hello{Op: wire.OpPair, Name: me, Proof: pairing.ClientProof(code, serverFP, d.ID.FP)})
+	if errors.Is(err, wire.ErrKeyRefused) {
+		return "", errors.New("the other node is not accepting pairing now: show a new pairing code on it and try again (a code works once, for 10 minutes)")
+	}
 	if err != nil {
 		return "", err
 	}

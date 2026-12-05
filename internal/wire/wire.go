@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"syscall"
 	"time"
 
@@ -128,6 +129,38 @@ func ServerTLS(id *identity.Identity) *tls.Config {
 	}
 }
 
+// ServerTLSGated is ServerTLS that ends the handshake (bad_certificate alert)
+// when gate returns an error for the client key's fingerprint. Nothing from
+// the client beyond its certificate is read, and no application data is
+// exchanged with a refused key.
+func ServerTLSGated(base *tls.Config, gate func(fp string) error) *tls.Config {
+	c := base.Clone()
+	c.VerifyConnection = func(cs tls.ConnectionState) error {
+		if len(cs.PeerCertificates) == 0 {
+			return errors.New("client sent no certificate")
+		}
+		return gate(identity.Fingerprint(cs.PeerCertificates[0]))
+	}
+	return c
+}
+
+// ErrKeyRefused is returned when the other node ended the TLS handshake
+// because it does not accept this node's key.
+var ErrKeyRefused = errors.New("the other node does not accept this node's key: it is not paired with this node (or no longer is) and is not accepting new pairings now; show a pairing code on it and pair again")
+
+// refusedKey reports whether err is the alert a gated listener sends.
+func refusedKey(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "tls: bad certificate")
+}
+
+// keyErr turns the gated listener's alert into ErrKeyRefused.
+func keyErr(err error) error {
+	if refusedKey(err) {
+		return ErrKeyRefused
+	}
+	return err
+}
+
 // ClientTLS builds the dialer side TLS config. wantFP pins the server's key;
 // an empty wantFP (pairing only) accepts any key and relies on the pairing proof.
 func ClientTLS(id *identity.Identity, wantFP string) *tls.Config {
@@ -215,7 +248,7 @@ func Dial(ctx context.Context, addr string, cfg *tls.Config) (*tls.Conn, error) 
 	defer cancel()
 	if err := c.HandshakeContext(hctx); err != nil {
 		raw.Close()
-		return nil, err
+		return nil, keyErr(err)
 	}
 	return c, nil
 }
@@ -233,11 +266,11 @@ func RequestContext(ctx context.Context, c net.Conn, h Hello) (Reply, error) {
 	c.SetDeadline(time.Now().Add(30 * time.Second))
 	defer c.SetDeadline(time.Time{})
 	if err := WriteLine(c, h); err != nil {
-		return Reply{}, err
+		return Reply{}, keyErr(err)
 	}
 	var r Reply
 	if err := ReadLine(c, &r); err != nil {
-		return Reply{}, err
+		return Reply{}, keyErr(err)
 	}
 	if !r.OK {
 		return r, &RemoteError{Msg: r.Err}

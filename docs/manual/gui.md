@@ -25,7 +25,13 @@ service, and check the group membership or Administrator rights.
 
 * **Overview**: counts of peers, shared devices, devices in use by peers and
   devices attached here; what is in use by whom; this computer's name, key
-  and abilities.
+  and abilities; and **Who can connect**: paired machines only (the
+  default; a new machine only while a pairing code is shown) or any machine.
+  Under it: whether pairing is open now, and how many unpaired connections
+  were refused. See [Security](security.md#paired-only-listener-on-by-default).
+
+![Who can connect](../images/web-who-can-connect.png)
+
 * **This machine**: the USB devices plugged into this computer. **Share**
   offers a device to paired machines (optionally only to named ones); **Stop
   sharing** gives it back to this computer. The status shows which peer is

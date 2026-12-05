@@ -4,6 +4,7 @@ package view
 
 import (
 	"strings"
+	"time"
 
 	"github.com/mjb-is/usb-bridge/internal/config"
 	"github.com/mjb-is/usb-bridge/internal/daemon"
@@ -17,6 +18,20 @@ func Yes(b bool) string {
 		return "yes"
 	}
 	return "-"
+}
+
+// AcceptText says which machines the listener lets in.
+func AcceptText(pairedOnly bool, pairingUntil *time.Time) string {
+	s := "any machine (unpaired ones are refused after connecting)"
+	if pairedOnly {
+		s = "paired machines only"
+	}
+	if pairingUntil != nil {
+		s += "; pairing open until " + pairingUntil.Local().Format("15:04:05")
+	} else if pairedOnly {
+		s += "; new machines while a pairing code is shown"
+	}
+	return s
 }
 
 // Dash renders an empty string as "-".

@@ -34,6 +34,7 @@ Usage: usbbridge [--dir DIR] <command> [arguments]
 
 Run on every machine:
   daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug]
+         [--paired-only on|off]
          [--web ADDR [--web-allow IP,CIDR,..|any] [--web-login on|off|auto]
           [--web-tls on|off|auto] [--web-cert FILE --web-key FILE]]
                                run the node (normally started as a service);
@@ -63,7 +64,9 @@ on a mobile network), pair from it instead and add --reverse:
 
 Other:
   unpair PEER                  forget a peer
-  web reset-password           web page password back to the default (admin)
+  paired-only on|off           on (default): only paired machines can connect,
+                               new ones only while a pairing code is shown
+  web reset-password          web page password back to the default (admin)
   web set-password             set it from standard input (8 characters or more)
   service install [DAEMON OPTIONS] | uninstall | start | stop
                                Windows: run the daemon as a service, for
@@ -139,8 +142,21 @@ func runDaemon(p paths.Paths, args []string) error {
 	webTLS := fs.String("web-tls", "auto", "HTTPS for the web page: on, off, or auto (off only behind Home Assistant ingress)")
 	webCert := fs.String("web-cert", "", "certificate file (PEM) for the web page instead of the self-signed one")
 	webKey := fs.String("web-key", "", "key file (PEM) for --web-cert")
+	pairedOnly := fs.String("paired-only", "", "on: only paired keys finish the connection, new keys only while a pairing code is active (default); off: any key (saved)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var pairedOnlyVal *bool
+	switch *pairedOnly {
+	case "":
+	case "on", "true", "yes":
+		v := true
+		pairedOnlyVal = &v
+	case "off", "false", "no":
+		v := false
+		pairedOnlyVal = &v
+	default:
+		return errors.New("--paired-only must be on or off")
 	}
 	allowList := strings.Split(*webAllow, ",")
 	ingress := ui.IngressOnly(allowList)
@@ -209,6 +225,11 @@ func runDaemon(p paths.Paths, args []string) error {
 			return fmt.Errorf("--link-timeout %d out of range 20 to 900 seconds", *linkTimeout)
 		}
 		if err := store.Update(func(c *config.Config) error { c.LinkTimeout = *linkTimeout; return nil }); err != nil {
+			return err
+		}
+	}
+	if pairedOnlyVal != nil {
+		if err := store.Update(func(c *config.Config) error { c.PairedOnly = pairedOnlyVal; return nil }); err != nil {
 			return err
 		}
 	}

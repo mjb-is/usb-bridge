@@ -17,6 +17,14 @@ All notable changes are recorded here. The format follows
   peers must pair with it again.
 
 ### Added
+- Paired only listener, on by default: only paired keys finish the TLS
+  handshake, and new keys only while a pairing code is active (the pairing
+  window, closed when the code is used or expires). Other keys get a TLS
+  alert before sending anything; an address that keeps trying is dropped
+  before TLS for 1 to 15 minutes; refusals are summarised in the log at most
+  once a minute. `usbbridge paired-only on|off`, `daemon --paired-only`,
+  "Who can connect" in the desktop app and web page, `o` in the terminal UI,
+  `paired_only` and the counters in `GET /status`, `POST /settings`.
 - Web page for headless machines (Raspberry Pi, thin client, NUC): HTTPS with
   a certificate made from the node key (or `--web-cert`/`--web-key`), a
   password (default `admin`, hashed; pairing, sharing and reverse connect

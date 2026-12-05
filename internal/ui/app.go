@@ -6,6 +6,7 @@ package ui
 import (
 	"embed"
 	"errors"
+	"fmt"
 	"io/fs"
 	"strings"
 
@@ -54,6 +55,10 @@ type Overview struct {
 	Listen      string                    `json:"listen"`
 	CanShare    bool                      `json:"canShare"`
 	CanAttach   bool                      `json:"canAttach"`
+	PairedOnly  bool                      `json:"pairedOnly"`
+	Accepts     string                    `json:"accepts"`
+	PairingOpen string                    `json:"pairingOpen,omitempty"` // "15:04:05" while a code is active
+	Refused     string                    `json:"refused,omitempty"`
 	Peers       []PeerRow                 `json:"peers"`
 	Shares      []ShareRow                `json:"shares"`
 	Sessions    []daemon.SessionStatus    `json:"sessions"`
@@ -102,6 +107,16 @@ func (a *App) GetOverview() Overview {
 		Reachable: true, Name: s.Name, Key: identity.ShortFP(s.Fingerprint), Version: s.Version,
 		Listen: s.Listen, CanShare: s.CanShare, CanAttach: s.CanAttach,
 		Sessions: s.Sessions, Attachments: s.Attachments,
+		PairedOnly: s.PairedOnly, Accepts: view.AcceptText(s.PairedOnly, s.PairingUntil),
+	}
+	if s.PairingUntil != nil {
+		o.PairingOpen = s.PairingUntil.Local().Format("15:04:05")
+	}
+	if s.Refused > 0 {
+		o.Refused = fmt.Sprintf("%d since the service started", s.Refused)
+		if s.Blocked > 0 {
+			o.Refused += fmt.Sprintf("; %d address(es) blocked for a while", s.Blocked)
+		}
 	}
 	for _, p := range s.Peers {
 		in := connectsIn(p.Name, s.Links)
@@ -191,6 +206,10 @@ func (a *App) Pair(addr, code string, reverse bool) (string, error) {
 
 // SetReverse turns reverse connect to a peer on or off.
 func (a *App) SetReverse(peer string, on bool) error { return a.wrap(a.api.SetReverse(peer, on)) }
+
+// SetPairedOnly sets whether only paired machines may connect (new machines
+// only while a pairing code is shown).
+func (a *App) SetPairedOnly(on bool) error { return a.wrap(a.api.SetPairedOnly(on)) }
 
 func connectsIn(peer string, links []daemon.LinkStatus) bool {
 	for _, l := range links {

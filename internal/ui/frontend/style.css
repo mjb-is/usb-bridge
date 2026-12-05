@@ -45,6 +45,10 @@ h2 { margin: 0 0 10px; font-size: 14px; color: var(--muted); font-weight: 600; t
 .item .sub { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .kv { display: grid; grid-template-columns: 160px 1fr; gap: 6px 14px; }
 .kv .k { color: var(--muted); }
+.radios label.check { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 10px; cursor: pointer; }
+.radios label.check input { margin-top: 3px; flex-shrink: 0; }
+.panel > .sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+#panel-accept { margin-top: 14px; }
 .tbl { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .tbl th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .tbl td { padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }

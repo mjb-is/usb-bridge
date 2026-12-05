@@ -29,6 +29,23 @@ type StatusReply struct {
 	Links       []LinkStatus       `json:"links"`
 	CanShare    bool               `json:"can_share"`
 	CanAttach   bool               `json:"can_attach"`
+	// PairedOnly: the listener finishes TLS handshakes only for paired keys,
+	// and for new keys only while a pairing code is active.
+	PairedOnly bool `json:"paired_only"`
+	// PairingUntil is set while a pairing code is active (the pairing window).
+	PairingUntil *time.Time `json:"pairing_until,omitempty"`
+	// Refused counts connections refused because their key is not paired
+	// (since the daemon started); Dropped counts those closed before TLS
+	// because their address kept doing it; Blocked is how many addresses
+	// are being dropped now.
+	Refused uint64 `json:"refused"`
+	Dropped uint64 `json:"dropped"`
+	Blocked int    `json:"blocked"`
+}
+
+// SettingsReq is POST /settings. Unset fields are left as they are.
+type SettingsReq struct {
+	PairedOnly *bool `json:"paired_only,omitempty"`
 }
 
 // LocalDevice is GET /local.
@@ -100,11 +117,30 @@ func (d *Daemon) Handler() http.Handler {
 	}
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := d.Store.Get()
-		ok(w, nil, StatusReply{
+		st := StatusReply{
 			Name: cfg.Name, Fingerprint: d.ID.FP, Listen: d.Addr(), Version: Version,
 			Shares: cfg.Shares, Peers: cfg.Peers, Attachments: d.Attachments(), Sessions: d.Sessions(), Links: d.Links(),
-			CanShare: d.Host != nil, CanAttach: d.Client != nil,
-		})
+			CanShare: d.Host != nil, CanAttach: d.Client != nil, PairedOnly: cfg.PairedOnlyOn(),
+		}
+		if open, until := d.PairingOpen(); open {
+			st.PairingUntil = &until
+		}
+		st.Refused, st.Dropped, st.Blocked = d.ref.counts()
+		ok(w, nil, st)
+	})
+	mux.HandleFunc("POST /settings", func(w http.ResponseWriter, r *http.Request) {
+		var q SettingsReq
+		if err := decode(r, &q); err != nil {
+			ok(w, err, nil)
+			return
+		}
+		if q.PairedOnly != nil {
+			if err := d.SetPairedOnly(*q.PairedOnly); err != nil {
+				ok(w, err, nil)
+				return
+			}
+		}
+		ok(w, nil, nil)
 	})
 	mux.HandleFunc("GET /local", func(w http.ResponseWriter, r *http.Request) {
 		if d.Host == nil {

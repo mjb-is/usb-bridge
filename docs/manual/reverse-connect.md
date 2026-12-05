@@ -26,6 +26,11 @@ office, where you control the router.
 The traffic is the same encrypted, paired TLS 1.3 tunnel as a normal
 connection; there is no VPN and no server in the middle.
 
+The open port at home only lets paired machines in (the
+[paired only listener](security.md#paired-only-listener-on-by-default), on by
+default): pair while the home machine shows a pairing code, and anything else
+on the internet that finds the port is turned away during the TLS handshake.
+
 ## Setting it up
 
 On **home** (the machine that will use the device, and that the field site

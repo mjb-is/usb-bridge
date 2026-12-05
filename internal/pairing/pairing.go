@@ -130,6 +130,18 @@ func (c *Codes) Issue() (string, time.Time, error) {
 	return code, c.expires, nil
 }
 
+// Active reports whether a code is waiting to be used, and until when. The
+// pairing window is open exactly while this is true: it closes when the code
+// is used, expires, is burned by wrong guesses or is replaced.
+func (c *Codes) Active() (bool, time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.code == "" || c.now().After(c.expires) {
+		return false, time.Time{}
+	}
+	return true, c.expires
+}
+
 // Check verifies a client proof from source (the remote IP). On success the
 // code is consumed and returned so the caller can compute the server proof.
 // Each source gets a few attempts, so a stray client cannot burn the code

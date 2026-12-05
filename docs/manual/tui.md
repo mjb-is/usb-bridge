@@ -18,7 +18,9 @@ Switch with `1` to `4`, `tab` / `shift+tab` or the left and right arrows.
 Move with the up and down arrows (or `k` / `j`).
 
 **1 Overview**: what this node is, counts of peers, shares, devices in use by
-peers and attachments, and the details of each.
+peers and attachments, and the details of each. The "Accepts" line says who
+may connect and whether pairing is open; `o` turns
+[paired only](security.md#paired-only-listener-on-by-default) on or off.
 
 ![Overview](../images/tui-overview.png)
 

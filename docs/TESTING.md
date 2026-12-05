@@ -25,6 +25,13 @@ Unit and in-process tests cover:
   opened, used connections replaced, turning it off and on, surviving a
   restart of the receiving node, unpair on either side, the per-peer limit on
   idle connections, refusal for peers without an address.
+* Paired only listener: on by default and saved when turned off; unknown key
+  refused in the handshake (and by the reply when off); paired and reverse
+  peers unaffected; pairing only while a code is active, window closed by
+  use, expiry and burning; an address dropped before TLS after a burst;
+  block length, doubling, cap and the never-blocked addresses of paired
+  nodes; bounded memory under many addresses; at most one log line a minute
+  under a flood; status and settings API.
 * Windows tool output parsers (usbipd-win `state`, usbip-win2 `attach`).
 
 ## Live lab (test/lab, run on test VMs)
@@ -54,6 +61,7 @@ Unit and in-process tests cover:
 | Reverse connect, Linux → Linux, the device VM refuses all incoming connections (nftables, `test/lab/fw.sh`) | virtual stick | normal pairing towards it fails (proves the block); `pair --reverse` from it works; status shows the link on both sides; list and attach through the reverse link; 128 MB integrity match; 60 s full outage: stayed attached, 32 MB integrity match after; restart of either daemon: reattached by itself, integrity match; `reverse off`: list refused with advice |
 | Home Assistant app, Home Assistant OS 18.5 VM (kernel 6.18.58) | virtual stick from a Linux VM; HA's own QEMU tablet | page and API through ingress (session cookie); pair HA → Linux and attach: HA lists the stick under Hardware with its by-id path; fresh install with Protection mode on and no full access works; reverse connect Linux → HA, attach over it; HA reboot: app starts and reattaches in 5 s; HA shares its tablet, Linux attaches it (lsusb) |
 | Real hardware over USB 3: USB to SATA M.2 SSD on a Proxmox host, reverse connect to a Windows laptop | SanDisk 32 GB in an ASMedia AS2235 | wiped and formatted NTFS remotely; 1 GB copy at 23 MB/s, SHA-256 match |
+| Paired only listener, three daemons on Debian 13 (`test/lab/paired-only-live.sh`) | USB serial gadget (dummy_hcd + g_serial) | 26/26: default on; pairing refused with no code, works inside the window, window closes on use, used code refused; unpaired key refused with a clear message; attach and data through the serial device; reverse connect into a paired only node; foreign TLS client gets `bad_certificate`, then its address is dropped before TLS; 300 connection flood: 1 log line; off: refused after TLS; saved across restart; web page in Home Assistant ingress mode shows the setting and issues a code |
 | Fedora 44 | n/a | usbip modules are in `kernel-modules-extra`, not installed by default; not tested further |
 
 ## User interfaces

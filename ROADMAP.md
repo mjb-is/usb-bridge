@@ -3,6 +3,8 @@
 Rough order. Nothing here is promised; it is the plan.
 
 ## Done recently
+- **Paired only listener** (default on): an internet-facing port lets in only
+  paired keys, and new keys only while a pairing code is shown.
 - **Headless web page** for any install (Raspberry Pi, thin client, NUC
   without a screen): HTTPS with a certificate from the node key or your own,
   a login (default `admin`, pairing and sharing refused until changed),
@@ -40,8 +42,6 @@ Rough order. Nothing here is promised; it is the plan.
 - Connections where **neither** side can accept one (both behind CGNAT): QUIC
   with NAT hole punching, a meeting point so the two find each other, and a
   small self-hostable relay for networks where hole punching fails.
-- Option to accept only already paired keys on the internet-facing port
-  (listen for pairing only while a code is active).
 - Per-device "works well remotely" hints (fine: dongles, serial, printers;
   warn: webcams and storage over slow links).
 - Storage shared as a network block device (NBD/iSCSI) instead of raw USB,

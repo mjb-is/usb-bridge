@@ -40,6 +40,7 @@ daemon first.
 | `name` | Node name shown to peers. |
 | `listen` | Where to accept peers. `:3241` is all interfaces; `192.168.1.5:3241` limits it to one. |
 | `link_timeout` | Seconds a stalled link is kept (20 to 900, default 120). See below. |
+| `paired_only` | Absent or `true` (the default): only paired keys finish the TLS handshake, new keys only while a pairing code is active. `false`: any key finishes it and unpaired ones are refused afterwards. Set with `usbbridge paired-only on\|off` or `daemon --paired-only on\|off`. See [Security](security.md#paired-only-listener-on-by-default). |
 | `shares[].device` | Key (`vid:pid:serial`), `vid:pid` or busid. |
 | `shares[].allow` | Peer names allowed to use it. Absent: all trusted peers. |
 | `peers[].fingerprint` | SHA-256 of the peer's public key. Connections are refused if it changes. |
