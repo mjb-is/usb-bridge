@@ -581,7 +581,7 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     if (cfg.mqtt_status) {
         // Home Assistant over MQTT; the password itself never leaves the device.
         cJSON *mq = cJSON_AddObjectToObject(e, "mqtt");
-        char v[160];
+        char v[256];
         cfg_get("mqtt_on", v, sizeof(v));
         cJSON_AddBoolToObject(mq, "on", strcmp(v, "1") == 0);
         if (authed) {
@@ -591,6 +591,13 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
             cJSON_AddStringToObject(mq, "user", v);
             cfg_get("mqtt_pass", v, sizeof(v));
             cJSON_AddBoolToObject(mq, "passwordSet", v[0] != 0);
+            // Whom an mqtts:// broker must be trusted through; the pasted CA shows as subject and expiry only.
+            cfg_get("mqtt_trust", v, sizeof(v));
+            cJSON_AddStringToObject(mq, "trust", strcmp(v, "ca") == 0 ? "ca" : "bundle");
+            cfg_get("mqtt_ca_cn", v, sizeof(v));
+            cJSON_AddStringToObject(mq, "caSubject", v);
+            cfg_get("mqtt_ca_exp", v, sizeof(v));
+            cJSON_AddStringToObject(mq, "caExpires", v);
             memset(v, 0, sizeof(v));
             cfg.mqtt_status(v, sizeof(v)); // names the broker: logged in only
             cJSON_AddStringToObject(mq, "status", v);
@@ -984,8 +991,11 @@ static esp_err_t m_set_network(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+static int nvs_put_blob(const char *key, const void *v, size_t n);
+
 // SetMqtt [on, uri, user, password]: Home Assistant entities over MQTT
-// discovery. An empty password keeps the stored one; off keeps the settings.
+// discovery. An empty password keeps the stored one; off keeps the settings,
+// unless the address, user and password are all empty: then they are forgotten.
 static esp_err_t m_set_mqtt(httpd_req_t *r, cJSON *args)
 {
     cJSON *on = cJSON_GetArrayItem(args, 0);
@@ -996,16 +1006,34 @@ static esp_err_t m_set_mqtt(httpd_req_t *r, cJSON *args)
     if (!cJSON_IsBool(on) || !uri || !user || !pass) {
         return reply_error(r, "SetMqtt takes true or false, the broker address, a user and a password");
     }
-    if (cJSON_IsTrue(on) && (strncmp(uri, "mqtt://", 7) != 0 || strlen(uri) < 8 || strlen(uri) > 120)) {
-        return reply_error(r, "the broker address looks like mqtt://192.168.1.10:1883");
+    int tls = strncmp(uri, "mqtts://", 8) == 0;
+    if (cJSON_IsTrue(on) && ((strncmp(uri, "mqtt://", 7) != 0 && !tls) || strlen(uri) < (tls ? 9 : 8) || strlen(uri) > 120)) {
+        return reply_error(r, "the broker address looks like mqtt://192.168.1.10:1883 or mqtts://broker.example:8883");
     }
     if (strchr(uri, '@') != NULL) {
         return reply_error(r, "put the user and password in their own boxes, not in the address");
+    }
+    if (cJSON_IsTrue(on) && tls) {
+        // SetMqttTrust stores the subject with the certificate: no subject, no certificate.
+        char t[8], cn[100];
+        cfg_get("mqtt_trust", t, sizeof(t));
+        if (strcmp(t, "ca") == 0 && cfg_get("mqtt_ca_cn", cn, sizeof(cn)) != 0) {
+            return reply_error(r, "paste the CA certificate of the broker first, or choose the built in list of public CAs");
+        }
     }
     if (strlen(user) > 60 || strlen(pass) > 90) {
         return reply_error(r, "user or password too long");
     }
     int set = cJSON_IsTrue(on); // turning off keeps the address, user and password for later
+    if (!set && !uri[0] && !user[0] && !pass[0]) {
+        // Off with every box empty: forget the broker, its password and the CA.
+        static const char *const keys[] = {"mqtt_uri", "mqtt_user", "mqtt_pass", "mqtt_trust", "mqtt_ca", "mqtt_ca_cn", "mqtt_ca_exp"};
+        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+            if (nvs_put_blob(keys[i], NULL, 0) != 0) {
+                return reply_error(r, "removing the settings failed");
+            }
+        }
+    }
     if (cfg_set("mqtt_on", set ? "1" : "0") != 0 || (set && cfg_set("mqtt_uri", uri) != 0) ||
         (set && cfg_set("mqtt_user", user) != 0) || (set && pass[0] && cfg_set("mqtt_pass", pass) != 0)) {
         return reply_error(r, "storing the settings failed");
@@ -1150,6 +1178,52 @@ static esp_err_t m_clear_web_cert(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+#define MAX_CA_PEM 6144
+
+// SetMqttTrust [trust, caPEM]: whom the broker's certificate must be signed
+// by when the address is mqtts://. trust is "bundle" (the public CAs built
+// into the firmware) or "ca" (the certificate in caPEM, checked before it
+// is stored; an empty caPEM keeps the stored one). The certificate is always
+// verified, and the broker's name must match it. MQTT restarts with the
+// next SetMqtt, so send this first.
+static esp_err_t m_set_mqtt_trust(httpd_req_t *r, cJSON *args)
+{
+    const char *trust = arg_str(args, 0), *pem = arg_str(args, 1);
+    if (!cfg.mqtt_changed) {
+        return reply_error(r, "this firmware has no Home Assistant support");
+    }
+    if (!trust || !pem || (strcmp(trust, "bundle") != 0 && strcmp(trust, "ca") != 0)) {
+        return reply_error(r, "SetMqttTrust takes bundle or ca, and the CA certificate in PEM (empty keeps the stored one)");
+    }
+    cJSON *o = cJSON_CreateObject();
+    if (strcmp(trust, "ca") == 0 && pem[0]) {
+        size_t n = strlen(pem) + 1; // PEM parsing counts the NUL
+        if (n > MAX_CA_PEM) {
+            cJSON_Delete(o);
+            return reply_error(r, "the CA text is too long (a few certificates at most)");
+        }
+        ub_ca_info_t ci;
+        char err[160];
+        if (ub_check_ca((const uint8_t *)pem, n, clock_now(), &ci, err, sizeof(err)) != 0) {
+            cJSON_Delete(o);
+            return reply_error(r, err);
+        }
+        if (nvs_put_blob("mqtt_ca", pem, n) != 0 || cfg_set("mqtt_ca_cn", ci.subject) != 0 ||
+            cfg_set("mqtt_ca_exp", ci.expires) != 0) {
+            cJSON_Delete(o);
+            return reply_error(r, "storing the certificate failed");
+        }
+        UB_LOGI("web: MQTT CA certificate stored: %s, until %s", ci.subject, ci.expires);
+        cJSON_AddStringToObject(o, "subject", ci.subject);
+        cJSON_AddStringToObject(o, "expires", ci.expires);
+    }
+    if (cfg_set("mqtt_trust", trust) != 0) {
+        cJSON_Delete(o);
+        return reply_error(r, "storing the setting failed");
+    }
+    return reply_result(r, o);
+}
+
 static esp_err_t m_reboot(httpd_req_t *r, cJSON *args)
 {
     ubweb_restart_later(1000);
@@ -1179,6 +1253,7 @@ static const method_t methods[] = {
     {"SetWifi", 2, AUTH, m_set_wifi},
     {"SetNetwork", 3, AUTH, m_set_network},
     {"SetMqtt", 4, AUTH, m_set_mqtt},
+    {"SetMqttTrust", 2, AUTH, m_set_mqtt_trust},
     {"ScanWifi", 0, AUTH, m_scan},
     {"SetupMode", 0, AUTH, m_setup_mode},
     {"Reboot", 0, AUTH, m_reboot},

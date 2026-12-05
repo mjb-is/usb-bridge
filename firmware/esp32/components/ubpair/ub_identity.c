@@ -349,6 +349,51 @@ out:
     return rc;
 }
 
+int ub_check_ca(const uint8_t *pem, size_t len, long long now, ub_ca_info_t *info, char *err, size_t errcap)
+{
+    memset(info, 0, sizeof(*info));
+    if (len < 2 || pem[len - 1] != 0 || strstr((const char *)pem, "-----BEGIN CERTIFICATE-----") == NULL) {
+        snprintf(err, errcap, "that is not a PEM certificate (it starts with -----BEGIN CERTIFICATE-----)");
+        return -1;
+    }
+    mbedtls_x509_crt crt;
+    mbedtls_x509_crt_init(&crt);
+    int rc = -1;
+    if (mbedtls_x509_crt_parse(&crt, pem, len) != 0) {
+        snprintf(err, errcap, "the certificate does not parse (PEM text, only certificates, no keys)");
+        goto out;
+    }
+    long long first_to = 0;
+    for (const mbedtls_x509_crt *c = &crt; c; c = c->next) {
+        long long from = x509_epoch(&c->valid_from), to = x509_epoch(&c->valid_to);
+        info->count++;
+        if (now > 0 && now > to) {
+            snprintf(err, errcap, "a certificate has expired (%04d-%02d-%02d)", c->valid_to.year, c->valid_to.mon,
+                     c->valid_to.day);
+            goto out;
+        }
+        if (now > 0 && now + 86400 < from) {
+            snprintf(err, errcap, "a certificate is not valid yet");
+            goto out;
+        }
+        if (info->count == 1 || to < first_to) {
+            first_to = to;
+            snprintf(info->expires, sizeof(info->expires), "%04d-%02d-%02d", c->valid_to.year, c->valid_to.mon,
+                     c->valid_to.day);
+        }
+        if (info->count == 1) {
+            cn_of(&c->subject, info->subject, sizeof(info->subject));
+            if (!info->subject[0]) {
+                mbedtls_x509_dn_gets(info->subject, sizeof(info->subject), &c->subject);
+            }
+        }
+    }
+    rc = 0;
+out:
+    mbedtls_x509_crt_free(&crt);
+    return rc;
+}
+
 int ub_identity_secret(ub_identity_t *id, const char *label, char *out, int groups)
 {
     // Lower case letters and digits that cannot be mistaken for each other.

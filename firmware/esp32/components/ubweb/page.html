@@ -306,6 +306,17 @@ progress { width: 100%; }
   <label class="check"><input type="checkbox" id="mqOn"> Send to an MQTT broker</label>
   <label for="mqUri">Broker address</label>
   <input id="mqUri" class="mono" placeholder="mqtt://192.168.1.10:1883" autocomplete="off" spellcheck="false">
+  <p class="hint">mqtt:// (port 1883) is the usual choice for Home Assistant with Mosquitto on your own network. Use mqtts:// (port 8883 unless you give another) only for a broker reached across networks you do not control, such as a cloud MQTT service, or a broker set to encrypted only. It always checks the broker's certificate, and the name after mqtts:// must be one of the names in that certificate.</p>
+  <div id="mqTlsBox" class="hidden">
+    <label>Who signed the broker's certificate</label>
+    <label class="check"><input type="radio" name="mqTrust" value="ca"> A CA certificate I paste here (your own CA, for example the one made for Mosquitto)</label>
+    <label class="check"><input type="radio" name="mqTrust" value="bundle"> A public CA (the list built into this device, for example Let's Encrypt)</label>
+    <div id="mqCaBox">
+      <label for="mqCa">CA certificate (PEM)</label>
+      <textarea id="mqCa" class="mono" rows="5" placeholder="-----BEGIN CERTIFICATE-----" autocomplete="off" spellcheck="false"></textarea>
+      <p class="hint" id="mqCaNote">No CA certificate stored.</p>
+    </div>
+  </div>
   <label for="mqUser">User</label>
   <input id="mqUser" autocomplete="off" spellcheck="false">
   <label for="mqPass">Password</label>
@@ -615,6 +626,12 @@ function render() {
       $("mqOn").checked = !!mq.on;
       $("mqUri").value = mq.uri || "";
       $("mqUser").value = mq.user || "";
+      const tr = document.querySelector("input[name=mqTrust][value=" + (mq.trust === "ca" ? "ca" : "bundle") + "]");
+      if (tr) tr.checked = true;
+      $("mqCaNote").textContent = mq.caSubject
+        ? "Stored: " + mq.caSubject + ", expires " + mq.caExpires + ". Leave the box empty to keep it, or paste another to replace it."
+        : "No CA certificate stored.";
+      mqTlsChanged();
       $("mqPassNote").textContent = mq.passwordSet ? "A password is stored. Leave empty to keep it." : "No password stored.";
     }
   }
@@ -827,9 +844,22 @@ function netBoardChanged() {
   $("nBoardPins").textContent = BOARD_PINS[b] || (b === "none" ? "No module: Wi-Fi only." : "");
 }
 $("nBoard").onchange = netBoardChanged;
+function mqTlsChanged() {
+  const tls = $("mqUri").value.trim().toLowerCase().startsWith("mqtts://");
+  const t = document.querySelector("input[name=mqTrust]:checked");
+  show("mqTlsBox", tls);
+  show("mqCaBox", tls && t && t.value === "ca");
+}
+$("mqUri").oninput = mqTlsChanged;
+document.querySelectorAll("input[name=mqTrust]").forEach((r) => { r.onchange = mqTlsChanged; });
 $("mqGo").onclick = () => {
-  call("SetMqtt", $("mqOn").checked, $("mqUri").value.trim(), $("mqUser").value.trim(), $("mqPass").value)
-    .then(() => { $("mqPass").value = ""; $("mqCard").dataset.filled = ""; msg("mqMsg", "Saved.", "good"); refresh(); })
+  const uri = $("mqUri").value.trim();
+  const t = document.querySelector("input[name=mqTrust]:checked");
+  const tls = uri.toLowerCase().startsWith("mqtts://");
+  // The trust goes first: SetMqtt then restarts MQTT with both.
+  const trust = tls ? call("SetMqttTrust", t ? t.value : "bundle", t && t.value === "ca" ? $("mqCa").value.trim() : "") : Promise.resolve();
+  trust.then(() => call("SetMqtt", $("mqOn").checked, uri, $("mqUser").value.trim(), $("mqPass").value))
+    .then(() => { $("mqPass").value = ""; $("mqCa").value = ""; $("mqCard").dataset.filled = ""; msg("mqMsg", "Saved. The result shows under Now.", "good"); refresh(); })
     .catch((err) => msg("mqMsg", err, "err"));
 };
 $("nNetGo").onclick = () => {

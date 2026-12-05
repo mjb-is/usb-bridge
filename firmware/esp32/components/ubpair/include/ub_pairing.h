@@ -67,6 +67,18 @@ typedef struct {
 int ub_check_cert_key(const uint8_t *cert, size_t cert_len, const uint8_t *key, size_t key_len, long long now,
                       ub_cert_info_t *info, char *err, size_t errcap);
 
+typedef struct {
+    char subject[96];   // CN (or the whole name) of the first certificate
+    char expires[12];   // YYYY-MM-DD, the earliest of them
+    int count;          // certificates in the text
+} ub_ca_info_t;
+
+// Checks a CA certificate (or several) in PEM, the terminating NUL counted
+// in len, for the broker trust of MQTT over TLS: every certificate parses
+// and none has expired (dates are not checked while now is 0). Returns 0
+// and fills info, or -1 with a reason in err.
+int ub_check_ca(const uint8_t *pem, size_t len, long long now, ub_ca_info_t *info, char *err, size_t errcap);
+
 // A secret derived from the node key for label (HMAC-SHA256): groups of 4
 // lower case letters and digits joined by '-' (out needs groups * 5 bytes).
 // Stays the same as long as the key does. Returns 0 or -1.

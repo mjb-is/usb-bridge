@@ -2,6 +2,7 @@
 // and proofs) and the address helper of components/ubnode.
 // Run: test_ubpair path/to/go_vectors.txt
 #include "mbedtls/ecp.h"
+#include "mbedtls/pem.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
 #include "testutil.h"
@@ -190,6 +191,29 @@ static void test_identity(void)
     CHECK_EQ(ub_check_cert_key((const uint8_t *)"junk", 5, kder, (size_t)kl, 0, &ci, cerr, sizeof(cerr)), -1);
     ub_identity_free(&other);
     mbedtls_x509_crt_free(&wcrt);
+
+    // A CA certificate for MQTT over TLS: PEM only, dates checked.
+    {
+        char pem[1024];
+        size_t pl = 0;
+        CHECK_EQ(mbedtls_pem_write_buffer("-----BEGIN CERTIFICATE-----\n", "-----END CERTIFICATE-----\n", wc, (size_t)wl,
+                                          (unsigned char *)pem, sizeof(pem), &pl), 0);
+        ub_ca_info_t ca;
+        CHECK_EQ(ub_check_ca((const uint8_t *)pem, pl, 1767225600LL, &ca, cerr, sizeof(cerr)), 0); // pl counts the NUL
+        CHECK_STR(ca.subject, "espfake");
+        CHECK_STR(ca.expires, "2049-12-31");
+        CHECK_EQ(ca.count, 1);
+        CHECK_EQ(ub_check_ca((const uint8_t *)pem, pl, 0, &ca, cerr, sizeof(cerr)), 0); // clock unknown
+        CHECK_EQ(ub_check_ca((const uint8_t *)pem, pl, 2556144000LL, &ca, cerr, sizeof(cerr)), -1);
+        CHECK(strstr(cerr, "expired") != NULL);
+        CHECK_EQ(ub_check_ca((const uint8_t *)"junk", 5, 0, &ca, cerr, sizeof(cerr)), -1);
+        CHECK(strstr(cerr, "not a PEM") != NULL);
+        // The text without its NUL counted is refused, not read past its end.
+        CHECK_EQ(ub_check_ca((const uint8_t *)pem, pl - 1, 0, &ca, cerr, sizeof(cerr)), -1);
+        // A key is not a certificate.
+        static const char keytxt[] = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+        CHECK_EQ(ub_check_ca((const uint8_t *)keytxt, sizeof(keytxt), 0, &ca, cerr, sizeof(cerr)), -1);
+    }
 
     ub_identity_free(&id2);
     ub_identity_free(&id);

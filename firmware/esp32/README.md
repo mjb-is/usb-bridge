@@ -149,7 +149,10 @@ publishes Home Assistant MQTT discovery entities and they appear under one
 device in the MQTT integration (opt in; off by default). The password is
 stored on the device like the other secrets and never shown again (the
 page only says whether one is stored; leave the field empty to keep it).
-API: `SetMqtt(on, uri, user, password)`; turning it off keeps the settings.
+API: `SetMqtt(on, uri, user, password)`; turning it off keeps the settings,
+unless the address, user and password are all empty: then the broker, its
+password and any CA certificate are forgotten.
+For an encrypted connection see "Encrypted MQTT" below.
 
 | Entity | What |
 |---|---|
@@ -173,7 +176,8 @@ seen since the last start) and two of the same kind are told apart by
 serial number. The broker address and state show only to a logged in
 user; an address with a user or password in it is refused. Entities of a
 node or device that went while the device was off stay in Home Assistant
-until deleted there. Plain `mqtt://` only so far (no TLS to the broker).
+until deleted there. Plain `mqtt://` is the default; `mqtts://` is optional
+(see below).
 Memory: the lists live in PSRAM and only while MQTT is on.
 
 ### Using the Mosquitto broker app in Home Assistant (alongside Zigbee2MQTT)
@@ -207,9 +211,57 @@ works with it, and with Zigbee2MQTT running on the same broker.
    device in Home Assistant (Settings, Devices and services, MQTT). The
    discovery messages are retained, so the entities stay until you delete
    them there.
-7. Security: the connection is plain `mqtt://` for now, not encrypted. The
-   password travels unencrypted on the local network, so use a dedicated user
-   and keep this to your home network. Pairing codes never go over MQTT.
+7. Security: `mqtt://` on 1883 is not encrypted, so the password travels
+   unencrypted on the local network. Use a dedicated user and keep this to
+   your home network, or turn on TLS as described below. Pairing codes never
+   go over MQTT.
+
+Optional: TLS on 8883 with the Mosquitto app. Plain 1883 stays the usual
+choice at home and keeps working alongside this. If you want the board to
+use an encrypted connection anyway:
+
+1. Put a server certificate and its key in Home Assistant's `/ssl` folder
+   (for example with the Samba or SSH app), for instance `mosquitto.crt`,
+   `mosquitto.key` and the certificate of the CA that signed it, `ca.crt`.
+   The server certificate must contain the name or IP address you will type
+   on the board's page.
+2. In the Mosquitto app's configuration, set `certfile: mosquitto.crt` and
+   `keyfile: mosquitto.key` (and `cafile: ca.crt` if you use your own CA),
+   and restart the app. The app then also listens on 8883. Port 1883 stays
+   open, so Zigbee2MQTT and everything else keep working unchanged.
+3. On the board's page enter `mqtts://HA_IP:8883`, choose "A CA certificate
+   I paste here" and paste the text of `ca.crt`. Save.
+
+### Encrypted MQTT (mqtts://)
+
+Plain `mqtt://` is the default. `mqtts://` is for a broker reached across
+networks you do not control, such as a cloud MQTT service (these usually
+require TLS), or a broker set to encrypted only. The port is 8883 unless the
+address names another. Rules:
+
+- The broker's certificate is always checked. There is no option to skip the
+  check.
+- The host in the address must be one of the names (or IP addresses) in the
+  certificate. A certificate made for `broker.example` does not work for
+  `mqtts://192.168.1.10`.
+- Trust comes from one of two places, chosen on the page. Either a CA
+  certificate in PEM pasted on the page (your own CA, or the broker's own
+  certificate if it is self signed; up to 6 KB, a few certificates at most),
+  or the public CAs built into the firmware (the Mozilla list that ships with
+  ESP-IDF, for brokers whose certificate comes from a public CA).
+- A pasted CA is checked when you save (it must be PEM, only certificates,
+  none expired) and is stored on the device. The page shows it back only as
+  its subject and expiry date.
+- Dates are checked, so the board's clock must be right. It sets itself from
+  the network (SNTP) soon after it connects.
+- When the connection fails the page says why under "Now": the certificate
+  is not trusted (not signed by the chosen CA, expired, or the clock is
+  wrong), the certificate is not for the name in the address, or the port is
+  not a TLS port.
+
+API: `SetMqttTrust(trust, caPem)` first (trust is `bundle` or `ca`; an empty
+`caPem` keeps the stored certificate), then `SetMqtt(on, uri, user,
+password)`, which restarts the connection with both.
 
 ## Layout
 
