@@ -2,7 +2,7 @@
 
 A window for the same things the command line does: see this computer's USB
 devices and share them, pair with other machines, attach their devices, and
-watch the state of everything. It controls the local usb-bridge **service**,
+watch the state of everything. It controls the local usb-bridge service,
 which must be installed and running ([Linux](install-linux.md),
 [Windows](install-windows.md)); closing the app does not stop sharing or
 attachments.

@@ -21,7 +21,7 @@ as the ESP32. A node presenting any other key type is refused.
 1. The node with the device runs `usbbridge pair-code`. The code has 60 bits
    of randomness, is valid for 10 minutes and works once.
 2. The other node runs `usbbridge pair HOST CODE`. Both sides set up TLS with
-   their own keys and exchange proofs: an HMAC of the code over **both**
+   their own keys and exchange proofs: an HMAC of the code over both
    fingerprints as each side sees them.
 3. A machine in the middle would see different fingerprints on each side, so
    its proofs do not match and pairing fails. Capturing one proof does not
@@ -34,12 +34,12 @@ the peer's key pinned. A changed key is refused ("server key changed").
 
 ## Trust is one way
 
-The node that issued the code **trusts** the node that used it: that node may
-use its shares that have no allow list. Pairing does **not** give the issuing
+The node that issued the code trusts the node that used it: that node may
+use its shares that have no allow list. Pairing does not give the issuing
 node access to the other node's devices. To allow that, pair in the other
 direction too, or share with `--allow <name>`.
 
-The exception is **reverse connect** (`pair ... --reverse` or
+The exception is reverse connect (`pair ... --reverse` or
 `reverse PEER on`). There the node with the devices pairs outwards because it
 cannot be reached, and asks for the other node to use its devices: so it also
 trusts that node. `reverse PEER off` stops connecting out but keeps the
@@ -72,17 +72,17 @@ reverse connect to that peer is on.
 The listening port can face the internet (a port forward, or the home end of
 reverse connect). By default it lets only paired machines in:
 
-* **Paired keys** finish the TLS handshake as usual.
-* **A new key** finishes it only while a pairing code is active: the pairing
+* Paired keys finish the TLS handshake as usual.
+* A new key finishes it only while a pairing code is active: the pairing
   window. It opens with `pair-code` (or "Show pairing code" in the app, web
   page or terminal UI), lasts the code's 10 minutes and closes as soon as the
   code is used, expires, is replaced or is burned by wrong guesses.
-* **Any other key** gets a TLS `bad_certificate` alert the moment its
+* Any other key gets a TLS `bad_certificate` alert the moment its
   certificate arrives. It never sends a request line, so none of the
   daemon's request handling, JSON parsing or USB code runs for it. The other
   side sees "the other node does not accept this node's key" (or "is not
   accepting pairing now" when it was trying to pair).
-* **An address that keeps doing it** (5 refusals within a minute) is then
+* An address that keeps doing it (5 refusals within a minute) is then
   dropped straight after `accept`, before any TLS work, for 1 minute; each
   new block doubles that, up to 15 minutes. IPv6 addresses count per /64.
   A blocked address still gets one handshake every 10 seconds, so a paired
@@ -93,7 +93,7 @@ reverse connect). By default it lets only paired machines in:
   grow memory. A paired machine that is refused (because it was unpaired
   there) retries only every 30 seconds, so it is not blocked and keeps
   showing the clear message.
-* **Logging cannot be flooded**: refusals are not logged one by one (only
+* Logging cannot be flooded: refusals are not logged one by one (only
   with `--debug`). A single summary line at most once a minute gives the
   counts and one example address. `usbbridge status`, the app and the web
   page show the totals.
@@ -111,17 +111,18 @@ way, so there is little reason to; it is there for troubleshooting.
 
 ## What is exposed
 
-* **TCP 3241** on the sharing node (on the using node instead, with reverse
+* TCP 3241 on the sharing node (on the using node instead, with reverse
   connect). With the paired only listener (default), only paired keys get
   past the TLS handshake, and new keys only while a pairing code is active.
   Before a peer proves who it is, the daemon limits unauthenticated
   connections (32 in total, 8 per address, 10 seconds each).
-* **The control socket**: root, or members of the `usb-bridge` group on
+* The control socket: root, or members of the `usb-bridge` group on
   Linux; Administrators and SYSTEM on Windows. Anyone who can use it can
   share and attach devices, so add only trusted local users to the group.
-* **On Windows, TCP 3240** from usbipd-win: block it in the firewall (see
+* On Windows, TCP 3240 from usbipd-win: it is plain, unauthenticated USB/IP,
+  so the installer blocks it in the firewall by default (see
   [Installing on Windows](install-windows.md)).
-* **The web page**, only when started with `--web`: HTTPS, a password
+* The web page, only when started with `--web`: HTTPS, a password
   (pairing and sharing refused from the page while it is the default),
   sessions, rate limited logins, and only the addresses in `--web-allow`.
   Details in [Headless installs](headless.md#security).
@@ -135,5 +136,14 @@ daemon refuses to start rather than trust its contents.
 
 ## Reporting a problem
 
-Until the project is public, report security problems to the maintainer
-directly rather than in an issue.
+Please report security problems to the maintainer privately (for example
+through a GitHub security advisory on the repository), not in a public issue.
+
+## Other defaults worth knowing
+
+* The web page is off unless you turn it on. When on, it is HTTPS with a
+  login. The default password is `admin`, and pairing and sharing from the
+  page are refused until it is changed.
+* On an ESP32 board, holding BOOT for 10 seconds resets the page password to
+  `admin` and opens the setup network without a password for 10 minutes. Keep
+  the board where only you can touch it. See the [ESP32 guide](../../firmware/esp32/README.md#light-and-button).

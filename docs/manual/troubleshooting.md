@@ -17,6 +17,20 @@ log in again. Check the service: `systemctl status usb-bridge` or
   and see the table in [Installing on Linux](install-linux.md).
 * Windows: usbipd-win (share) or usbip-win2 (attach) is not installed.
 
+## "Sharing needs usbipd-win" or "Using devices from other machines needs usbip-win2" (Windows)
+
+The driver is not installed, or its service is not running. Install it with
+the setup program (tick "Share this computer's USB devices" for usbipd-win),
+or from the projects' own pages. No restart of usb-bridge is needed. If
+usbipd-win was only just installed, restart Windows once.
+
+## The web page: forgotten password, or pairing is refused
+
+On the machine itself run `sudo usbbridge web reset-password` (as
+Administrator on Windows). The password becomes `admin` again, and pairing and
+sharing from the page stay off until you change it. Pairing from the command
+line is not affected.
+
 ## Pairing fails
 
 | Message | Meaning |

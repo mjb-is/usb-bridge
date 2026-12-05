@@ -1,7 +1,7 @@
 # Reverse connect
 
-Normally the machine that **uses** a device connects to the machine that
-**has** it, so the machine with the device has to accept incoming
+Normally the machine that uses a device connects to the machine that
+has it, so the machine with the device has to accept incoming
 connections on TCP 3241. Often it cannot:
 
 * it is on a mobile (4G/5G) connection, where the provider shares one public
@@ -9,7 +9,7 @@ connections on TCP 3241. Often it cannot:
 * it is behind a router you cannot set a port forward on;
 * you would rather not open a port at that site at all.
 
-With **reverse connect** the machine with the device connects out instead.
+With reverse connect the machine with the device connects out instead.
 It keeps a couple of connections open to the other machine, and the other
 machine uses those connections exactly as if it had connected itself. Only
 the machine that uses the device needs to be reachable: usually your home or
@@ -33,14 +33,14 @@ on the internet that finds the port is turned away during the TLS handshake.
 
 ## Setting it up
 
-On **home** (the machine that will use the device, and that the field site
+On home (the machine that will use the device, and that the field site
 can reach):
 
 ```
 sudo usbbridge pair-code
 ```
 
-On the **field site** (the machine with the device), pair towards home with
+On the field site (the machine with the device), pair towards home with
 `--reverse`, and share the device:
 
 ```
@@ -48,7 +48,7 @@ sudo usbbridge pair home.example.org 7KQD-9MXA-3TRW --reverse
 sudo usbbridge share 10c4:ea60
 ```
 
-Back on **home**, use it as usual (the field site shows as a peer with no
+Back on home, use it as usual (the field site shows as a peer with no
 address, "connects to us"):
 
 ```
@@ -84,7 +84,7 @@ no longer list or attach this machine's devices.
 
 Normally pairing does not let the node that issued the code use the other
 node's devices (see [Security](security.md)). Reverse connect is a request
-to do exactly that, so it also marks the peer as **trusted** on the machine
+to do exactly that, so it also marks the peer as trusted on the machine
 with the device: the peer may use every share there that has no allow list.
 To limit it, share with `--allow`. `reverse PEER off` keeps the trust;
 `unpair` removes it.
@@ -113,7 +113,7 @@ up to 30 seconds between tries.
 
 The connections use the same keepalive and [link timeout](configuration.md)
 as normal connections, so a mobile link that stalls for a minute does not
-drop the device. In the lab a 60 second outage left the device attached and
+drop the device. In testing, a 60 second outage left the device attached and
 working afterwards. When a connection does die, the field site opens a new
 one and the device is attached again by itself, as after any other outage.
 

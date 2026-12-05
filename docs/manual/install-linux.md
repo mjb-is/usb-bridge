@@ -10,7 +10,7 @@ usb-bridge needs two kernel modules: `usbip-host` (to share) and `vhci-hcd`
 
 | Distribution | Package with the modules |
 |---|---|
-| Debian 12 / 13 | the standard kernel (`linux-image-amd64` / `-arm64`). The `-cloud` kernels used by cloud images do **not** have them |
+| Debian 12 / 13 | the standard kernel (`linux-image-amd64` / `-arm64`). The `-cloud` kernels used by cloud images do not have them |
 | Ubuntu, Linux Mint | `linux-modules-extra-$(uname -r)` (installed by default on desktop systems) |
 | Fedora | `kernel-modules-extra` (`sudo dnf install kernel-modules-extra`, then reboot if the kernel was updated) |
 | Raspberry Pi OS (bookworm, trixie) | the default kernel |
@@ -24,7 +24,9 @@ sudo modprobe usbip-host && sudo modprobe vhci-hcd && echo OK
 
 ## 2. Install from a package (recommended)
 
-The releases page has packages for x86-64 (`amd64` / `x86_64`) and arm64
+The project's releases page has packages (until a release is published, build
+them with `scripts/packages.sh VERSION`, which needs
+[nfpm](https://nfpm.goreleaser.com)) for x86-64 (`amd64` / `x86_64`) and arm64
 (`arm64` / `aarch64`, including Raspberry Pi OS 64-bit):
 
 | Distribution | Install | Update | Remove |
@@ -46,7 +48,7 @@ The package:
 * installs `/etc/default/usb-bridge` for daemon options. It is a
   configuration file: your changes are kept on updates.
 
-**Web page** on a machine with no screen: edit `/etc/default/usb-bridge`,
+Web page on a machine with no screen: edit `/etc/default/usb-bridge`,
 remove the `#` in front of `USBBRIDGE_OPTS` and set who may open it, for
 example `USBBRIDGE_OPTS=--web :8443 --web-allow 192.168.1.0/24`, then
 `sudo systemctl restart usb-bridge`. See [Headless installs](headless.md).
@@ -87,7 +89,7 @@ On a machine with no screen add `--web` for the web page (HTTPS on port
 State (node key, config, pairings) lives in `/var/lib/usb-bridge`, readable
 by root only.
 
-The service runs as **root**: binding devices to the USB/IP drivers and
+The service runs as root: binding devices to the USB/IP drivers and
 handing sockets to the kernel are root-only sysfs operations. The unit locks
 everything else down (read-only system, no access to home directories,
 private /tmp, no new privileges, only the network families it needs). The
@@ -96,7 +98,7 @@ its control socket.
 
 ## 3. Firewall
 
-The node that **shares** must accept TCP **3241** from the nodes that attach.
+The node that shares must accept TCP 3241 from the nodes that attach.
 For example with ufw: `sudo ufw allow 3241/tcp`. A node that only attaches
 needs no inbound port.
 

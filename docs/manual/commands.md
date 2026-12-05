@@ -4,7 +4,7 @@
 usbbridge [--dir DIR] <command> [arguments]
 ```
 
-All commands except `daemon`, `service` and `version` talk to the running
+All commands except `daemon`, `service`, `discover`, `web`, `help` and `version` talk to the running
 daemon through its control socket, so the daemon must be running. They need
 root / Administrator, or membership of the `usb-bridge` group on Linux.
 
@@ -35,6 +35,7 @@ Runs the node in the foreground. Normally started by the service.
 | `--link-timeout SECONDS` | How long a stalled link is kept before reconnecting (20 to 900, default 120). Saved. |
 | `--debug` | More detailed log (including each refused connection). |
 | `--no-mdns` | Do not answer `discover` (mDNS) questions about this node. |
+| `--no-share` | Do not share this computer's devices, and give back any shared before. The Windows setup program sets it when sharing is not chosen. |
 | `--paired-only on\|off` | `on` (the default): only paired keys finish the TLS handshake, new keys only while a pairing code is active. `off`: any key does and unpaired ones are refused afterwards. Saved, so a service started with it sets it again at every start. See `paired-only` below. |
 | `--web ADDR` | Also serve the web interface (the desktop app's screens in a browser) on this address, for example `:8443`. HTTPS and a password by default. See [Headless installs](headless.md). Not saved. |
 | `--web-allow LIST` | Who may reach the web interface besides this machine (loopback): addresses and ranges such as `192.168.1.0/24,10.0.0.5`, or `any`. Everything else gets "forbidden". Default: loopback only. |
@@ -103,12 +104,12 @@ shared, and who is using it.
 
 ### `share DEVICE [--allow PEER,PEER...]`
 
-Shares a device. Without `--allow` it is usable by every **trusted** peer
+Shares a device. Without `--allow` it is usable by every trusted peer
 (nodes that paired using a code from this machine). With `--allow`, only the
 named peers (trusted or not). Running `share` again on a shared device
 replaces its allow list.
 
-A device without a serial number is shared by **port** (busid), so plugging
+A device without a serial number is shared by port (busid), so plugging
 an identical device into another port does not share it too.
 
 ### `unshare DEVICE`
@@ -130,7 +131,7 @@ when the code is used, expires or is burned by wrong guesses.
 Pairs with the node at `HOST` using a code it issued. The other node will
 trust this one. Spaces, dashes and letter case in the code do not matter.
 
-With `--reverse` (run on the machine **with** the device, when it cannot
+With `--reverse` (run on the machine with the device, when it cannot
 accept connections): this node also keeps connections open to `HOST`, so
 `HOST` can use the devices shared here, and trusts it. See
 [Reverse connect](reverse-connect.md).
@@ -192,3 +193,7 @@ and how many connections were refused. See
 ### `version`
 
 Prints the version.
+
+### `help`
+
+Prints the command summary (also `--help` and `-h`).

@@ -11,7 +11,7 @@ running on each machine:
 
 ```
 $ sudo usbbridge status
-Node:       loft-pi (version 0.1.0)
+Node:       loft-pi (version <version>)
 Key:        a63d-6d33-6ab6-1837
 Listening:  [::]:3241
 Can share:  true  Can attach:  true
@@ -58,8 +58,12 @@ Paired with loft-pi.
 ```
 
 Use a name or address homeserver can reach; add `:PORT` if loft-pi does not
-listen on the default 3241. Pairing gives **homeserver access to loft-pi's
-shares**, not the other way round (see [Security](security.md)).
+listen on the default 3241. Pairing gives homeserver access to loft-pi's
+shares, not the other way round (see [Security](security.md)).
+
+homeserver must be able to reach loft-pi on TCP 3241, so open that port in
+loft-pi's firewall if it has one. If loft-pi cannot accept connections at
+all (4G, no port forward), use [reverse connect](reverse-connect.md).
 
 ## 4. Attach (on homeserver)
 

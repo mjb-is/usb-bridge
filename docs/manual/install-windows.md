@@ -8,7 +8,7 @@ files are checked, but it has not been run on ARM64 hardware yet.)
 
 There are two files for each architecture (`x64` or `arm64` in the name):
 
-* **`usb-bridge-setup-<version>-x64.exe`** (use this one): installs, in
+* `usb-bridge-setup-<version>-x64.exe` (use this one) installs, in
   this order:
   1. the USB/IP client driver [usbip-win2](https://github.com/vadimgrn/usbip-win2)
      0.9.8.1 if it is missing (needed to use devices from other machines;
@@ -18,7 +18,7 @@ There are two files for each architecture (`x64` or `arm64` in the name):
      "Share this computer's USB devices" is ticked (needed to share
      devices plugged into this computer; its own signed MSI);
   3. the usb-bridge installer below.
-* **`usb-bridge-<version>-x64.msi`**: usb-bridge alone, for machines that
+* `usb-bridge-<version>-x64.msi` installs usb-bridge alone, for machines that
   already have the drivers or are managed with MSI tools. (usbip-win2
   cannot be installed from inside an MSI: its Visual C++ runtime installer
   refuses to run while another installation is in progress. That is why
@@ -42,10 +42,10 @@ installed either way. The choice is kept on updates.
 
 The usb-bridge installer installs:
 
-* the **usb-bridge service** (LocalSystem, starts automatically, restarts
+* the usb-bridge service (LocalSystem, starts automatically, restarts
   after failures), with the `usbbridge` command on the system PATH,
-* the **desktop app** with a Start menu entry "usb-bridge",
-* a **Windows Firewall rule** for TCP 3241 (an option): needed when this
+* the desktop app with a Start menu entry "usb-bridge",
+* a Windows Firewall rule for TCP 3241 (an option): needed when this
   computer shares devices or accepts reverse connections,
 * a Windows Firewall rule that blocks inbound TCP 3240 (an option):
   usbipd-win listens on 3240 on every network interface, and its installer
@@ -56,8 +56,10 @@ The usb-bridge installer installs:
   where usbipd-win was there already (probably for WSL, which reaches it
   over the network: the block would stop `usbipd attach --wsl`). The
   choice is kept on updates,
-* optionally the **web page** (HTTPS) on a port and for the addresses you
-  choose: password `admin` until changed on the page.
+* optionally the web page (HTTPS) on a port and for the addresses you
+  choose (default port 8443, default address list `any`). The password is
+  `admin` until changed on the page, and pairing and sharing from the page
+  stay off until then.
 
 ![Installer options](../images/msi-options.png)
 
@@ -118,7 +120,7 @@ needed before its service can start).
 
 ### Licences and signing
 
-usb-bridge is GPL-3.0. The setup program carries the unmodified, signed
+usb-bridge is GPL-3.0-or-later. The setup program carries the unmodified, signed
 installers of usbip-win2 (BSD-2-Clause) and usbipd-win (GPL-3.0-only),
 checked against the SHA-256 digests GitHub publishes for them. Both are
 separate programs that usb-bridge runs as commands, not linked into it.
@@ -143,8 +145,8 @@ usb-bridge uses two existing open source projects for the kernel side:
 
 | To... | Install | Notes |
 |---|---|---|
-| **use** devices from other machines | [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases) | drivers are properly signed: no test-signing mode, Secure Boot stays on |
-| **share** this machine's devices | [usbipd-win](https://github.com/dorssel/usbipd-win/releases) | also used by WSL |
+| use devices from other machines | [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases) | drivers are properly signed: no test-signing mode, Secure Boot stays on |
+| share this machine's devices | [usbipd-win](https://github.com/dorssel/usbipd-win/releases) | also used by WSL |
 
 Install whichever you need (or both). usbip-win2 restarts USB 3 hubs during
 installation, so USB devices pause for a moment.
@@ -152,14 +154,14 @@ installation, so USB devices pause for a moment.
 ### 2. Install usb-bridge
 
 Unzip the release, copy `usbbridge.exe` to `C:\Program Files\usb-bridge\`,
-then from an **Administrator** prompt:
+then from an Administrator prompt:
 
 ```
 "C:\Program Files\usb-bridge\usbbridge.exe" service install
 ```
 
 This installs and starts the `usb-bridge` service (automatic start, restarts
-after failures). It runs as **LocalSystem**, the standard account for
+after failures). It runs as LocalSystem, the standard account for
 services that drive device drivers: it runs usbipd-win and usbip-win2
 commands, which need Administrator rights. The desktop app asks for
 Administrator rights when it starts, to reach the service's control socket. State lives in `C:\ProgramData\usb-bridge`, accessible to
@@ -169,9 +171,9 @@ Run `usbbridge` commands from an Administrator prompt.
 
 ### 3. Firewall
 
-* If this machine **shares** devices, allow inbound TCP **3241**:
+* If this machine shares devices, or accepts reverse connections, allow inbound TCP 3241:
   `New-NetFirewallRule -DisplayName "usb-bridge" -Direction Inbound -Protocol TCP -LocalPort 3241 -Action Allow`
-* **Block inbound TCP 3240.** usbipd-win listens on 3240 on every network
+* Block inbound TCP 3240. usbipd-win listens on 3240 on every network
   interface, so anything you share is also reachable there as plain,
   unauthenticated USB/IP. usb-bridge only uses 3240 on 127.0.0.1:
   `New-NetFirewallRule -DisplayName "block plain USB/IP" -Direction Inbound -Protocol TCP -LocalPort 3240 -Action Block`

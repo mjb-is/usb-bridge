@@ -11,7 +11,7 @@ It also works the other way round: Home Assistant can share its own USB
 devices with other machines.
 
 Because the device is reached over the network, a Home Assistant VM no longer
-needs USB passthrough, so it can be moved between Proxmox hosts.
+needs USB passthrough, so it can be moved between virtualisation hosts.
 
 The app's page in the sidebar is the same as the [desktop app](gui.md):
 
@@ -19,8 +19,10 @@ The app's page in the sidebar is the same as the [desktop app](gui.md):
 
 ## Installing
 
-The app lives in its own repository, `usb-bridge-ha`. Until it is published,
-install it as a local app: copy the `usb-bridge` folder of that repository to
+The app lives in its own repository, `usb-bridge-ha`. It is not yet published
+as ready-made images, so install it as a local app. First build the
+`usbbridge` binaries for amd64 and arm64 (see the repository's README for
+where they go). Then copy the `usb-bridge` folder of that repository to
 `/local_apps/usb_bridge` on Home Assistant (with the Samba or Terminal & SSH
 app), then Settings > Apps > App store > ⋮ > Check for updates, and install
 **usb-bridge**. Start it and turn on **Show in sidebar**.
@@ -87,6 +89,9 @@ logs users in; the app refuses the page from anywhere else.
 
 ## Things to know
 
+* Besides this app, an ESP32 board can publish its own status to Home
+  Assistant over MQTT. That is a separate feature of the board, described in
+  the [ESP32 guide](../../firmware/esp32/README.md#using-the-mosquitto-broker-app-in-home-assistant-alongside-zigbee2mqtt).
 * Stopping or updating the app detaches its devices until it starts again,
   so Zigbee2MQTT or ZHA see the stick disappear for a few seconds and
   reconnect. The app starts before Home Assistant itself when the machine

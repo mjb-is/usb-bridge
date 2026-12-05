@@ -1,7 +1,7 @@
 # Control API
 
-The daemon serves a small HTTP/1.1 API with JSON bodies on its **control
-socket**, a local Unix domain socket (on Windows too):
+The daemon serves a small HTTP/1.1 API with JSON bodies on its control
+socket, a local Unix domain socket (on Windows too):
 
 * Linux: `/run/usb-bridge/ctl.sock` (root and the `usb-bridge` group)
 * Windows: `C:\ProgramData\usb-bridge\ctl.sock` (Administrators, SYSTEM)
@@ -13,7 +13,7 @@ and the GUI are all clients of it. The host name in the URL is ignored.
 curl --unix-socket /run/usb-bridge/ctl.sock http://usbbridge/status
 ```
 
-**Errors:** status 400 with `{"error": "message"}`. **Success** without a
+Errors: status 400 with `{"error": "message"}`. Success without a
 body returns `{"ok": true}`. Request bodies reject unknown fields.
 
 > The API is stable within a minor version from 1.0; before 1.0 it may change.

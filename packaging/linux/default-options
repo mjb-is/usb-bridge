@@ -1,4 +1,4 @@
-# Options for the usb-bridge daemon (usbbridge daemon --help lists them all).
+# Options for the usb-bridge daemon (usbbridge help lists them all).
 # After a change: sudo systemctl restart usb-bridge
 #
 # Web page for a machine with no screen (HTTPS on port 8443, password admin
