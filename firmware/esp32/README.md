@@ -88,7 +88,10 @@ by itself.
 
 Why it helps: fewer round trips per byte (one write instead of a USB/IP
 URB exchange), no 2 KiB `cdc_acm` window, and the adapter's own polling
-stays on the ESP. Tested with the test devices (CDC ACM); the CP210x, CH34x
+stays on the ESP. Measured on the board over Wi-Fi with the test devices:
+91 to 103 KiB/s streaming in serial mode against 36 KiB/s over USB/IP at
+the same time; the time for one short message and its answer is the same
+(16 to 18 ms median, the Wi-Fi round trip). Tested with the test devices (CDC ACM); the CP210x, CH34x
 and FTDI code follows the Linux drivers and is untested on hardware until
 a real stick is plugged in. The protocol is in [PROTOCOL.md](PROTOCOL.md)
 section 7.
