@@ -1,8 +1,8 @@
 # Testing
 
 This page records what is tested and how. Live tests ran on virtual machines
-and a few real machines, for example a Raspberry Pi 5 reaching a server over
-4G with WireGuard. Test scripts are in `test/lab`. Results come from the
+and a few real machines, for example a Linux machine on another site reaching a
+server over 4G with WireGuard. Test scripts are in `test/lab`. Results come from the
 development builds. Nothing here is a guarantee for your setup: if something
 fails for you, see [Troubleshooting](manual/troubleshooting.md) and open an
 issue.
@@ -54,7 +54,7 @@ Unit and in-process tests cover:
 | Linux → Windows | stick, after server restart | Windows reattached by itself |
 | Linux → Windows | virtual FTDI serial | COM port appears, but data shows FTDI status bytes every 62 bytes. Identical with stock `usbipd` + usbip-win2 and no usb-bridge, so it is QEMU's FTDI emulation with the Windows FTDI driver, not usb-bridge |
 | Windows (usbipd-win 5.3.0) → Linux | virtual stick | integrity match (write 6.7 MB/s) |
-| Raspberry Pi 5 over 4G with WireGuard → Linux server | real Sonoff ZBDongle-P (CC2652P, Z-Stack 2.7.1) | read-only SYS_VERSION and 100 × SYS_PING: no loss, RTT median 51 ms (5 ms local) |
+| Linux machine on another site, over 4G with WireGuard → Linux server | real Sonoff ZBDongle-P (CC2652P, Z-Stack 2.7.1) | read-only SYS_VERSION and 100 × SYS_PING: no loss, RTT median 51 ms (5 ms local) |
 | same, 75 s silent link drop | real dongle | both ends tore down, dongle freed on the server, reattached 2 s after the link returned, 50/50 pings |
 | same, 30 minute soak (link timeout 120 s), port held open, SYS_PING every second | real dongle | 1,429 answered, 34 lost, all 34 inside 6 real 4G outages of 48 to 64 s (logged independently by a TCP probe); the serial port never vanished and the attachment was never dropped |
 | Linux over 4G → Windows Server 2022 | real dongle | device enumerated on Windows with its real name; no COM port because Windows Server has no CP210x driver and Windows Update offered none (install the Silicon Labs VCP driver on Windows) |
