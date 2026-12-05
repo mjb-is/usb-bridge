@@ -1,8 +1,9 @@
 name: ci
 on:
   push:
-    branches: [main, esp32-firmware, headless-web]
+    branches: [main, esp32-firmware, headless-web, go-overnight]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -27,6 +28,7 @@ jobs:
           GOOS=linux GOARCH=amd64 go build -o dist/usbbridge-linux-amd64 ./cmd/usbbridge
           GOOS=linux GOARCH=arm64 go build -o dist/usbbridge-linux-arm64 ./cmd/usbbridge
           GOOS=windows GOARCH=amd64 go build -o dist/usbbridge-windows-amd64.exe ./cmd/usbbridge
+          GOOS=windows GOARCH=arm64 go build -o dist/usbbridge-windows-arm64.exe ./cmd/usbbridge
       - uses: actions/upload-artifact@v4
         with:
           name: binaries
@@ -46,8 +48,87 @@ jobs:
           test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
           go vet -tags desktop,production,webkit2_41 .
       - name: build Linux and Windows
-        run: bash gui/build.sh all ci
+        run: |
+          bash gui/build.sh all ci
+          GUI_ARCH=arm64 bash gui/build.sh windows ci
+          mv dist/usbbridge-gui.exe dist/usbbridge-gui-arm64.exe
+          bash gui/build.sh windows ci
       - uses: actions/upload-artifact@v4
         with:
           name: gui
           path: dist/
+  packages:
+    # .deb, .rpm and Arch packages for amd64 and arm64 (nfpm), with a quick
+    # install, upgrade and removal check of the amd64 .deb on the runner.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: nfpm
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
+      - name: build packages
+        run: bash scripts/packages.sh "0.0.0-ci.${{ github.run_number }}"
+      - name: install, upgrade and remove the .deb
+        run: |
+          deb=$(ls dist/packages/usb-bridge_*_amd64.deb)
+          sudo apt-get install -y "./$deb"
+          systemctl is-active usb-bridge
+          sudo usbbridge status
+          sudo apt-get install -y --reinstall "./$deb"
+          sudo apt-get purge -y usb-bridge
+          test ! -e /usr/bin/usbbridge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/packages/
+  msi:
+    # Windows installers for x64 and ARM64 (WiX 3.14, preinstalled on the
+    # windows-2022 image; the WIX variable points at it). The usbip-win2 and
+    # usbipd-win installers they carry are downloaded and checked against
+    # their pinned SHA-256 by build-msi.ps1. The ARM64 files are built and
+    # checked here (machine types, MSI platform) but not run: no ARM64 runner.
+    runs-on: windows-2022
+    strategy:
+      matrix:
+        include:
+          - goarch: amd64
+            arch: x64
+            machine: '0x8664'
+          - goarch: arm64
+            arch: arm64
+            machine: '0xAA64'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Windows binaries
+        shell: bash
+        run: bash scripts/windows-bin.sh "0.0.0-ci.${{ github.run_number }}" ${{ matrix.goarch }}
+      - name: MSI and setup program
+        shell: pwsh
+        run: packaging/windows/build-msi.ps1 -Version "0.0.0-ci.${{ github.run_number }}" -Arch ${{ matrix.arch }} -BinDir dist/windows-${{ matrix.goarch }} -Wix "$env:WIX\bin"
+      - name: Check architecture
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem dist/windows-${{ matrix.goarch }}/usbbridge*.exe) {
+            $b = [IO.File]::ReadAllBytes($f.FullName)
+            $m = '0x{0:X4}' -f [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 0x3C) + 4)
+            "$($f.Name) machine $m"
+            if ($m -ne '${{ matrix.machine }}') { throw "$($f.Name) is $m, expected ${{ matrix.machine }}" }
+          }
+          $msi = Get-ChildItem dist/usb-bridge-*-${{ matrix.arch }}.msi
+          $i = New-Object -ComObject WindowsInstaller.Installer
+          $db = $i.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $i, @($msi.FullName, 0))
+          $si = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db, @(0))
+          $t = $si.GetType().InvokeMember('Property', 'GetProperty', $null, $si, @(7))
+          "$($msi.Name) platform $t"
+          if ($t -notlike '${{ matrix.arch }};*') { throw "MSI platform $t" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers-${{ matrix.arch }}
+          path: |
+            dist/*.msi
+            dist/usb-bridge-setup-*.exe

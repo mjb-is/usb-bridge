@@ -29,6 +29,27 @@ type StatusReply struct {
 	Links       []LinkStatus       `json:"links"`
 	CanShare    bool               `json:"can_share"`
 	CanAttach   bool               `json:"can_attach"`
+	// ShareNote and AttachNote say why sharing or using devices is not
+	// possible right now and what to add (empty when it is possible).
+	ShareNote  string `json:"share_note,omitempty"`
+	AttachNote string `json:"attach_note,omitempty"`
+	// PairedOnly: the listener finishes TLS handshakes only for paired keys,
+	// and for new keys only while a pairing code is active.
+	PairedOnly bool `json:"paired_only"`
+	// PairingUntil is set while a pairing code is active (the pairing window).
+	PairingUntil *time.Time `json:"pairing_until,omitempty"`
+	// Refused counts connections refused because their key is not paired
+	// (since the daemon started); Dropped counts those closed before TLS
+	// because their address kept doing it; Blocked is how many addresses
+	// are being dropped now.
+	Refused uint64 `json:"refused"`
+	Dropped uint64 `json:"dropped"`
+	Blocked int    `json:"blocked"`
+}
+
+// SettingsReq is POST /settings. Unset fields are left as they are.
+type SettingsReq struct {
+	PairedOnly *bool `json:"paired_only,omitempty"`
 }
 
 // LocalDevice is GET /local.
@@ -103,15 +124,35 @@ func (d *Daemon) Handler() http.Handler {
 	}
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := d.Store.Get()
-		ok(w, nil, StatusReply{
+		st := StatusReply{
 			Name: cfg.Name, Fingerprint: d.ID.FP, Listen: d.Addr(), Version: Version,
 			Shares: cfg.Shares, Peers: cfg.Peers, Attachments: d.Attachments(), Sessions: d.Sessions(), Links: d.Links(),
-			CanShare: d.Host != nil, CanAttach: d.Client != nil,
-		})
+			ShareNote: d.ShareMissing(), AttachNote: d.AttachMissing(), PairedOnly: cfg.PairedOnlyOn(),
+		}
+		st.CanShare, st.CanAttach = st.ShareNote == "", st.AttachNote == ""
+		if open, until := d.PairingOpen(); open {
+			st.PairingUntil = &until
+		}
+		st.Refused, st.Dropped, st.Blocked = d.ref.counts()
+		ok(w, nil, st)
+	})
+	mux.HandleFunc("POST /settings", func(w http.ResponseWriter, r *http.Request) {
+		var q SettingsReq
+		if err := decode(r, &q); err != nil {
+			ok(w, err, nil)
+			return
+		}
+		if q.PairedOnly != nil {
+			if err := d.SetPairedOnly(*q.PairedOnly); err != nil {
+				ok(w, err, nil)
+				return
+			}
+		}
+		ok(w, nil, nil)
 	})
 	mux.HandleFunc("GET /local", func(w http.ResponseWriter, r *http.Request) {
-		if d.Host == nil {
-			ok(w, errors.New("listing local devices is not supported on this platform"), nil)
+		if m := d.ShareMissing(); m != "" {
+			ok(w, errors.New(m), nil)
 			return
 		}
 		devs, err := d.Host.Devices()

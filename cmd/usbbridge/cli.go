@@ -37,7 +37,16 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		fmt.Fprintf(tw, "Node:\t%s (version %s)\n", s.Name, s.Version)
 		fmt.Fprintf(tw, "Key:\t%s\n", identity.ShortFP(s.Fingerprint))
 		fmt.Fprintf(tw, "Listening:\t%s\n", s.Listen)
+		fmt.Fprintf(tw, "Accepts:\t%s\n", view.AcceptText(s.PairedOnly, s.PairingUntil))
+		if s.Refused > 0 || s.Blocked > 0 {
+			fmt.Fprintf(tw, "Refused:\t%d unpaired connection(s), %d dropped early, %d address(es) blocked now\n", s.Refused, s.Dropped, s.Blocked)
+		}
 		fmt.Fprintf(tw, "Can share:\t%v\tCan attach:\t%v\n", s.CanShare, s.CanAttach)
+		for _, n := range []string{s.ShareNote, s.AttachNote} {
+			if n != "" {
+				fmt.Fprintf(tw, "Note: %s\n", n)
+			}
+		}
 		fmt.Fprintf(tw, "\nPeers (%d):\n", len(s.Peers))
 		for _, pr := range s.Peers {
 			addr := pr.Addr
@@ -158,6 +167,26 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 			fmt.Printf("Reverse connect to %s is on: %s can use this node's shared devices.\n", args[0], args[0])
 		} else {
 			fmt.Printf("Reverse connect to %s is off.\n", args[0])
+		}
+	case "paired-only":
+		if err := need(args, 1, "on|off"); err != nil {
+			return err
+		}
+		var on bool
+		switch strings.ToLower(args[0]) {
+		case "on":
+			on = true
+		case "off":
+		default:
+			return fmt.Errorf("expected on or off, not %q", args[0])
+		}
+		if err := c.SetPairedOnly(on); err != nil {
+			return err
+		}
+		if on {
+			fmt.Println("Paired only is on: only paired machines can connect; new machines can pair while a pairing code is shown.")
+		} else {
+			fmt.Println("Paired only is off: any machine can connect; unpaired ones are refused after the encrypted connection is set up.")
 		}
 	case "unpair":
 		if err := need(args, 1, "PEER"); err != nil {

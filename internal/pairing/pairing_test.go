@@ -93,6 +93,38 @@ func TestCodesPerSourceLimit(t *testing.T) {
 	}
 }
 
+// The pairing window (Active) opens with a code and closes when the code is
+// used, expires or is burned.
+func TestCodesActiveWindow(t *testing.T) {
+	now := time.Unix(1000, 0)
+	c := NewCodes()
+	c.now = func() time.Time { return now }
+	if on, _ := c.Active(); on {
+		t.Fatal("active with no code")
+	}
+	code, exp, _ := c.Issue()
+	if on, until := c.Active(); !on || !until.Equal(exp) {
+		t.Fatalf("not active after Issue: %v %v", on, until)
+	}
+	c.Check("ip", ClientProof(code, "s", "c"), "s", "c")
+	if on, _ := c.Active(); on {
+		t.Fatal("still active after the code was used")
+	}
+	c.Issue()
+	now = now.Add(Lifetime + time.Second)
+	if on, _ := c.Active(); on {
+		t.Fatal("still active after expiry")
+	}
+	now = time.Unix(5000, 0)
+	c.Issue()
+	for i := 0; i < MaxFailures; i++ {
+		c.Check(string(rune('a'+i)), "wrong", "s", "c")
+	}
+	if on, _ := c.Active(); on {
+		t.Fatal("still active after the code was burned")
+	}
+}
+
 func TestCodesBurnAfterFailures(t *testing.T) {
 	c := NewCodes()
 	code, _, _ := c.Issue()

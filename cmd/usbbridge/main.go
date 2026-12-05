@@ -4,7 +4,10 @@ package main
 
 import (
 	"context"
+	"crypto"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -35,9 +38,12 @@ Usage: usbbridge [--dir DIR] <command> [arguments]
 
 Run on every machine:
   daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug]
-         [--web ADDR [--web-allow IP,..]] [--no-mdns]
+         [--paired-only on|off] [--no-mdns]
+         [--web ADDR [--web-allow IP,CIDR,..|any] [--web-login on|off|auto]
+          [--web-tls on|off|auto] [--web-cert FILE --web-key FILE]]
                                run the node (normally started as a service);
-                               --web also serves the web interface
+                               --web also serves the web interface (HTTPS
+                               and a password by default)
   status                       this node, its peers, shares and attachments
   discover [--seconds N]       usb-bridge nodes on the local network (mDNS),
                                including ESP32 boards
@@ -67,9 +73,14 @@ on a mobile network), pair from it instead and add --reverse:
 
 Other:
   unpair PEER                  forget a peer
-  service install|uninstall|start|stop
-                               Windows: run the daemon as a service
-                               (Linux: packaging/linux/usb-bridge.service)
+  paired-only on|off           on (default): only paired machines can connect,
+                               new ones only while a pairing code is shown
+  web reset-password           web page password back to the default (admin)
+  web set-password             set it from standard input (8 characters or more)
+  service install [DAEMON OPTIONS] | uninstall | start | stop
+                               Windows: run the daemon as a service, for
+                               example: service install --web :8443 --web-allow any
+                               (Linux: packaging/linux/install.sh)
   version                      print the version
 
 --dir DIR uses DIR for state and the control socket instead of the system
@@ -102,6 +113,8 @@ func main() {
 		err = serviceCommand(rest)
 	case "discover":
 		err = runDiscover(rest)
+	case "web":
+		err = webCommand(p, rest)
 	case "tui":
 		err = runTUI(p)
 	case "version", "--version", "-v":
@@ -134,11 +147,56 @@ func runDaemon(p paths.Paths, args []string) error {
 	name := fs.String("name", "", "node name on first run (default: host name)")
 	debug := fs.Bool("debug", false, "debug logging")
 	linkTimeout := fs.Int("link-timeout", 0, "seconds a stalled link is kept before reconnecting (default 120; saved)")
-	web := fs.String("web", "", "also serve the web interface on this address (for example 127.0.0.1:8099)")
-	webAllow := fs.String("web-allow", "", "comma separated addresses, besides loopback, allowed to use the web interface")
+	web := fs.String("web", "", "also serve the web interface on this address (for example :8443)")
+	webAllow := fs.String("web-allow", "", "comma separated addresses or ranges (CIDR), besides loopback, allowed to use the web interface; any for all")
+	webLogin := fs.String("web-login", "auto", "web page password: on, off, or auto (off only behind Home Assistant ingress)")
+	webTLS := fs.String("web-tls", "auto", "HTTPS for the web page: on, off, or auto (off only behind Home Assistant ingress)")
+	webCert := fs.String("web-cert", "", "certificate file (PEM) for the web page instead of the self-signed one")
+	webKey := fs.String("web-key", "", "key file (PEM) for --web-cert")
+	noShare := fs.Bool("no-share", false, "do not share this computer's devices (set by the Windows setup program when sharing is not chosen); devices shared before are given back")
+	pairedOnly := fs.String("paired-only", "", "on: only paired keys finish the connection, new keys only while a pairing code is active (default); off: any key (saved)")
 	noMDNS := fs.Bool("no-mdns", false, "do not announce this node on the local network (mDNS)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var pairedOnlyVal *bool
+	switch *pairedOnly {
+	case "":
+	case "on", "true", "yes":
+		v := true
+		pairedOnlyVal = &v
+	case "off", "false", "no":
+		v := false
+		pairedOnlyVal = &v
+	default:
+		return errors.New("--paired-only must be on or off")
+	}
+	allowList := strings.Split(*webAllow, ",")
+	ingress := ui.IngressOnly(allowList)
+	onOff := func(flag, v string) (bool, error) {
+		switch v {
+		case "on", "true", "yes":
+			return true, nil
+		case "off", "false", "no":
+			return false, nil
+		case "auto", "":
+			return !ingress, nil
+		}
+		return false, fmt.Errorf("--%s must be on, off or auto", flag)
+	}
+	useLogin, err := onOff("web-login", *webLogin)
+	if err != nil {
+		return err
+	}
+	useTLS, err := onOff("web-tls", *webTLS)
+	if err != nil {
+		return err
+	}
+	if (*webCert == "") != (*webKey == "") {
+		return errors.New("--web-cert and --web-key go together")
+	}
+	if *webCert != "" {
+		useTLS = true
 	}
 	level := slog.LevelInfo
 	if *debug {
@@ -183,6 +241,11 @@ func runDaemon(p paths.Paths, args []string) error {
 			return err
 		}
 	}
+	if pairedOnlyVal != nil {
+		if err := store.Update(func(c *config.Config) error { c.PairedOnly = pairedOnlyVal; return nil }); err != nil {
+			return err
+		}
+	}
 	wire.SetLinkTimeout(time.Duration(store.Get().LinkTimeoutSeconds()) * time.Second)
 	id, replaced, err := identity.LoadOrCreateReport(p.Dir, store.Get().Name)
 	if err != nil {
@@ -193,12 +256,16 @@ func runDaemon(p paths.Paths, args []string) error {
 			"fingerprint", identity.ShortFP(id.FP))
 	}
 	loadModules(log)
-	d := daemon.New(store, id, daemon.NewHostBackend(), daemon.NewClientBackend(), log)
-	if d.Host == nil {
-		log.Warn("sharing local devices is not available on this machine (see README for the driver it needs)")
+	host := daemon.NewHostBackend()
+	if *noShare {
+		host = daemon.SharingOff(host)
 	}
-	if d.Client == nil {
-		log.Warn("attaching remote devices is not available on this machine (see README for the driver it needs)")
+	d := daemon.New(store, id, host, daemon.NewClientBackend(), log)
+	if m := d.ShareMissing(); m != "" {
+		log.Warn("sharing local devices is not available now", "why", m)
+	}
+	if m := d.AttachMissing(); m != "" {
+		log.Warn("attaching remote devices is not available now", "why", m)
 	}
 	run := func(ctx context.Context) error {
 		ctl, err := paths.ListenControl(p)
@@ -214,8 +281,30 @@ func runDaemon(p paths.Paths, args []string) error {
 		if *web != "" {
 			app := ui.New(p.Socket)
 			app.NoDaemon = "The usb-bridge service is starting or has stopped. Check the log."
+			var tlsConf *tls.Config
+			switch {
+			case *webCert != "":
+				if tlsConf, err = ui.FileTLS(*webCert, *webKey); err != nil {
+					return err
+				}
+			case useTLS:
+				signer, _ := id.Cert.PrivateKey.(crypto.Signer)
+				var sum string
+				if tlsConf, sum, err = ui.SelfSignedTLS(signer, store.Get().Name); err != nil {
+					return fmt.Errorf("web interface certificate: %w", err)
+				}
+				log.Info("web interface certificate (self-signed, from the node key)", "sha256", sum)
+			}
+			if !useLogin {
+				if ingress {
+					log.Info("web interface without its own login: only Home Assistant ingress may reach it")
+				} else {
+					log.Warn("web interface WITHOUT a login: everyone allowed by --web-allow controls this node")
+				}
+			}
+			opts := ui.Options{Allow: allowList, Login: useLogin, Dir: p.Dir}
 			go func() {
-				if err := ui.Serve(ctx, *web, strings.Split(*webAllow, ","), app, log); err != nil {
+				if err := ui.Serve(ctx, *web, opts, tlsConf, app, log); err != nil {
 					log.Error("web interface", "err", err)
 				}
 			}()
@@ -301,4 +390,41 @@ func runDiscover(args []string) error {
 	}
 	fmt.Println("\nPair with one: usbbridge pair ADDRESS CODE (the code comes from that node).")
 	return nil
+}
+
+// webCommand manages the web page password from the machine itself (the
+// way back in when it is forgotten). It needs access to the state directory
+// (root on Linux, Administrator on Windows); a running daemon notices the
+// change and ends every web login.
+func webCommand(p paths.Paths, args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: usbbridge web reset-password | set-password (reads standard input)")
+	}
+	if _, err := os.Stat(p.Dir); err != nil {
+		return fmt.Errorf("state directory %s: %w (run as root or Administrator)", p.Dir, err)
+	}
+	switch args[0] {
+	case "reset-password":
+		if err := ui.ResetPassword(p.Dir); err != nil {
+			return err
+		}
+		fmt.Println("The web page password is the default again:", ui.DefaultPassword)
+		fmt.Println("Pairing and sharing from the web page stay off until it is changed.")
+		return nil
+	case "set-password":
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 1024))
+		if err != nil {
+			return err
+		}
+		pw := strings.TrimRight(string(b), "\r\n")
+		if pw == ui.DefaultPassword {
+			return errors.New("that is the default password: use reset-password for it")
+		}
+		if err := ui.SetPassword(p.Dir, pw); err != nil {
+			return err
+		}
+		fmt.Println("Web page password set.")
+		return nil
+	}
+	return fmt.Errorf("unknown web command %q", args[0])
 }

@@ -7,7 +7,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStartPre=-/sbin/modprobe -a usbip-host vhci-hcd
-ExecStart=/usr/bin/usbbridge daemon
+# Extra daemon options, for example the web page on a headless machine:
+#   USBBRIDGE_OPTS=--web :8443 --web-allow any
+# (install.sh --web writes this file).
+EnvironmentFile=-/etc/default/usb-bridge
+ExecStart=/usr/bin/usbbridge daemon $USBBRIDGE_OPTS
 Restart=on-failure
 RestartSec=3
 # The daemon needs root for sysfs writes to the USB/IP drivers.

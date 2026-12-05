@@ -126,6 +126,11 @@ func (c *Client) SetReverse(peer string, on bool) error {
 	return c.do("POST", "/reverse", daemon.ReverseReq{Name: peer, On: on}, nil)
 }
 
+// SetPairedOnly turns the paired only listener on or off.
+func (c *Client) SetPairedOnly(on bool) error {
+	return c.do("POST", "/settings", daemon.SettingsReq{PairedOnly: &on}, nil)
+}
+
 // Unpair forgets a peer.
 func (c *Client) Unpair(name string) error {
 	return c.do("POST", "/unpair", daemon.NameReq{Name: name}, nil)

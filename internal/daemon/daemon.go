@@ -46,6 +46,8 @@ type Daemon struct {
 	Log    *slog.Logger
 
 	codes    *pairing.Codes
+	ref      *refusals
+	warns    limitedLog
 	preAuth  chan struct{}
 	sessSlot chan struct{}
 
@@ -79,6 +81,7 @@ func New(store *config.Store, id *identity.Identity, host HostBackend, client Cl
 	return &Daemon{
 		Store: store, ID: id, Host: host, Client: client, Log: log,
 		codes:    pairing.NewCodes(),
+		ref:      newRefusals(),
 		preAuth:  make(chan struct{}, maxPreAuth),
 		sessSlot: make(chan struct{}, maxSessions),
 		bound:    map[string]bool{},
@@ -111,15 +114,26 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.ln = ln
 	d.runCtx = ctx
 	d.mu.Unlock()
-	d.Log.Info("listening", "addr", ln.Addr().String(), "name", cfg.Name, "fingerprint", identity.ShortFP(d.ID.FP), "version", Version)
+	d.Log.Info("listening", "addr", ln.Addr().String(), "name", cfg.Name, "fingerprint", identity.ShortFP(d.ID.FP),
+		"version", Version, "paired_only", cfg.PairedOnlyOn())
 
 	go d.reconcileLoop(ctx)
 	d.syncAttachments()
 	d.syncOffers()
 
 	go func() {
-		<-ctx.Done()
-		ln.Close()
+		t := time.NewTicker(10 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				ln.Close()
+				d.ref.flush(d.Log, true)
+				return
+			case <-t.C:
+				d.ref.flush(d.Log, false)
+			}
+		}
 	}()
 	tcfg := wire.ServerTLS(d.ID)
 	for {
@@ -127,6 +141,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		if err != nil {
 			if ctx.Err() != nil {
 				d.stopAll()
+				d.releaseBound()
 				return nil
 			}
 			if errors.Is(err, net.ErrClosed) {
@@ -137,14 +152,93 @@ func (d *Daemon) Run(ctx context.Context) error {
 			continue
 		}
 		ip := remoteIP(c)
+		if d.ref.blocked(ip) {
+			// This address kept presenting unknown keys: drop it before any
+			// TLS work. Counted and summarised in the log, not logged per
+			// connection.
+			c.Close()
+			continue
+		}
 		if !d.takePreAuth(ip) {
 			d.Log.Debug("too many unauthenticated connections, refusing", "remote", c.RemoteAddr().String())
 			c.Close()
 			continue
 		}
 		wire.TuneAccepted(c)
-		go d.serveConn(ctx, tls.Server(c, tcfg), ip)
+		go d.serveConn(ctx, tls.Server(c, wire.ServerTLSGated(tcfg, d.gate(ip))), ip)
 	}
+}
+
+// gate decides, during the TLS handshake, whether the client key may finish
+// it: always when paired only mode is off; otherwise for paired keys, and for
+// any key while a pairing code is active.
+func (d *Daemon) gate(ip string) func(fp string) error {
+	return func(fp string) error {
+		if d.Store.KeyAllowed(fp) {
+			return nil
+		}
+		if open, _ := d.codes.Active(); open {
+			return nil
+		}
+		d.ref.refused(ip)
+		d.Log.Debug("handshake refused: key not paired and no pairing code active", "remote", ip, "fingerprint", identity.ShortFP(fp))
+		return errNotPaired
+	}
+}
+
+// PairingOpen reports whether a pairing code is active, and until when.
+func (d *Daemon) PairingOpen() (bool, time.Time) { return d.codes.Active() }
+
+// ShareMissing returns "" when this node can share its devices now, otherwise
+// why not and what to add.
+func (d *Daemon) ShareMissing() string {
+	if d.Host == nil {
+		return "Sharing is not supported on this platform."
+	}
+	return missingOf(d.Host)
+}
+
+// AttachMissing returns "" when this node can use devices from other nodes
+// now, otherwise why not and what to add.
+func (d *Daemon) AttachMissing() string {
+	if d.Client == nil {
+		return "Using devices from other machines is not supported on this platform."
+	}
+	return missingOf(d.Client)
+}
+
+// releaseBound gives back every device this daemon bound for export, for host
+// backends that ask for it when the daemon stops (see ReleaseOnStop).
+func (d *Daemon) releaseBound() {
+	r, ok := d.Host.(ReleaseOnStop)
+	if !ok || !r.ReleaseOnStop() {
+		return
+	}
+	d.shareMu.Lock()
+	defer d.shareMu.Unlock()
+	// The service manager waits only so long for a stop: give up after 10 s.
+	deadline := time.Now().Add(10 * time.Second)
+	for busid := range d.bound {
+		if time.Now().After(deadline) {
+			d.Log.Warn("stopping: not all devices given back in time", "left", len(d.bound))
+			return
+		}
+		if err := d.Host.Release(busid); err != nil {
+			d.Log.Warn("could not release device at stop", "busid", busid, "err", err)
+			continue
+		}
+		delete(d.bound, busid)
+	}
+}
+
+// SetPairedOnly turns the paired only listener on or off (saved). It applies
+// to the next handshake; established connections are not affected.
+func (d *Daemon) SetPairedOnly(on bool) error {
+	err := d.Store.Update(func(c *config.Config) error { c.PairedOnly = &on; return nil })
+	if err == nil {
+		d.Log.Info("paired only listener changed", "paired_only", on)
+	}
+	return err
 }
 
 func remoteIP(c net.Conn) string {
@@ -229,6 +323,10 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 	hctx, cancel := context.WithTimeout(ctx, preAuthTimeout)
 	err := c.HandshakeContext(hctx)
 	cancel()
+	if errors.Is(err, errNotPaired) {
+		lingerClose(c.NetConn())
+		return
+	}
 	if err != nil {
 		d.Log.Debug("tls handshake failed", "remote", remote, "err", err)
 		return
@@ -251,7 +349,7 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 		return
 	}
 	if err := identity.CheckKey(peerCert); err != nil {
-		d.Log.Warn("connection with unsupported key type refused", "remote", remote)
+		d.warns.warn(d.Log, "keytype", "connection with unsupported key type refused", "remote", remote)
 		reply(wire.Reply{Err: "this node only accepts ECDSA P-256 keys; update usb-bridge on the connecting machine"})
 		return
 	}
@@ -262,10 +360,14 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 	cfg := d.Store.Get()
 	peer, ok := cfg.PeerByFP(fp)
 	if !ok {
-		d.Log.Warn("connection from unpaired node refused", "remote", remote, "fingerprint", identity.ShortFP(fp))
+		// Counted and summarised like handshake refusals, so it cannot flood
+		// the log either (paired only off, or during a pairing window).
+		d.ref.refused(ip)
+		d.Log.Debug("connection from unpaired node refused", "remote", remote, "fingerprint", identity.ShortFP(fp))
 		reply(wire.Reply{Err: "this node is not paired with " + cfg.Name})
 		return
 	}
+	d.ref.ok(ip)
 	// Authorised: a long-lived connection gives its pre-auth slot back.
 	authorised := func() {
 		if preAuthHeld {
@@ -295,8 +397,8 @@ func (d *Daemon) serveOp(ctx context.Context, c *tls.Conn, h wire.Hello, peer co
 		}
 		reply(wire.Reply{OK: true, Devices: devs})
 	case wire.OpUsbip:
-		if d.Host == nil {
-			reply(wire.Reply{Err: "sharing is not supported on this platform"})
+		if m := d.ShareMissing(); m != "" {
+			reply(wire.Reply{Err: m})
 			return
 		}
 		select {
@@ -325,7 +427,7 @@ func (d *Daemon) handlePair(c *tls.Conn, ip, clientFP string, h wire.Hello, remo
 	}
 	code, err := d.codes.Check(ip, h.Proof, d.ID.FP, clientFP)
 	if err != nil {
-		d.Log.Warn("pairing refused", "remote", remote, "peer", h.Name, "err", err)
+		d.warns.warn(d.Log, "pairing", "pairing refused", "remote", remote, "peer", h.Name, "err", err)
 		wire.WriteLine(c, wire.Reply{Name: name, Err: err.Error()})
 		return
 	}
@@ -354,7 +456,7 @@ func (d *Daemon) handlePair(c *tls.Conn, ip, clientFP string, h wire.Hello, remo
 // sharedFor lists shared devices the peer may use, including shares whose
 // device is currently unplugged (Present false) so the client can wait for it.
 func (d *Daemon) sharedFor(peer config.Peer) ([]wire.RemoteDevice, error) {
-	if d.Host == nil {
+	if d.ShareMissing() != "" {
 		return nil, nil
 	}
 	devs, err := d.Host.Devices()
@@ -588,6 +690,9 @@ func isBoundForExport(drv string) bool { return drv == "usbip-host" || drv == "s
 func (d *Daemon) reconcile(failed map[string]string) {
 	d.shareMu.Lock()
 	defer d.shareMu.Unlock()
+	if d.baseCtx().Err() != nil {
+		return // stopping: releaseBound may already have run
+	}
 	devs, err := d.Host.Devices()
 	if err != nil {
 		return
@@ -802,6 +907,16 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 	defer close(l.done)
 	fail := 0
 	for ctx.Err() == nil {
+		if m := d.AttachMissing(); m != "" {
+			// The client driver is not installed (yet): do not dial the peer,
+			// say what is missing and look again shortly.
+			l.set("waiting", "", m)
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+			}
+			continue
+		}
 		l.mu.Lock()
 		l.attempts++
 		l.mu.Unlock()
@@ -816,6 +931,11 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 				d.Log.Warn("attach failed", "peer", l.peer, "device", l.device, "err", err)
 			}
 			wait := backoff[min(fail, len(backoff)-1)]
+			if errors.Is(err, wire.ErrKeyRefused) {
+				// Not paired there (any more): retry slowly, so this address
+				// is not blocked by the peer and the clear error stays.
+				wait = backoff[len(backoff)-1]
+			}
 			fail++
 			select {
 			case <-ctx.Done():
@@ -980,6 +1100,9 @@ func (d *Daemon) Pair(ctx context.Context, addr, code string, reverse bool) (str
 	}
 	me := d.Store.Get().Name
 	r, err := wire.RequestContext(ctx, c, wire.Hello{Op: wire.OpPair, Name: me, Proof: pairing.ClientProof(code, serverFP, d.ID.FP)})
+	if errors.Is(err, wire.ErrKeyRefused) {
+		return "", errors.New("the other node is not accepting pairing now: show a new pairing code on it and try again (a code works once, for 10 minutes)")
+	}
 	if err != nil {
 		return "", err
 	}
@@ -1095,11 +1218,15 @@ func (d *Daemon) Unpair(ctx context.Context, name string) error {
 // Share adds or updates a share and prepares the device. It returns the
 // identifier stored for the share.
 func (d *Daemon) Share(spec string, allow []string) (string, error) {
-	if d.Host == nil {
-		return "", errors.New("sharing is not supported on this platform")
+	if m := d.ShareMissing(); m != "" {
+		return "", errors.New(m)
 	}
 	d.shareMu.Lock()
 	defer d.shareMu.Unlock()
+	if d.baseCtx().Err() != nil {
+		// Stopping: releaseBound may already have run and would not undo a new bind.
+		return "", errors.New("usb-bridge is stopping")
+	}
 	spec = strings.TrimSpace(spec)
 	devs, err := d.Host.Devices()
 	if err != nil {
@@ -1234,6 +1361,9 @@ func (d *Daemon) AddAttachment(peer, device string) error {
 // AddAttachmentListen is AddAttachment with the local address a device in
 // serial mode is offered on ("" picks one).
 func (d *Daemon) AddAttachmentListen(peer, device, listen string) error {
+	if m := d.AttachMissing(); m != "" {
+		return errors.New(m)
+	}
 	if listen != "" {
 		if _, _, err := net.SplitHostPort(listen); err != nil {
 			return fmt.Errorf("listen address %q: expected HOST:PORT, e.g. 127.0.0.1:7000", listen)

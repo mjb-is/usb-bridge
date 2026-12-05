@@ -17,6 +17,57 @@ All notable changes are recorded here. The format follows
   peers must pair with it again.
 
 ### Added
+- Windows: sharing can be turned on or off later in Settings > Apps >
+  usb-bridge > Modify (tick or untick "Share this computer's USB devices",
+  then Change). Off runs the service with the new `daemon --no-share`, which
+  gives shared devices back; usbipd-win stays installed. The MSI property
+  `SHARING` and the saved choice carry it across updates. The setup page
+  says that 3240 stays open when usbipd-win was there already (WSL) and how
+  to block it.
+- Windows sharing from the setup program: "Share this computer's USB
+  devices" (or `ShareDevices=1` on the command line) installs usbipd-win
+  5.3.0 (its own signed MSI, pinned by SHA-256, GPL-3.0, licence and source
+  link installed); a usbipd-win that is already installed is left as it is.
+  The MSI blocks plain USB/IP on inbound TCP 3240 (`BLOCKUSBIP`), since
+  usbipd-win listens there on every interface; usb-bridge reaches it on
+  127.0.0.1. On by default, except on a first install where usbipd-win was
+  already there (WSL). The Options page says which drivers are installed.
+- Windows: usbipd-win and usbip-win2 are found while the service runs (no
+  restart after installing them). When one is missing or its service is not
+  running, `usbbridge status`, the desktop app, the web page and the terminal
+  UI say so and how to add it (`share_note` and `attach_note` in
+  `GET /status`). The service gives back the shared devices that are plugged
+  in when it stops, so they do not stay open in usbipd-win after usb-bridge
+  is removed.
+- Windows on ARM64: `usbbridge.exe`, the desktop app, the MSI and the setup
+  program (with the ARM64 usbip-win2 and usbipd-win installers) are built for
+  arm64 too, locally and in CI. Not yet run on ARM64 hardware.
+- Packages: `.deb`, `.rpm` and Arch packages for amd64 and arm64
+  (`scripts/packages.sh`, nfpm) with the systemd service, module loading,
+  the `usb-bridge` group and `/etc/default/usb-bridge` for options such as
+  the web page. Windows: `usb-bridge-setup-<version>-x64.exe` (installs the
+  usbip-win2 client driver when missing, then usb-bridge) and
+  `usb-bridge-<version>-x64.msi` (service, command line on PATH, desktop app
+  in the Start menu, firewall rule, optional web page; options remembered on
+  updates). CI builds them.
+- Paired only listener, on by default: only paired keys finish the TLS
+  handshake, and new keys only while a pairing code is active (the pairing
+  window, closed when the code is used or expires). Other keys get a TLS
+  alert before sending anything; an address that keeps trying is dropped
+  before TLS for 1 to 15 minutes; refusals are summarised in the log at most
+  once a minute. `usbbridge paired-only on|off`, `daemon --paired-only`,
+  "Who can connect" in the desktop app and web page, `o` in the terminal UI,
+  `paired_only` and the counters in `GET /status`, `POST /settings`.
+- Web page for headless machines (Raspberry Pi, thin client, NUC): HTTPS with
+  a certificate made from the node key (or `--web-cert`/`--web-key`), a
+  password (default `admin`, hashed; pairing, sharing and reverse connect
+  refused from the page until it is changed, with a banner), sessions in
+  HttpOnly, Secure, SameSite=Strict cookies, rate limited logins, same origin
+  checks. `--web-allow` takes ranges and `any`. `usbbridge web
+  reset-password` and `web set-password`. `install.sh --web [PORT]
+  [--web-allow LIST]` (options in `/etc/default/usb-bridge`), and on Windows
+  `service install --web ...`. Behind Home Assistant ingress the page keeps
+  running without its own login or HTTPS ([Headless installs](docs/manual/headless.md)).
 - Web interface: `daemon --web ADDR [--web-allow IP,..]` serves the desktop
   app's screens in a browser (only to loopback and the allowed addresses).
   The desktop app and the web page share one front end (`internal/ui`).

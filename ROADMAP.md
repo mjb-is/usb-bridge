@@ -14,6 +14,18 @@ Rough order. Nothing here is promised; it is the plan.
 - **Discovery of machines on the local network (mDNS)**: the daemons and
   the ESP32 announce themselves; `usbbridge discover` and the pairing
   dialogs list what they find, so pairing does not need an address.
+- **Packages**: `.deb`, `.rpm` and Arch packages for amd64 and arm64, and a
+  Windows installer (MSI) with the service, the desktop app, a firewall
+  rule, the web page option and the usbip-win2 client driver; sharing from
+  Windows as a setup option (usbipd-win, with plain USB/IP on 3240 blocked);
+  x64 and ARM64 builds.
+- **Paired only listener** (default on): an internet-facing port lets in only
+  paired keys, and new keys only while a pairing code is shown.
+- **Headless web page** for any install (Raspberry Pi, thin client, NUC
+  without a screen): HTTPS with a certificate from the node key or your own,
+  a login (default `admin`, pairing and sharing refused until changed),
+  sessions and login limits, and `install.sh --web` to turn it on. See
+  [Headless installs](docs/manual/headless.md).
 - **Home Assistant app** (`usb-bridge-ha`): the desktop app's screens in the
   Home Assistant sidebar; attach and share on Home Assistant OS, so a Home
   Assistant VM no longer needs USB passthrough and can move between hosts.
@@ -35,19 +47,12 @@ Rough order. Nothing here is promised; it is the plan.
   test Home Assistant): links, devices, who has them, mode, network,
   firmware, restart and "Show pairing code" buttons.
 
-## In progress
-- **Headless web page** for any install (Raspberry Pi, thin client, NUC):
-  HTTPS, login, an installer option (branch `headless-web`).
-- Option to accept only already paired keys on the internet-facing port
-  (listen for pairing only while a code is active).
-- Packages: `.deb`, `.rpm`, Windows installer (MSI) that also installs the
-  usbip-win2 / usbipd-win prerequisites.
-
 ## Next for the desktop app
 - Tray icon with status and quick attach/detach (Wails v2 has no tray; needs
   Wails v3 or a separate tray helper).
 - Show device names, not only keys, for attachments.
-- Bundle the app in the Windows installer and as a Linux desktop entry.
+- A Linux desktop entry and package for the app (the Windows installer
+  includes it).
 
 ## Next
 - **ESP32 on real sticks**: a Zigbee coordinator (Sonoff ZBDongle-P,
@@ -57,6 +62,10 @@ Rough order. Nothing here is promised; it is the plan.
   pads).
 - ESP32: MQTT over TLS to the broker; serial mode on the Linux and Windows
   nodes too (share a local serial adapter as a network serial port).
+- Packages, next steps: code signing for the MSI and its programs, signed
+  package repositories (apt, dnf), a Linux desktop app package, and a test
+  of the ARM64 Windows build on ARM64 hardware (built and checked, never
+  run).
 - **Home Assistant app: publish it.** Built and tested as a local app
   (repository `usb-bridge-ha`); next: prebuilt images on a registry so it
   installs from a repository URL, an icon, a test with a real Zigbee

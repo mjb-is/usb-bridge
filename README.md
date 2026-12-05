@@ -90,6 +90,7 @@ The full walk-through is in the [Quick start guide](docs/manual/quick-start.md).
 |---|---|
 | Linux (Debian, Ubuntu, Mint, Raspberry Pi OS, Fedora, ...) | release archive + `sudo ./install.sh` ([guide](docs/manual/install-linux.md)) |
 | Windows 10/11, Server 2019+ | `usbbridge.exe service install` plus usbip-win2 and/or usbipd-win ([guide](docs/manual/install-windows.md)) |
+| Headless (Raspberry Pi, thin client, NUC) | `sudo ./install.sh --web`: managed from a browser over HTTPS with a password ([guide](docs/manual/headless.md)) |
 
 ## Documentation
 

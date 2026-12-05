@@ -89,6 +89,11 @@ func (f *fakeAPI) SetReverse(p string, on bool) error {
 	f.rec(fmt.Sprintf("reverse %s %v", p, on))
 	return nil
 }
+
+func (f *fakeAPI) SetPairedOnly(on bool) error {
+	f.rec(fmt.Sprintf("paired-only %v", on))
+	return nil
+}
 func (f *fakeAPI) Unpair(n string) error    { f.rec("unpair " + n); return nil }
 func (f *fakeAPI) Attach(p, d string) error { f.rec("attach " + p + " " + d); return nil }
 func (f *fakeAPI) Detach(p, d string) error { f.rec("detach " + p + " " + d); return nil }

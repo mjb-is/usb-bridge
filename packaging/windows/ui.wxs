@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Installer screens: Welcome, Licence, Options, Ready (WixUI dialogs plus
+     an Options dialog of our own); Repair and Remove for an installed copy. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <UI Id="UsbBridgeUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="Minimal" />
+
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <!-- No ResumeDlg: the setup program's Change runs this package as a
+           repair with the new sharing choice, which should go straight to
+           progress and finish, not ask to install again. -->
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="WelcomeDlg" />
+      <DialogRef Id="LicenseAgreementDlg" />
+      <DialogRef Id="VerifyReadyDlg" />
+      <DialogRef Id="MaintenanceWelcomeDlg" />
+      <DialogRef Id="MaintenanceTypeDlg" />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="LicenseAgreementDlg">1</Publish>
+      <Publish Dialog="LicenseAgreementDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg">1</Publish>
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="OptionsDlg">LicenseAccepted = "1"</Publish>
+      <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg">1</Publish>
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1">NOT Installed</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2">Installed</Publish>
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg">1</Publish>
+
+      <Dialog Id="OptionsDlg" Width="370" Height="270" Title="!(loc.WelcomeDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="290" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Options" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose what to set up with usb-bridge." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+
+        <!-- What the USB/IP drivers allow on this computer (the setup program installs them). -->
+        <Control Id="UsbipMissing" Type="Text" X="20" Y="50" Width="330" Height="12" NoPrefix="yes"
+                 Text="usbip-win2 is not installed: this computer cannot use other machines' devices.">
+          <Condition Action="hide">USBIPEXE</Condition>
+        </Control>
+        <Control Id="UsbipFound" Type="Text" X="20" Y="50" Width="330" Height="12" NoPrefix="yes" Hidden="yes"
+                 Text="usbip-win2 is installed: this computer can use devices from other machines.">
+          <Condition Action="show">USBIPEXE</Condition>
+        </Control>
+        <Control Id="UsbipdMissing" Type="Text" X="20" Y="64" Width="330" Height="12" NoPrefix="yes"
+                 Text="usbipd-win is not installed: this computer cannot share its own devices.">
+          <Condition Action="hide">USBIPDEXE</Condition>
+        </Control>
+        <Control Id="UsbipdFound" Type="Text" X="20" Y="64" Width="330" Height="12" NoPrefix="yes" Hidden="yes"
+                 Text="usbipd-win is installed: this computer can share its own devices.">
+          <Condition Action="show">USBIPDEXE</Condition>
+        </Control>
+
+        <Control Id="FwBox" Type="CheckBox" X="20" Y="82" Width="330" Height="22" Property="FIREWALL" CheckBoxValue="1"
+                 Text="Let other machines connect through Windows Firewall (TCP 3241): needed to share this computer's devices, or to accept reverse connections." />
+        <Control Id="BlockBox" Type="CheckBox" X="20" Y="107" Width="330" Height="22" Property="BLOCKUSBIP" CheckBoxValue="1"
+                 Text="Block plain USB/IP from the network (TCP 3240), so shared devices are only reachable through usb-bridge. Untick if WSL uses usbipd-win." />
+
+        <Control Id="WebBox" Type="CheckBox" X="20" Y="134" Width="330" Height="12" Property="WEBPAGE" CheckBoxValue="1"
+                 Text="Web page to manage this computer from a browser (HTTPS)" />
+        <Control Id="WebPortLabel" Type="Text" X="36" Y="152" Width="72" Height="12" NoPrefix="yes" Text="Port:">
+          <Condition Action="disable">NOT WEBPAGE="1"</Condition>
+          <Condition Action="enable">WEBPAGE="1"</Condition>
+        </Control>
+        <Control Id="WebPortEdit" Type="Edit" X="112" Y="150" Width="50" Height="14" Property="WEBPORT" Integer="yes">
+          <Condition Action="disable">NOT WEBPAGE="1"</Condition>
+          <Condition Action="enable">WEBPAGE="1"</Condition>
+        </Control>
+        <Control Id="WebAllowLabel" Type="Text" X="36" Y="170" Width="72" Height="12" NoPrefix="yes" Text="Who may open it:">
+          <Condition Action="disable">NOT WEBPAGE="1"</Condition>
+          <Condition Action="enable">WEBPAGE="1"</Condition>
+        </Control>
+        <Control Id="WebAllowEdit" Type="Edit" X="112" Y="168" Width="238" Height="14" Property="WEBALLOW">
+          <Condition Action="disable">NOT WEBPAGE="1"</Condition>
+          <Condition Action="enable">WEBPAGE="1"</Condition>
+        </Control>
+        <Control Id="WebHint" Type="Text" X="112" Y="186" Width="238" Height="44" NoPrefix="yes"
+                 Text="any, or addresses and ranges such as 192.168.1.0/24,10.0.0.5. The password is admin until you change it on the page; pairing and sharing from the page stay off until then." />
+
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+      </Dialog>
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

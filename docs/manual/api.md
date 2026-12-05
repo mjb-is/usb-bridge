@@ -37,9 +37,26 @@ body returns `{"ok": true}`. Request bodies reject unknown fields.
   }],
   "sessions": [{"peer": "homeserver", "busid": "1-1.3", "started": "2026-11-21T06:02:17Z"}],
   "can_share": true,
-  "can_attach": true
+  "can_attach": true,
+  "paired_only": true,
+  "pairing_until": "2026-11-21T07:15:53Z",
+  "refused": 12,
+  "dropped": 340,
+  "blocked": 1
 }
 ```
+
+When `can_share` or `can_attach` is false, `share_note` or `attach_note`
+says why and what to add, for example "Sharing needs usbipd-win, which is
+not installed. ..." on Windows. They are left out when empty. On Windows
+both are checked on every request, so installing or removing usbipd-win or
+usbip-win2 shows here within seconds, without restarting the service.
+
+`paired_only` is the [paired only listener](security.md#paired-only-listener-on-by-default)
+setting; `pairing_until` is present while a pairing code is active.
+`refused` counts connections refused because their key is not paired,
+`dropped` those closed before TLS because their address kept doing it (both
+since the daemon started), and `blocked` is how many addresses are dropped now.
 
 `attachments[].state`: `starting`, `connecting`, `attached`, `waiting`
 (see `last_error`), `lost`, `detached`.
@@ -106,6 +123,14 @@ Returns `{"name": "loft-pi"}`. May take a few seconds (it connects to the peer).
 ```
 
 Turns reverse connect to a peer on or off.
+
+## POST /settings
+
+```json
+{"paired_only": false}
+```
+
+Changes node settings; fields left out stay as they are. Saved to the config.
 
 ## POST /unpair
 

@@ -45,7 +45,9 @@ func (h *handler) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- sv
 			case svc.Interrogate:
 				st <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
-				st <- svc.Status{State: svc.StopPending}
+				// Stopping ends attachments and gives shared devices back,
+				// which can take some seconds: tell the service manager.
+				st <- svc.Status{State: svc.StopPending, WaitHint: 20000}
 				cancel()
 				select {
 				case <-done:
@@ -64,7 +66,7 @@ func runService(run func(ctx context.Context) error) error {
 
 func serviceCommand(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: usbbridge service install|uninstall|start|stop")
+		return errors.New("usage: usbbridge service install [daemon options] | uninstall | start | stop")
 	}
 	m, err := mgr.Connect()
 	if err != nil {
@@ -83,7 +85,7 @@ func serviceCommand(args []string) error {
 			Description:  "Shares USB devices with paired machines over an encrypted tunnel.",
 			StartType:    mgr.StartAutomatic,
 			Dependencies: []string{"Tcpip"},
-		}, "daemon")
+		}, append([]string{"daemon"}, args[1:]...)...)
 		if err != nil {
 			return err
 		}
@@ -109,6 +111,13 @@ func serviceCommand(args []string) error {
 		}
 		defer s.Close()
 		s.Control(svc.Stop)
+		// Wait for it to stop, so the program file is free to replace or
+		// delete straight after.
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+			if st, err := s.Query(); err != nil || st.State == svc.Stopped {
+				break
+			}
+		}
 		return s.Delete()
 	case "start":
 		s, err := m.OpenService(serviceName)

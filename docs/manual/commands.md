@@ -24,7 +24,7 @@ Wherever a command takes `DEVICE`, you can write:
 
 ## Running the node
 
-### `daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug] [--web ADDR [--web-allow IP,..]]`
+### `daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug] [--web ADDR ...]`
 
 Runs the node in the foreground. Normally started by the service.
 
@@ -33,23 +33,38 @@ Runs the node in the foreground. Normally started by the service.
 | `--listen ADDR` | Address and port to accept peers on, saved to the config. Default `:3241`. |
 | `--name NAME` | Node name on first start (default: host name). Letters, digits, `.`, `_`, `-`; up to 63 characters. |
 | `--link-timeout SECONDS` | How long a stalled link is kept before reconnecting (20 to 900, default 120). Saved. |
-| `--debug` | More detailed log. |
+| `--debug` | More detailed log (including each refused connection). |
 | `--no-mdns` | Do not answer `discover` (mDNS) questions about this node. |
-| `--web ADDR` | Also serve the web interface (the desktop app's screens in a browser) on this address, for example `127.0.0.1:8099`. Used by the [Home Assistant app](home-assistant.md). Not saved. |
-| `--web-allow IP,..` | Addresses allowed to use the web interface besides loopback. Everything else gets "forbidden". The web interface controls the node fully, so never allow addresses you do not trust; put it behind something that logs users in (as Home Assistant does). |
+| `--paired-only on\|off` | `on` (the default): only paired keys finish the TLS handshake, new keys only while a pairing code is active. `off`: any key does and unpaired ones are refused afterwards. Saved, so a service started with it sets it again at every start. See `paired-only` below. |
+| `--web ADDR` | Also serve the web interface (the desktop app's screens in a browser) on this address, for example `:8443`. HTTPS and a password by default. See [Headless installs](headless.md). Not saved. |
+| `--web-allow LIST` | Who may reach the web interface besides this machine (loopback): addresses and ranges such as `192.168.1.0/24,10.0.0.5`, or `any`. Everything else gets "forbidden". Default: loopback only. |
+| `--web-login on\|off\|auto` | The web page password. `auto` (default) is on, except when `--web-allow` names only Home Assistant's ingress proxy (`172.30.32.x`), which logs users in itself. `off` anywhere else logs a warning: everyone allowed controls the node. |
+| `--web-tls on\|off\|auto` | HTTPS. `auto` (default) is on except behind Home Assistant ingress. The certificate is made at start from the node key (self-signed), unless `--web-cert` is given. |
+| `--web-cert FILE --web-key FILE` | Your own certificate and key (PEM), for example from Let's Encrypt. Read again when the file changes. |
 
-### `service install | uninstall | start | stop` (Windows)
+### `web reset-password` and `web set-password`
+
+`web reset-password` puts the web page password back to the default,
+`admin`, and ends every web login. It is the way back in when the password
+is forgotten, so it needs access to the state directory (root on Linux,
+Administrator on Windows). `web set-password` sets it from standard input
+(8 characters or more), for scripted installs:
+`printf '%s' "$PW" | sudo usbbridge web set-password`.
+
+### `service install [DAEMON OPTIONS] | uninstall | start | stop` (Windows)
 
 Installs `usbbridge daemon` as the Windows service `usb-bridge` (automatic
-start, restart on failure), removes it, or starts/stops it. On Linux use the
-systemd unit installed by `install.sh`.
+start, restart on failure), removes it, or starts/stops it. Options after
+`install` are passed to the daemon, for example
+`usbbridge service install --web :8443 --web-allow any`. On Linux use
+`install.sh` (and its `--web` option).
 
 ### `tui`
 
 A full-screen terminal interface: tabs for Overview, This machine (share and
 unshare with `s`), Peers (list a peer's devices with `enter`, attach with
 `a`, unpair with `u`, reverse connect on or off with `v`) and Attachments
-(detach with `d`). `c` shows a pairing
+(detach with `d`); `o` on Overview turns paired only on or off. `c` shows a pairing
 code, `p` pairs with another machine, `?` lists all keys, `q` quits. It
 refreshes every two seconds and works over SSH. See [Terminal UI](tui.md).
 
@@ -104,7 +119,9 @@ local system.
 ### `pair-code`
 
 Prints a one-time pairing code, valid for 10 minutes. Issuing a new code
-cancels the previous one.
+cancels the previous one. While a code is active the pairing window is open:
+a machine this node does not know yet can connect to pair. The window closes
+when the code is used, expires or is burned by wrong guesses.
 
 ## On the machine that wants to use a device
 
@@ -160,6 +177,17 @@ Detaches it and stops reconnecting. Use the same `DEVICE` text as for `attach`.
 Forgets a peer: removes it, its attachments and its name from allow lists,
 and ends its sessions. A share that only that peer was allowed to use stays
 closed rather than opening to everyone.
+
+### `paired-only on|off`
+
+Who may connect to this node. `on` (the default): only paired machines, and a
+new machine only while a pairing code is active; any other key is turned
+away during the TLS handshake, and an address that keeps trying is dropped
+before TLS for a while. `off`: any machine can set up the encrypted
+connection and an unpaired one is then refused. Applies to the next
+connection and is saved. `status` shows the setting, whether pairing is open
+and how many connections were refused. See
+[Security](security.md#paired-only-listener-on-by-default).
 
 ### `version`
 

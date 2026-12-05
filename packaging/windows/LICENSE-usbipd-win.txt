@@ -1,0 +1,24 @@
+usbipd-win
+https://github.com/dorssel/usbipd-win
+
+Copyright (C) 2020 Frans van Dorsselaer and contributors.
+The VirtualBox USB drivers it contains: Copyright (C) 2009-2025 Oracle and/or
+its affiliates.
+
+usbipd-win is free software, licensed under the GNU General Public License
+version 3 only (SPDX: GPL-3.0-only). The licence text is the same as
+LICENSE.txt in the usb-bridge folder (usb-bridge uses the GNU GPL version 3
+too); the usbipd-win installer also installs it as COPYING.md in its own
+folder (C:\Program Files\usbipd-win).
+
+The usb-bridge setup program can install the unmodified usbipd-win installer
+published by its author (usbipd-win_<version>_<arch>.msi from the GitHub
+release, checked against the SHA-256 digest GitHub publishes for it). It is a
+separate program that usb-bridge runs as a command; it is not linked into
+usb-bridge.
+
+Source code for the exact version included is available from the author:
+https://github.com/dorssel/usbipd-win/tree/v5.3.0
+https://github.com/dorssel/usbipd-win/archive/refs/tags/v5.3.0.tar.gz
+and, on request, from the usb-bridge project:
+https://github.com/mjb-is/usb-bridge/issues

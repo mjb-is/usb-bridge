@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -50,6 +51,54 @@ type ClientBackend interface {
 	// Attach imports busid over conn (a tunnel already past the "usbip" hello)
 	// and plugs it in. Ownership of conn passes to the backend.
 	Attach(ctx context.Context, conn net.Conn, busid string) (Attached, error)
+}
+
+// Availability is implemented by backends whose driver is a separate install
+// that can be added or removed while the daemon runs (on Windows, usbipd-win
+// and usbip-win2). Missing returns "" when the driver is ready, otherwise a
+// sentence saying what is needed and how to add it.
+type Availability interface {
+	Missing() string
+}
+
+// ReleaseOnStop is implemented by host backends that give every device they
+// bound back when the daemon stops. usbipd-win keeps a bound device shared on
+// its own port until it is unbound, even when usb-bridge is gone, so the
+// Windows backend releases them; binding again at start costs nothing there.
+type ReleaseOnStop interface {
+	ReleaseOnStop() bool
+}
+
+// SharingOffNote is what status, the apps and the command line show while
+// sharing is turned off (daemon --no-share).
+const SharingOffNote = "Sharing is turned off on this computer. To share its devices, open Settings, Apps, " +
+	"usb-bridge, Modify, tick \"Share this computer's USB devices\" and choose Change."
+
+// SharingOff wraps a host backend so that nothing is shared (daemon
+// --no-share, set by the Windows setup program when sharing is not chosen).
+// Devices bound by an earlier run were given back when it stopped.
+func SharingOff(h HostBackend) HostBackend {
+	if h == nil {
+		return nil
+	}
+	return sharingOff{h}
+}
+
+type sharingOff struct{ inner HostBackend }
+
+var errSharingOff = errors.New(SharingOffNote)
+
+func (s sharingOff) Missing() string                                { return SharingOffNote }
+func (s sharingOff) Devices() ([]HostDevice, error)                 { return nil, errSharingOff }
+func (s sharingOff) Prepare(string) error                           { return errSharingOff }
+func (s sharingOff) Release(busid string) error                     { return s.inner.Release(busid) }
+func (s sharingOff) Export(context.Context, net.Conn, string) error { return errSharingOff }
+
+func missingOf(b any) string {
+	if a, ok := b.(Availability); ok {
+		return a.Missing()
+	}
+	return ""
 }
 
 // matchDevice reports whether a share or attachment spec selects a device.

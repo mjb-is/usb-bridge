@@ -252,6 +252,12 @@ func (d *Daemon) runOfferSlot(ctx context.Context, o *offerLoop) {
 			d.Log.Warn("reverse connect", "peer", o.peer, "addr", o.addr, "err", err)
 		}
 		wait := backoff[min(fail, len(backoff)-1)]
+		if errors.Is(err, wire.ErrKeyRefused) {
+			// The peer no longer accepts this node's key: retrying quickly
+			// changes nothing and would get this address blocked there,
+			// which would hide the clear error behind a dropped connection.
+			wait = backoff[len(backoff)-1]
+		}
 		fail++
 		select {
 		case <-ctx.Done():

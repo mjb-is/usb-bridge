@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/mjb-is/usb-bridge/internal/pump"
 	"github.com/mjb-is/usb-bridge/internal/usbip"
 )
@@ -59,14 +61,84 @@ func runTool(ctx context.Context, exe string, args ...string) (string, error) {
 type winHost struct {
 	mu    sync.Mutex
 	guids map[string]string // busid -> usbipd-win persisted GUID, recorded at bind time
+	svc   svcCheck
 }
 
-// NewHostBackend returns the usbipd-win backed host, or nil when usbipd-win is absent.
+// NewHostBackend returns the usbipd-win backed host. usbipd-win is a separate
+// install that may come later: Missing reports whether it is there now, so
+// sharing starts working without restarting usb-bridge.
 func NewHostBackend() HostBackend {
+	return &winHost{guids: map[string]string{}, svc: svcCheck{name: "usbipd"}}
+}
+
+// UsbipdMissingNote and UsbipWin2MissingNote are shown by the status page,
+// the desktop app and the command line when the driver is not installed.
+const (
+	UsbipdMissingNote = "Sharing needs usbipd-win, which is not installed. " +
+		"Install it from https://github.com/dorssel/usbipd-win/releases, " +
+		"or open Settings, Apps, usb-bridge, Modify, tick \"Share this computer's USB devices\" and choose Change. " +
+		"usb-bridge finds it without a restart."
+	usbipdStoppedNote = "usbipd-win is installed but its service (USBIP Device Host) is not running. " +
+		"Restart Windows to finish its installation, or start the service."
+	UsbipWin2MissingNote = "Using devices from other machines needs usbip-win2, which is not installed. " +
+		"Install it from https://github.com/vadimgrn/usbip-win2/releases, or open Settings, Apps, usb-bridge, Modify and choose Change. " +
+		"usb-bridge finds it without a restart."
+)
+
+// Missing reports whether usbipd-win is installed and its service is running.
+func (h *winHost) Missing() string {
 	if _, err := usbipdExe(); err != nil {
-		return nil
+		return UsbipdMissingNote
 	}
-	return &winHost{guids: map[string]string{}}
+	if !h.svc.running() {
+		return usbipdStoppedNote
+	}
+	return ""
+}
+
+// ReleaseOnStop: usbipd-win keeps serving a bound device on its own port 3240
+// after usb-bridge has stopped (or been removed), so unbind at stop.
+func (h *winHost) ReleaseOnStop() bool { return true }
+
+// svcCheck reports whether a Windows service is running, asking the service
+// manager at most every few seconds (status is polled by the apps).
+type svcCheck struct {
+	name string
+	mu   sync.Mutex
+	at   time.Time
+	ok   bool
+}
+
+func (s *svcCheck) running() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if time.Since(s.at) < 5*time.Second {
+		return s.ok
+	}
+	s.ok, s.at = serviceRunning(s.name), time.Now()
+	return s.ok
+}
+
+func serviceRunning(name string) bool {
+	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(m)
+	n, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return false
+	}
+	s, err := windows.OpenService(m, n, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(s)
+	var st windows.SERVICE_STATUS
+	if err := windows.QueryServiceStatus(s, &st); err != nil {
+		return false
+	}
+	return st.CurrentState == windows.SERVICE_RUNNING
 }
 
 func (h *winHost) state() ([]byte, error) {
@@ -184,12 +256,18 @@ type winClient struct {
 	mu sync.Mutex
 }
 
-// NewClientBackend returns the usbip-win2 backed client, or nil when it is absent.
+// NewClientBackend returns the usbip-win2 backed client. Like usbipd-win,
+// usbip-win2 may be installed later: Missing reports whether it is there now.
 func NewClientBackend() ClientBackend {
-	if _, err := usbipExe(); err != nil {
-		return nil
-	}
 	return &winClient{}
+}
+
+// Missing reports whether usbip-win2 is installed.
+func (c *winClient) Missing() string {
+	if _, err := usbipExe(); err != nil {
+		return UsbipWin2MissingNote
+	}
+	return ""
 }
 
 func usbipExe() (string, error) {

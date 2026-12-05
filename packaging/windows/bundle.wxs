@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  usb-bridge-setup-<version>-<arch>.exe: a WiX Burn bundle that installs, in
+  this order:
+    1. the usbip-win2 client driver (its own signed installer, only when it
+       is missing), so this computer can use devices from other machines;
+    2. usbipd-win (its own signed MSI), only when "Share this computer's USB
+       devices" is ticked on the first page or later on the Modify page with
+       Change (or ShareDevices=1 is given on the command line), so other
+       machines can use devices plugged in here;
+    3. usb-bridge-<version>-<arch>.msi with the MSI's own wizard (options:
+       firewall rules, web page).
+
+  Why a bundle: the usbip-win2 installer installs the Visual C++ runtime
+  with Microsoft's vc_redist, which is itself a Windows Installer package.
+  Run from inside an MSI it fails with 1618 ("another installation is in
+  progress") and usbip-win2's devnode.exe then cannot start. Burn runs the
+  packages one after the other instead. The drivers go first so the
+  usb-bridge service finds them when it starts (it also finds them later,
+  without a restart).
+
+  usbip-win2 and usbipd-win stay installed on uninstall (Permanent): they are
+  their own apps, may have been installed before (usbipd-win is also used by
+  WSL) and are listed in Settings, Apps to remove separately.
+
+  Built by build-msi.ps1 with -dArch=x64 or -dArch=arm64. The Burn engine
+  itself is a 32 bit x86 program on both (it runs under emulation on ARM64);
+  the condition below refuses the wrong architecture before anything runs.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:bal="http://schemas.microsoft.com/wix/BalExtension"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <Bundle Name="usb-bridge" Version="$(var.Version)" Manufacturer="usb-bridge"
+          UpgradeCode="9DF24F73-C635-4177-879C-4633179CE687"
+          AboutUrl="https://github.com/mjb-is/usb-bridge" IconSourceFile="$(var.SrcDir)\usb-bridge.ico">
+    <!-- No licence page here: the MSI wizard that follows shows it. -->
+    <BootstrapperApplicationRef Id="WixStandardBootstrapperApplication.HyperlinkLicense">
+      <bal:WixStandardBootstrapperApplication LicenseUrl="" LogoFile="$(var.SrcDir)\logo.png"
+                                              ThemeFile="$(var.SrcDir)\theme.xml"
+                                              SuppressOptionsUI="yes" ShowVersion="yes" />
+    </BootstrapperApplicationRef>
+
+    <!-- NativeMachine is the IMAGE_FILE_MACHINE value of the computer:
+         34404 (0x8664) x64, 43620 (0xAA64) ARM64. It is unset on Windows
+         older than 10 1709, which only matters for x64. -->
+<?if $(var.Arch) = "arm64" ?>
+    <bal:Condition Message="This setup program is for Windows on ARM64. Use the x64 setup program (usb-bridge-setup-...-x64.exe) on this computer.">NativeMachine = 43620</bal:Condition>
+<?else?>
+    <bal:Condition Message="This setup program is for x64 Windows. Use the ARM64 setup program (usb-bridge-setup-...-arm64.exe) on this computer.">NOT NativeMachine OR NativeMachine = 34404</bal:Condition>
+<?endif?>
+
+    <!-- "Share this computer's USB devices": the box on the Install and
+         Modify pages (theme.xml), or ShareDevices=1|0 on the command line
+         (the standard bootstrapper only takes NAME=value for variables marked
+         Overridable). Ticked: usbipd-win is installed when missing, and the
+         MSI gets SHARING=1. Unticked: the MSI gets SHARING=0 and the service
+         runs with no-share (it gives shared devices back); usbipd-win stays
+         installed (Permanent below). "Change" on the Modify page is Burn's
+         repair action: it applies the box without asking anything else.
+         Its starting value, unless given on the command line: the choice
+         saved by the MSI (HKLM\Software\usb-bridge Sharing), else whether
+         usbipd-win is installed. -->
+    <Variable Name="ShareDevices" Type="string" Value="unset" bal:Overridable="yes" />
+    <!-- usbipd-win installed already (an update, or installed for WSL)? Then
+         the bundled copy is not installed over it (an older or newer version
+         the user chose stays as it is), and the MSI is told, so it does not
+         block 3240 on a first install (see usb-bridge.wxs). -->
+    <util:FileSearch Id="UsbipdSearch" Variable="UsbipdPresent" Result="exists" Path="[ProgramFiles64Folder]usbipd-win\usbipd.exe" />
+    <util:RegistrySearch Id="SharingSavedSearch" Variable="SharingSaved" Result="exists" After="UsbipdSearch"
+                         Root="HKLM" Key="Software\usb-bridge" Value="Sharing" Win64="yes" />
+    <util:RegistrySearch Id="SharingSaved" Variable="ShareDevices" Result="value" After="SharingSavedSearch"
+                         Condition="ShareDevices = &quot;unset&quot; AND SharingSaved"
+                         Root="HKLM" Key="Software\usb-bridge" Value="Sharing" Win64="yes" />
+    <util:FileSearch Id="UsbipdTick" Variable="ShareDevices" Result="exists" Path="[ProgramFiles64Folder]usbipd-win\usbipd.exe"
+                     Condition="ShareDevices = &quot;unset&quot;" After="SharingSaved" />
+
+    <util:FileSearch Id="UsbipSearch" Variable="UsbipFound" Result="exists" Path="[ProgramFiles64Folder]USBip\usbip.exe" />
+
+    <Chain>
+      <ExePackage Id="UsbipWin2" DisplayName="USB/IP client driver (usbip-win2 $(var.UsbipVersion))"
+                  SourceFile="$(var.UsbipSetup)" Name="USBip-$(var.UsbipVersion)-$(var.Arch).exe"
+                  InstallCommand="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG=&quot;[WixBundleLog].usbip-win2.log&quot;"
+                  DetectCondition="UsbipFound"
+                  PerMachine="yes" Permanent="yes" Vital="yes" Compressed="yes" />
+      <!-- Visible: usbipd-win keeps its own entry in Settings, Apps (Burn
+           hides MSI packages there by default), since it stays installed. -->
+      <MsiPackage Id="UsbipdWin" DisplayName="USB/IP sharing (usbipd-win $(var.UsbipdVersion))"
+                  SourceFile="$(var.UsbipdMsi)" Name="usbipd-win_$(var.UsbipdVersion)_$(var.Arch).msi"
+                  InstallCondition="ShareDevices = 1 AND NOT UsbipdPresent" Visible="yes"
+                  Permanent="yes" Vital="yes" Compressed="yes" />
+      <MsiPackage Id="UsbBridgeMsi" SourceFile="$(var.Msi)" DisplayInternalUI="yes" Vital="yes" Compressed="yes">
+        <MsiProperty Name="USBIPDBEFORE" Value="[UsbipdPresent]" />
+        <MsiProperty Name="SHARING" Value="[ShareDevices]" />
+      </MsiPackage>
+    </Chain>
+  </Bundle>
+</Wix>
