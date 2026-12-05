@@ -10,9 +10,20 @@ depends on how much data it moves and how sensitive it is to delay.
 | Licence dongles, security keys | excellent | usually fine | some software checks timing |
 | Printers | excellent | fine | large jobs take longer over slow links |
 | Scanners | good | slow | a page is many megabytes |
-| Keyboards, mice, game controllers | good | noticeable lag | latency is felt directly |
+| Keyboards, mice, game controllers | expected to work | noticeable lag | latency sensitive: delay is felt directly. Not yet tested on real hardware |
+| Drawing tablets | expected to work on a good LAN | not recommended | the most demanding of these: every pen movement is a timed report, so delay and jitter show as lag. Not yet tested on real hardware |
 | USB storage | fine (50 to 100 MB/s between test VMs; expect less on a real gigabit LAN) | slow | one machine at a time; for sharing files a network share is better |
-| Webcams, audio interfaces | LAN only, at best | not recommended | isochronous (timed) transfers do not tolerate delay or jitter |
+| Webcams, audio interfaces | wired LAN only, and may not work | not recommended | isochronous (timed) transfers do not tolerate delay or jitter. Use a wired network, not Wi-Fi, and expect that some will not work |
+
+## Sharing from an ESP32-S3 board
+
+A device shared from the ESP32-S3 board is limited by the board. Its USB port
+is full speed only (12 Mbit/s), whatever the device supports, and over Wi-Fi it
+moves about 36 to 48 KiB/s in USB/IP mode and about 100 KiB/s in serial mode.
+That suits Zigbee coordinators, serial adapters and 433 MHz sticks, and does not
+suit storage, webcams, audio, Wi-Fi adapters or USB-C docks. See
+[the ESP32 guide](../../firmware/esp32/README.md#what-works-on-the-esp32). The
+board only shares: it cannot use a device shared by another machine.
 
 ## Things to know
 

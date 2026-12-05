@@ -69,10 +69,9 @@ This is the plan, in rough order. Nothing here is promised.
 - Packages: code signing for the MSI and its programs, signed package
   repositories (apt, dnf), a Linux desktop app package, and a test of the
   ARM64 Windows build on ARM64 hardware (built and checked, never run).
-- Home Assistant app: publish it. It is built and tested as a local app
-  (repository `usb-bridge-ha`). Next: prebuilt images on a registry so it
-  installs from a repository URL, a test with a real Zigbee coordinator in
-  Zigbee2MQTT and ZHA, and ESP32 boards found by mDNS listed for pairing
+- Home Assistant app: it is published (repository `usb-bridge-ha`, with
+  prebuilt images) and installs from a repository URL. Next: a test with a real
+  Zigbee coordinator in Zigbee2MQTT and ZHA, and ESP32 boards found by mDNS listed for pairing
   (the app's pairing dialog already lists what mDNS finds, but the app needs
   `host_network: true` for multicast to reach it, and a build of usb-bridge
   that includes discovery).

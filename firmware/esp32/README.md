@@ -10,6 +10,10 @@ For each node, either the ESP connects out (reverse connect, so only the
 other node needs to be reachable), or the other node connects to the ESP's
 listener on port 3241.
 
+This is not ESPHome firmware; it runs alongside ESPHome devices.
+
+The board only shares: it cannot use a device that another machine shares.
+
 Status: early. On the board, with its built-in test devices, these are
 tested: Wi-Fi, pairing both ways, several peers, reverse connect and
 incoming connections, attach through vhci-hcd, serial loopback, the HTTPS web
@@ -59,6 +63,40 @@ Why:
 | Zigbee coordinator sticks | USB drives, card readers, SSDs |
 | Thread and Matter sticks, Z-Wave sticks, Bluetooth dongles (expected to work, not yet tested on hardware) | Webcams and capture cards (isochronous) |
 | One simple hub with 2 or 3 of the above | HDMI and display adapters, USB-C docks |
+
+## Suitable boards
+
+Any ESP32-S3 board with the right parts will do. Here is what to look for, and
+some boards to start from.
+
+What a board needs:
+
+* An ESP32-S3 chip. Not a plain ESP32, ESP32-C3 or ESP32-C6: they have no USB
+  host.
+* The S3's native USB port brought out as a connector (often labelled USB or
+  OTG, not the one marked UART or COM), so a dongle can plug into it. A USB-C
+  socket needs a USB-C to USB-A OTG adapter.
+* 5 V on that port for the dongle. Some boards have a solder bridge for it
+  (the IN-OUT pads on the GoouuuTech board), some have a switch, and otherwise
+  a powered hub or an OTG Y cable does the job.
+* 16 MB of flash and 8 MB of octal PSRAM, which is the N16R8 module. This is
+  what the firmware is built and tested for.
+* Optional: a WIZnet W5500 Ethernet chip on the SPI pins, for a network cable
+  instead of Wi-Fi.
+
+| Board | Status | Key points |
+|---|---|---|
+| GoouuuTech ESP32-S3 N16R8 | Tested | 16 MB flash, 8 MB octal PSRAM. Two USB-C sockets, one marked UART and one marked USB for the native port. Bridge the IN-OUT pads next to the native socket for 5 V. Needs a USB-C to USB-A OTG adapter. Sold by several shops as a generic "ESP32-S3-N16R8" board. The firmware was developed on it. |
+| [Espressif ESP32-S3-DevKitC-1](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/index.html) (N16R8) | Expected to work, not yet tested | Same layout as the tested board. Choose the N16R8 or 1U-N16R8 version, as other versions have less flash or no PSRAM. Espressif's page does not say the native port supplies 5 V, so expect to need a powered hub or an OTG Y cable. The light is on pin 38 on board version 1.1, not 48: set it under menuconfig. |
+| [Espressif ESP32-S3-USB-OTG](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-usb-otg/user_guide.html) | Expected to work, not yet tested | ESP32-S3-MINI-1 with 8 MB flash and no PSRAM, which is below the N16R8 the firmware is built for, so it may need a build with a smaller partition table and less memory. A full size USB-A host socket with 5 V at up to 500 mA, switched by the board, so no adapter cable. A small screen and buttons that the firmware does not use. |
+| [Waveshare ESP32-S3-ETH](https://docs.waveshare.com/ESP32-S3-ETH) | Expected to work, not yet tested | ESP32-S3R8 with 16 MB flash, 8 MB PSRAM and a W5500 Ethernet chip on the board. The firmware has a ready made profile for its pins. One USB-C port, and the page does not say it can supply 5 V, so expect to need a USB-C to USB-A OTG adapter and a powered arrangement for the dongle. |
+
+Only the first board has been used with this firmware. The others are chosen
+from their makers' specifications, and the 5 V and USB details in particular
+should be checked on your own board before you rely on it.
+
+The ESP32-P4 boards, some with several USB-A ports and a 100 Mbit Ethernet
+port, could suit a later port of the firmware. They are not supported now.
 
 ## Serial bridge mode
 
@@ -234,7 +272,9 @@ use an encrypted connection anyway:
 
 ### Encrypted MQTT (mqtts://)
 
-Plain `mqtt://` is the default. `mqtts://` is for a broker reached across
+Encryption is optional. Plain `mqtt://` to port 1883 is the default, and is
+what you use for Home Assistant with the Mosquitto broker app and Zigbee2MQTT
+on your own network. `mqtts://` is for a broker reached across
 networks you do not control, such as a cloud MQTT service (these usually
 require TLS), or a broker set to encrypted only. The port is 8883 unless the
 address names another. Rules:

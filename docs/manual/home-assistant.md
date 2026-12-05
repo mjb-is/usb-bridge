@@ -19,13 +19,32 @@ The app's page in the sidebar is the same as the [desktop app](gui.md):
 
 ## Installing
 
-The app lives in its own repository, `usb-bridge-ha`. It is not yet published
-as ready-made images, so install it as a local app. First build the
-`usbbridge` binaries for amd64 and arm64 (see the repository's README for
-where they go). Then copy the `usb-bridge` folder of that repository to
-`/local_apps/usb_bridge` on Home Assistant (with the Samba or Terminal & SSH
-app), then Settings > Apps > App store > ⋮ > Check for updates, and install
-**usb-bridge**. Start it and turn on **Show in sidebar**.
+The app lives in its own repository,
+[usb-bridge-ha](https://github.com/mjb-is/usb-bridge-ha). usb-bridge is an app,
+not an integration, so HACS and the Marketplace do not install it. Add the
+repository instead. The quickest way is this link, which opens your own Home
+Assistant (through my.home-assistant.io) with the repository address filled in:
+
+[Add the repository to my Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmjb-is%2Fusb-bridge-ha)
+
+Or do it by hand, with the labels of Home Assistant 2026.11:
+
+1. In Home Assistant go to Settings, Apps, and select Install app at the
+   bottom right. This opens the App store.
+2. Open the menu with the three dots at the top right and choose Repositories.
+3. Select Add, enter `https://github.com/mjb-is/usb-bridge-ha` and select Add.
+4. Back in the App store, usb-bridge appears under usb-bridge apps. Select it,
+   then Install, then Start, and turn on Show in sidebar.
+
+Home Assistant looks for new versions of the app every few hours. To look
+straight away, open the App store, then the three dots menu, and choose Check
+for updates; the app's page then offers the update.
+
+On Home Assistant before 2026.2, apps were called add-ons: the same steps
+start from Settings, Add-ons, Add-on store.
+
+Developers who want to test their own build can install the app as a local app
+instead; see the usb-bridge-ha README.
 
 It runs on 64 bit Intel/AMD (Home Assistant OS VMs, mini PCs) and 64 bit ARM
 (Raspberry Pi 4 and 5, Home Assistant Green and Yellow).

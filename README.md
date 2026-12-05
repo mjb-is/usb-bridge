@@ -26,9 +26,35 @@ network share, but for USB.
 * Small sites on mobile broadband, where the machine with the device cannot
   accept incoming connections.
 
-It is early software (0.1.0-dev). It works and is tested (see
+It is early software (0.2.x, a pre-release). It works and is tested (see
 [docs/TESTING.md](docs/TESTING.md)), but the command line and configuration
 may still change before 1.0.
+
+## What can share and what can use
+
+A USB device can be plugged into a Raspberry Pi, an ESP32-S3 board, a Linux or
+Windows PC, or Home Assistant (the sharers). It can be used from Linux,
+Windows, a Raspberry Pi or Home Assistant (the users), over the same
+encrypted, paired link. Any sharer works with any user. Only the ESP32 board
+is one way: it shares and cannot use.
+
+| Plugged in here | Used by Linux | Used by Windows | Used by Raspberry Pi | Used by Home Assistant |
+|---|---|---|---|---|
+| Raspberry Pi | yes | yes | yes | yes |
+| ESP32-S3 board | yes | yes | yes | yes |
+| Linux or Windows PC | yes | yes | yes | yes |
+| Home Assistant | yes | yes | yes | yes |
+
+Some real life examples:
+
+* A Zigbee stick on a Raspberry Pi in the loft, used by Home Assistant
+  downstairs. Home Assistant needs no USB passthrough.
+* A label printer plugged into the office PC, used from a laptop in another
+  room.
+* A serial adapter on a Raspberry Pi at a remote site, used over 4G. Reverse
+  connect means the site does not need to accept connections.
+* A 433 MHz stick on an ESP32 board by the garage, used by Home Assistant. No
+  computer is needed out there.
 
 ## What it adds to USB/IP
 
@@ -99,9 +125,19 @@ On Windows, run the same commands from an Administrator prompt, without
 
 ## Install
 
-Release files are published on the project's releases page. Until a release
-is published, build them with `scripts/release.sh` and `scripts/packages.sh`,
-or take the files from a CI run.
+Download the files for your system from
+[GitHub Releases](https://github.com/mjb-is/usb-bridge/releases). Each release
+has a `SHA256SUMS.txt` with the SHA-256 of every file. To check a download,
+compare the file's hash with the one listed:
+
+```
+Get-FileHash usb-bridge-setup-<version>-x64.exe        # Windows PowerShell
+sha256sum usb-bridge_<version>-1_amd64.deb             # Linux
+```
+
+Or put `SHA256SUMS.txt` in the same folder as your downloads and run
+`sha256sum -c --ignore-missing SHA256SUMS.txt`. To build the files yourself,
+use `scripts/release.sh` and `scripts/packages.sh`.
 
 | Platform | How |
 |---|---|
@@ -111,7 +147,7 @@ or take the files from a CI run.
 | Other Linux | release archive, then `sudo ./install.sh` |
 | Windows | `usb-bridge-setup-<version>-x64.exe`: installs the usbip-win2 driver, optionally usbipd-win for sharing, and usb-bridge |
 | Machine with no screen | add the web page: `sudo ./install.sh --web`, or set it in `/etc/default/usb-bridge` for a package |
-| Home Assistant OS | the usb-bridge app, see [Home Assistant](docs/manual/home-assistant.md) |
+| Home Assistant OS | the usb-bridge app, added as a repository, see [Home Assistant](docs/manual/home-assistant.md) |
 
 Guides: [Linux](docs/manual/install-linux.md), [Windows](docs/manual/install-windows.md),
 [headless](docs/manual/headless.md).
@@ -126,8 +162,10 @@ lack them).
 * One user at a time. A shared device is used by one machine at a time, and
   the sharing machine cannot use it while it is shared.
 * Delay matters. Dongles, serial adapters, printers and security keys work
-  well, even over 4G. Webcams and audio interfaces need a good LAN or do not
-  work. Storage works but is slow over the internet. See
+  well, even over 4G. Keyboards, mice and drawing tablets are expected to
+  work on a LAN but are latency sensitive, and a tablet is the most demanding.
+  Webcams and audio interfaces need a wired LAN and may not work. Storage
+  works but is slow over the internet. See
   [Devices and links](docs/manual/devices.md).
 * Hubs cannot be shared, only the devices on them.
 * The machine using a device needs the same driver as if the device were
@@ -151,7 +189,9 @@ serial mode about 100 KiB/s.
 * The board's own test devices are fully tested. Tests with real sticks are
   still in progress.
 
-Details: [What works on the ESP32](firmware/esp32/README.md#what-works-on-the-esp32).
+Details: [What works on the ESP32](firmware/esp32/README.md#what-works-on-the-esp32)
+and [Suitable boards](firmware/esp32/README.md#suitable-boards). This is not
+ESPHome firmware; it runs alongside ESPHome devices.
 
 ## Security
 
