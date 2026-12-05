@@ -34,6 +34,7 @@ Runs the node in the foreground. Normally started by the service.
 | `--name NAME` | Node name on first start (default: host name). Letters, digits, `.`, `_`, `-`; up to 63 characters. |
 | `--link-timeout SECONDS` | How long a stalled link is kept before reconnecting (20 to 900, default 120). Saved. |
 | `--debug` | More detailed log. |
+| `--no-mdns` | Do not answer `discover` (mDNS) questions about this node. |
 | `--web ADDR` | Also serve the web interface (the desktop app's screens in a browser) on this address, for example `127.0.0.1:8099`. Used by the [Home Assistant app](home-assistant.md). Not saved. |
 | `--web-allow IP,..` | Addresses allowed to use the web interface besides loopback. Everything else gets "forbidden". The web interface controls the node fully, so never allow addresses you do not trust; put it behind something that logs users in (as Home Assistant does). |
 
@@ -51,6 +52,19 @@ unshare with `s`), Peers (list a peer's devices with `enter`, attach with
 (detach with `d`). `c` shows a pairing
 code, `p` pairs with another machine, `?` lists all keys, `q` quits. It
 refreshes every two seconds and works over SSH. See [Terminal UI](tui.md).
+
+### `discover [--seconds N] [--json]`
+
+Lists the usb-bridge nodes on the local network that answer a multicast
+DNS question (UDP 5353): other machines running the daemon and ESP32-S3
+boards. For each: name, address to pair with, role (share, use or both),
+key fingerprint, and the web page if it has one. Listens 3 seconds by
+default. mDNS stays on the local network: nodes across a VPN or the
+internet are paired by address as before.
+
+Every daemon answers these questions about itself (as
+`usb-bridge-NAME.local`, service `_usb-bridge._tcp`) unless started with
+`--no-mdns`. It shares UDP 5353 with Avahi, Bonjour or Windows' own mDNS.
 
 ### `status`
 

@@ -2,4 +2,4 @@ idf_component_register(SRCS "main.c" "wifi_mgr.c" "indicator.c"
                        INCLUDE_DIRS "."
                        PRIV_REQUIRES ubnode ubproto ubpair ubfake ubusbhost ubweb
                                      nvs_flash esp_wifi esp_netif esp_event esp_timer vfs log
-                                     app_update esp_app_format esp_driver_rmt esp_driver_gpio)
+                                     app_update esp_app_format esp_driver_rmt esp_driver_gpio mdns)

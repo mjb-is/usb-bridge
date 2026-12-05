@@ -1,0 +1,5 @@
+## Managed components (downloaded by idf.py from components.espressif.com).
+dependencies:
+  # mDNS: the device answers as usb-bridge-xxxxxx.local and advertises
+  # _usb-bridge._tcp (its listener) and _https._tcp (its page).
+  espressif/mdns: "~1.15.0"

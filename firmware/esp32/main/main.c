@@ -14,6 +14,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_vfs_eventfd.h"
+#include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
@@ -205,6 +206,41 @@ static void on_hold(int seconds)
     setup_mode();
 }
 
+// ---- mDNS ----
+
+// Answers as usb-bridge-xxxxxx.local and advertises the listener as
+// _usb-bridge._tcp (TXT: name, key fingerprint, role, version) and the page
+// as _https._tcp, so usb-bridge nodes ("usbbridge discover") and browsers
+// find the device without its address.
+static void mdns_announce(ub_node_t *n, const char *fqdn)
+{
+    char host[32];
+    snprintf(host, sizeof(host), "%s", fqdn);
+    char *dot = strstr(host, ".local");
+    if (dot) {
+        *dot = 0;
+    }
+    if (mdns_init() != ESP_OK) {
+        ESP_LOGW(TAG, "mDNS did not start");
+        return;
+    }
+    mdns_hostname_set(host);
+    mdns_instance_name_set(n->name);
+    mdns_txt_item_t txt[] = {
+        {"name", n->name},
+        {"fp", n->id.fp},
+        {"role", "share"},
+        {"ver", esp_app_get_description()->version},
+        {"web", "https"},
+    };
+    if (mdns_service_add(n->name, "_usb-bridge", "_tcp", UB_DEFAULT_PORT, txt, sizeof(txt) / sizeof(txt[0])) != ESP_OK) {
+        ESP_LOGW(TAG, "mDNS: cannot advertise the listener");
+    }
+    mdns_txt_item_t wtxt[] = {{"path", "/"}};
+    mdns_service_add(n->name, "_https", "_tcp", 443, wtxt, 1);
+    ESP_LOGI(TAG, "mDNS: %s.local, _usb-bridge._tcp port %d", host, UB_DEFAULT_PORT);
+}
+
 // ---- firmware update check ----
 
 // After an update the new image runs once "pending": it must show that it
@@ -317,6 +353,7 @@ void app_main(void)
     if (ubweb_start(&wc) != 0) {
         ESP_LOGE(TAG, "the web page did not start");
     }
+    mdns_announce(&node, mdns_name);
     ub_node_listen(&node, UB_DEFAULT_PORT);
 
     if (ssid[0] && !wifi_wait_ip(30000)) {

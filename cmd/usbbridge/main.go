@@ -4,13 +4,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +21,7 @@ import (
 	"github.com/mjb-is/usb-bridge/internal/config"
 	"github.com/mjb-is/usb-bridge/internal/daemon"
 	"github.com/mjb-is/usb-bridge/internal/identity"
+	"github.com/mjb-is/usb-bridge/internal/mdns"
 	"github.com/mjb-is/usb-bridge/internal/paths"
 	"github.com/mjb-is/usb-bridge/internal/ui"
 	"github.com/mjb-is/usb-bridge/internal/wire"
@@ -31,10 +35,12 @@ Usage: usbbridge [--dir DIR] <command> [arguments]
 
 Run on every machine:
   daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug]
-         [--web ADDR [--web-allow IP,..]]
+         [--web ADDR [--web-allow IP,..]] [--no-mdns]
                                run the node (normally started as a service);
                                --web also serves the web interface
   status                       this node, its peers, shares and attachments
+  discover [--seconds N]       usb-bridge nodes on the local network (mDNS),
+                               including ESP32 boards
   tui                          full-screen terminal interface
 
 On the machine with the USB device:
@@ -91,6 +97,8 @@ func main() {
 		err = runDaemon(p, rest)
 	case "service":
 		err = serviceCommand(rest)
+	case "discover":
+		err = runDiscover(rest)
 	case "tui":
 		err = runTUI(p)
 	case "version", "--version", "-v":
@@ -125,6 +133,7 @@ func runDaemon(p paths.Paths, args []string) error {
 	linkTimeout := fs.Int("link-timeout", 0, "seconds a stalled link is kept before reconnecting (default 120; saved)")
 	web := fs.String("web", "", "also serve the web interface on this address (for example 127.0.0.1:8099)")
 	webAllow := fs.String("web-allow", "", "comma separated addresses, besides loopback, allowed to use the web interface")
+	noMDNS := fs.Bool("no-mdns", false, "do not announce this node on the local network (mDNS)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -208,6 +217,23 @@ func runDaemon(p paths.Paths, args []string) error {
 				}
 			}()
 		}
+		if !*noMDNS {
+			if port := listenPort(store.Get().Listen); port > 0 {
+				role := "both"
+				switch {
+				case d.Host == nil && d.Client != nil:
+					role = "use"
+				case d.Client == nil && d.Host != nil:
+					role = "share"
+				}
+				ad := mdns.Advert{Name: store.Get().Name, Port: port, FP: id.FP, Role: role, Version: version}
+				go func() {
+					if err := mdns.Serve(ctx, ad, log); err != nil {
+						log.Warn("mDNS: not announcing this node", "err", err)
+					}
+				}()
+			}
+		}
 		err = d.Run(ctx)
 		if err != nil {
 			log.Error("daemon stopped", "err", err)
@@ -220,4 +246,56 @@ func runDaemon(p paths.Paths, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return run(ctx)
+}
+
+// listenPort is the port of a listen address such as ":3241", or 0.
+func listenPort(addr string) int {
+	if addr == "" {
+		addr = ":3241"
+	}
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// runDiscover lists usb-bridge nodes on the local network (mDNS): other
+// machines running the daemon and ESP32 boards.
+func runDiscover(args []string) error {
+	fs := flag.NewFlagSet("discover", flag.ContinueOnError)
+	secs := fs.Int("seconds", 3, "how long to listen for answers")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	nodes, err := mdns.Browse(context.Background(), time.Duration(*secs)*time.Second)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(nodes)
+	}
+	if len(nodes) == 0 {
+		fmt.Println("No usb-bridge nodes answered. Nodes announce themselves with mDNS (UDP 5353) on the local network only.")
+		return nil
+	}
+	fmt.Printf("%-20s %-22s %-6s %-20s %s\n", "NAME", "ADDRESS", "ROLE", "KEY", "WEB PAGE")
+	for _, n := range nodes {
+		web := "-"
+		if n.Web != "" {
+			host := strings.TrimSuffix(n.Host, ".")
+			if len(n.Addrs) > 0 {
+				host = n.Addrs[0]
+			}
+			web = n.Web + "://" + host + "/"
+		}
+		fmt.Printf("%-20s %-22s %-6s %-20s %s\n", n.Name, n.Addr(), n.Role, identity.ShortFP(n.FP), web)
+	}
+	fmt.Println("\nPair with one: usbbridge pair ADDRESS CODE (the code comes from that node).")
+	return nil
 }

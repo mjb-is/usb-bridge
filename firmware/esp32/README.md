@@ -69,7 +69,7 @@ Why:
 | `components/ubfake` | fake CDC ACM loopback devices behind the backend interface, and the mux that adds them to the real USB port as test devices |
 | `components/ubusbhost` | the real backend on the ESP-IDF USB Host Library |
 | `components/ubweb` | the web page and its API, captive portal DNS, password hashes (`ub_pwhash.c` is portable) |
-| `main` | the ESP app: NVS, Wi-Fi and the setup network, light and button, update check, start |
+| `main` | the ESP app: NVS, Wi-Fi and the setup network, mDNS, light and button, update check, start (`idf_component.yml` pulls `espressif/mdns`) |
 | `host` | plain CMake build of the portable parts for Linux: unit tests and `ubnode_host` |
 
 The device backend interface is `components/ubproto/include/ub_backend.h`
@@ -224,6 +224,17 @@ and updates and is different on every device. To find it:
 
 A new board is flashed over its serial port, so the console is at hand for
 first setup.
+
+## Finding the board (mDNS)
+
+The board answers as `usb-bridge-xxxxxx.local` (the last six hex digits of
+its Wi-Fi MAC, lower case) and advertises two services: `_usb-bridge._tcp`
+on port 3241 (its listener; TXT `name`, `fp` the key fingerprint,
+`role=share`, `ver`, `web=https`) and `_https._tcp` on 443 (its page). So
+`https://usb-bridge-xxxxxx.local/` opens the page from a phone or PC that
+resolves `.local` names, and `usbbridge discover` on a node lists the
+board with the address to pair with. The certificate names this host
+name too.
 
 ## Light and button
 
