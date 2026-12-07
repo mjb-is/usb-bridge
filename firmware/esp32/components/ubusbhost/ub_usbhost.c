@@ -640,7 +640,17 @@ static void wd_task(void *arg)
             }
         }
         if (!stuck) {
-            tries = 0;
+            // The count of tries starts again only when no port waits: right
+            // after a restart the stuck port is not stuck long enough yet.
+            int pending = 0;
+            for (int i = 0; i < MAX_HUBS; i++) {
+                for (int p = 0; p < 8; p++) {
+                    pending |= since[i][p] != 0;
+                }
+            }
+            if (!pending) {
+                tries = 0;
+            }
             continue;
         }
         if (tries >= 4) {
