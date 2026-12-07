@@ -10,9 +10,11 @@ dependencies:
     rules:
       - if: "target in [esp32p4]"
   # The 2.x line, as Waveshare's own P4 examples use: the ESP32-C6 on the
-  # board ships with esp_hosted 2.x firmware, and a 3.x host asks for the
-  # C6 to be updated first (the link stalled under load in a test).
+  # board ships with esp_hosted 2.x firmware (its partition layout fits 2.x
+  # images; 3.x builds the C6 firmware differently), and a 3.x host stalled
+  # under load against it. The C6 should run the same version: build the
+  # 2.13.1 slave for the ESP32-C6 and send it from the Firmware tab.
   espressif/esp_hosted:
-    version: "~2.12.13"
+    version: "~2.13.1"
     rules:
       - if: "target in [esp32p4]"

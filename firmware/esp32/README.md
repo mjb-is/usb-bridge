@@ -152,11 +152,17 @@ What differs from the S3 boards:
   0x0; the bootloader sits at 0x2000 on the P4, the full image takes care
   of that) and `-ota.bin` (update from the page). The P4 build runs only on
   chip revision 3.x.
-* The ESP32-C6 on the board runs the esp_hosted firmware it came with (an
-  early 2.x, which reports no version). Wi-Fi, the setup network and
-  updates over Wi-Fi work with it; esp_hosted asks for the C6 to be updated
-  to match, which this firmware does not do yet. Over the cable the C6 is
-  not involved.
+* The ESP32-C6 on the board runs esp_hosted firmware of its own, which
+  should match the version in this firmware (2.13.1). Waveshare ships an
+  early 2.x that reports no version. The Firmware tab shows the C6's
+  version and takes an update for it: build the esp_hosted 2.13.1 slave for
+  the ESP32-C6 (`idf.py create-project-from-example
+  "espressif/esp_hosted==2.13.1:slave"`, `idf.py set-target esp32c6`,
+  `idf.py build`) and upload `build/network_adapter.bin`, preferably over
+  the cable (API: `POST api/coproc-ota` with the image). The C6 writes it
+  into its other slot, so a failed transfer leaves its firmware as it was.
+  The C6's own serial port is only on the 4 pin header next to it (RX, TX,
+  IO9 and GND), for recovery with a USB serial adapter.
 
 Tested on the board (Rev 1.2, chip revision 3.2), against a Linux node:
 

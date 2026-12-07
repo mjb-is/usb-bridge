@@ -35,6 +35,9 @@ static volatile int ap_on, ap_is_open;
 static int64_t ap_until, window_until, open_until;
 static esp_timer_handle_t retry_timer;
 static int fails;
+// Wi-Fi started: before that the status asks the driver nothing (on the
+// ESP32-P4 each call would go to a co-processor whose link is not up yet).
+static volatile int started;
 static const int backoff_s[] = {1, 2, 4, 8, 15, 30};
 
 static int64_t now_s(void) { return esp_timer_get_time() / 1000000; }
@@ -143,6 +146,7 @@ void wifi_init(const char *hostname, const char *ssid, const char *pass, const c
     }
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE)); // latency over power: serial sticks are chatty
     ESP_ERROR_CHECK(esp_wifi_start());
+    started = 1;
     if (sta_configured) {
         ESP_LOGI(TAG, "connecting to Wi-Fi %s", ssid);
     } else if (!use_sta) {
@@ -239,6 +243,10 @@ void wifi_status(ubweb_wifi_t *o)
     o->sta_connected = sta_up;
     snprintf(o->sta_ssid, sizeof(o->sta_ssid), "%s", sta_ssid);
     snprintf(o->ip, sizeof(o->ip), "%s", ip_str);
+    snprintf(o->ap_ssid, sizeof(o->ap_ssid), "%s", ap_ssid);
+    if (!started) {
+        return;
+    }
     wifi_ap_record_t ai;
     if (sta_up && esp_wifi_sta_get_ap_info(&ai) == ESP_OK) {
         o->rssi = ai.rssi;
