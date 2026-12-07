@@ -264,14 +264,46 @@ int ub_usbhost_high_speed(void) { return port_high_speed; }
 
 // Full speed mode on the P4's high speed port: HCFG.FSLSSupp makes the core
 // skip the high speed handshake at port reset, so everything on the port,
-// the board's hub included, runs at full speed. The core keeps the bit
-// until a soft reset, which the host library does when it recovers the
-// port; it is set again from the library task before the next reset.
+// the board's hub included, runs at full speed. ESP-IDF sets the frame
+// interval (HFIR) only for its full speed PHY; on the UTMI PHY the core
+// would keep a high speed microframe interval, and transfers never finish.
+// So, as Linux's dwc2 driver does, HFIR is set to 1 ms of PHY clocks once
+// the port is enabled. The core keeps FSLSSupp until a soft reset, which
+// the host library does when it recovers the port, so a small task watches
+// both (every millisecond: the first transfer follows the port reset within
+// a few).
 #if CONFIG_IDF_TARGET_ESP32P4
 static void force_full_speed(void)
 {
     if (!port_high_speed && !USB_DWC_HS.hcfg_reg.fslssupp) {
         USB_DWC_HS.hcfg_reg.fslssupp = 1;
+    }
+}
+
+static void fs_task(void *arg)
+{
+    (void)arg;
+    int logged = 0;
+    for (;;) {
+        force_full_speed();
+        // HPRT is only read: writing it back would clear its enable bit.
+        usb_dwc_hprt_reg_t hprt = {.val = USB_DWC_HS.hprt_reg.val};
+        if (hprt.prtena && hprt.prtspd == 1) { // enabled, full speed
+            // UTMI+ at 16 bits runs at 30 MHz, at 8 bits at 60 MHz.
+            uint32_t want = (USB_DWC_HS.gusbcfg_reg.phyif ? 30000u : 60000u) - 1u;
+            usb_dwc_hfir_reg_t hfir = {.val = USB_DWC_HS.hfir_reg.val};
+            if (hfir.frint != want) {
+                uint32_t was = hfir.frint;
+                hfir.frint = want;
+                USB_DWC_HS.hfir_reg.val = hfir.val;
+                if (logged < 3) {
+                    logged++;
+                    UB_LOGI("usb: full speed port: frame interval %u set to %u PHY clocks", (unsigned)was,
+                            (unsigned)want);
+                }
+            }
+        }
+        vTaskDelay(1);
     }
 }
 #endif
@@ -403,13 +435,7 @@ static void lib_task(void *arg)
     (void)arg;
     for (;;) {
         uint32_t flags = 0;
-#if CONFIG_IDF_TARGET_ESP32P4
-        // Wake every 50 ms to keep full speed mode across a port recovery.
-        force_full_speed();
-        usb_host_lib_handle_events(pdMS_TO_TICKS(50), &flags);
-#else
         usb_host_lib_handle_events(portMAX_DELAY, &flags);
-#endif
         if (flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) {
             usb_host_device_free_all();
         }
@@ -973,6 +999,12 @@ ub_backend_t *ub_usbhost_start(int high_speed)
     u->base.ctx = u;
     u->lock = xSemaphoreCreateRecursiveMutex();
     prev_vprintf = esp_log_set_vprintf(log_hook);
+#if CONFIG_UB_USB_DEBUG_LOG
+    static const char *const tags[] = {"USB HOST", "USBH", "HUB", "ENUM", "EXT_HUB", "EXT_PORT", "HCD DWC", "usb_phy"};
+    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+        esp_log_level_set(tags[i], ESP_LOG_DEBUG);
+    }
+#endif
 #if CONFIG_IDF_TARGET_ESP32P4
     port_high_speed = high_speed != 0;
 #else
@@ -992,7 +1024,10 @@ ub_backend_t *ub_usbhost_start(int high_speed)
         return NULL;
     }
 #if CONFIG_IDF_TARGET_ESP32P4
-    force_full_speed();
+    if (!port_high_speed) {
+        force_full_speed();
+        xTaskCreatePinnedToCore(fs_task, "usb_fs", 4096, NULL, 12, NULL, 0);
+    }
     if (usb_host_lib_set_root_port_power(true) != ESP_OK) {
         UB_LOGE("usb: cannot power the USB port");
         return NULL;

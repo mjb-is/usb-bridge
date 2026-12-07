@@ -41,6 +41,15 @@ menu "usb-bridge"
         bool "Debug log (every URB)"
         default n
 
+    config UB_USB_DEBUG_LOG
+        bool "USB host library debug log (enumeration, hubs, ports)"
+        default n
+        help
+            Turns the ESP-IDF USB host library's own log tags (USBH, HUB,
+            ENUM, EXT_HUB, EXT_PORT, HCD DWC, usb_phy) up to debug, for
+            finding out why a device or hub does not enumerate. Needs the
+            log level maximum at debug (CONFIG_LOG_MAXIMUM_LEVEL_DEBUG).
+
     config UB_LED_GPIO
         int "GPIO of the WS2812 RGB light (-1: none)"
         default -1 if IDF_TARGET_ESP32P4
