@@ -42,13 +42,36 @@ static const int backoff_s[] = {1, 2, 4, 8, 15, 30};
 
 static int64_t now_s(void) { return esp_timer_get_time() / 1000000; }
 
-static int ap_clients(void)
+#if !SOC_WIFI_SUPPORTED
+// Wi-Fi on a co-processor (ESP32-P4 board): every driver query is an RPC
+// over SDIO. The status is asked for ten times a second (the light) and by
+// the page and MQTT, and esp_hosted 2.13.1 can crash on a query answered
+// under load (a "success" with no record: hosted_memcpy from NULL). So the
+// signal, channel, power save and setup network clients are read from the
+// main loop only, every few seconds, and the status uses those.
+#define RADIO_CACHE 1
+static volatile int c_rssi, c_channel, c_ps, c_clients;
+static int64_t c_at;
+#else
+#define RADIO_CACHE 0
+#endif
+
+static int ap_clients_now(void)
 {
     wifi_sta_list_t l;
     if (!ap_on || esp_wifi_ap_get_sta_list(&l) != ESP_OK) {
         return 0;
     }
     return l.num;
+}
+
+static int ap_clients(void)
+{
+#if RADIO_CACHE
+    return ap_on ? c_clients : 0;
+#else
+    return ap_clients_now();
+#endif
 }
 
 static void retry_cb(void *arg) { esp_wifi_connect(); }
@@ -183,8 +206,12 @@ void wifi_ap_start(int min_seconds)
     }
     ac.ap.max_connection = 4;
     // One radio: the access point must share the station's channel.
+#if RADIO_CACHE
+    ac.ap.channel = sta_up && c_channel > 0 ? c_channel : 1;
+#else
     wifi_ap_record_t ai;
     ac.ap.channel = sta_up && esp_wifi_sta_get_ap_info(&ai) == ESP_OK ? ai.primary : 1;
+#endif
     esp_wifi_set_mode(WIFI_MODE_APSTA);
     esp_wifi_set_ps(WIFI_PS_NONE);
     esp_err_t e = esp_wifi_set_config(WIFI_IF_AP, &ac);
@@ -221,6 +248,26 @@ void wifi_setup_open(int seconds)
 
 void wifi_tick(void)
 {
+#if RADIO_CACHE
+    // The radio's figures, every 5 s (every second while the setup network
+    // is on, for its clients).
+    if (started && (now_s() - c_at >= 5 || (ap_on && now_s() - c_at >= 1))) {
+        c_at = now_s();
+        wifi_ap_record_t ai;
+        if (sta_up && esp_wifi_sta_get_ap_info(&ai) == ESP_OK) {
+            c_rssi = ai.rssi;
+            c_channel = ai.primary;
+        } else if (!sta_up) {
+            c_rssi = 0;
+            c_channel = 0;
+        }
+        wifi_ps_type_t ps = WIFI_PS_NONE;
+        if (esp_wifi_get_ps(&ps) == ESP_OK) {
+            c_ps = ps != WIFI_PS_NONE;
+        }
+        c_clients = ap_clients_now();
+    }
+#endif
     if (ap_on && (sta_up || wired_up) && now_s() >= ap_until && now_s() >= window_until && ap_clients() == 0) {
         ubweb_captive_dns(0);
         esp_wifi_set_mode(WIFI_MODE_STA);
@@ -247,6 +294,13 @@ void wifi_status(ubweb_wifi_t *o)
     if (!started) {
         return;
     }
+#if RADIO_CACHE
+    if (sta_up) {
+        o->rssi = c_rssi;
+        o->channel = c_channel;
+    }
+    o->power_save = c_ps;
+#else
     wifi_ap_record_t ai;
     if (sta_up && esp_wifi_sta_get_ap_info(&ai) == ESP_OK) {
         o->rssi = ai.rssi;
@@ -255,6 +309,7 @@ void wifi_status(ubweb_wifi_t *o)
     wifi_ps_type_t ps = WIFI_PS_NONE;
     esp_wifi_get_ps(&ps);
     o->power_save = ps != WIFI_PS_NONE;
+#endif
     o->ap_active = ap_on;
     o->ap_open = ap_on && ap_is_open;
     snprintf(o->ap_ssid, sizeof(o->ap_ssid), "%s", ap_ssid);

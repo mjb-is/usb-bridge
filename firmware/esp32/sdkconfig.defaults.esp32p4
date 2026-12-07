@@ -12,6 +12,11 @@ CONFIG_SPIRAM_SPEED_200M=y
 # CLK 18, CMD 19, D0 to D3 14 to 17, C6 reset 54).
 CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y
 CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
+# Allocations up to 16 KB stay in internal RAM (the S3 build sends anything
+# over 1 KB to PSRAM). esp_hosted's SDIO buffers (1.5 KB) are DMA targets:
+# in PSRAM the link failed under traffic (SDIO read errors, then a bogus
+# length and a stop). The P4 has internal RAM to spare.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384
 
 # Ports of the board's hub: more time after power on and after a reset
 # before the first request (the host library tries a port only once).
