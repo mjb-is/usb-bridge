@@ -306,6 +306,7 @@ progress { width: 100%; }
   <div class="access" id="usbSpeed">
     <label><input type="radio" name="usbSpeed" value="full"> Full speed (12 Mbit/s): every full speed device works</label>
     <label><input type="radio" name="usbSpeed" value="high"> High speed (480 Mbit/s): only high speed devices behind the hub</label>
+    <label id="usbMixedL" class="hidden"><input type="radio" name="usbSpeed" value="mixed"> Mixed (TinyUSB, experimental): the hub at high speed, every device at its own speed</label>
   </div>
   <div class="row"><button class="primary" id="usbGo">Save and restart</button></div>
   <div class="msg" id="usbMsg"></div>
@@ -661,7 +662,8 @@ function render() {
   show("usbCard", !!usb.speed && e.authed);
   if (usb.speed && !$("usbCard").dataset.filled && e.authed) {
     $("usbCard").dataset.filled = "1";
-    const u = document.querySelector("input[name=usbSpeed][value=" + (usb.speed === "high" ? "high" : "full") + "]");
+    show("usbMixedL", !!usb.mixed);
+    const u = document.querySelector("input[name=usbSpeed][value=" + (usb.speed === "high" || usb.speed === "mixed" ? usb.speed : "full") + "]");
     if (u) u.checked = true;
   }
   if (!$("netCard").dataset.filled && e.authed) {

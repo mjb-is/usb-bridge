@@ -660,6 +660,7 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     cJSON_AddNumberToObject(ub, "channels", cfg.usb_channels > 0 ? cfg.usb_channels : 8);
     if (cfg.usb_speed) {
         cJSON_AddStringToObject(ub, "speed", cfg.usb_speed);
+        cJSON_AddBoolToObject(ub, "mixed", cfg.usb_mixed);
         cJSON_AddNumberToObject(ub, "ttRefused", cfg.usb_tt_refused ? cfg.usb_tt_refused() : 0);
     }
     return o;
@@ -1264,8 +1265,8 @@ static esp_err_t m_set_usb_speed(httpd_req_t *r, cJSON *args)
     if (cfg.usb_speed == NULL) {
         return reply_error(r, "this board's USB port runs at full speed only");
     }
-    if (!sp || (strcmp(sp, "full") != 0 && strcmp(sp, "high") != 0)) {
-        return reply_error(r, "the USB speed is full or high");
+    if (!sp || (strcmp(sp, "full") != 0 && strcmp(sp, "high") != 0 && !(cfg.usb_mixed && strcmp(sp, "mixed") == 0))) {
+        return reply_error(r, cfg.usb_mixed ? "the USB speed is full, high or mixed" : "the USB speed is full or high");
     }
     if (cfg_set("usb_speed", sp) != 0) {
         return reply_error(r, "storing the USB speed failed");

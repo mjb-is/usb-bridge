@@ -70,6 +70,22 @@ menu "usb-bridge"
             pairing code). Held 10 s: also resets the page password to the
             default, "admin".
 
+    config UB_USB_TINYUSB
+        bool "TinyUSB backend for the ESP32-P4 (high speed hub with full and low speed devices)"
+        depends on IDF_TARGET_ESP32P4
+        default y
+        help
+            Builds in a second USB backend on TinyUSB's host stack (vendored
+            in components/tinyusb), which does split transactions: the board's
+            hub runs at high speed and full and low speed devices behind it
+            work too. Chosen with Settings, USB speed, "Mixed" (NVS
+            usb_speed "mixed"); the ESP-IDF backend stays the other choice.
+
+    config UB_USB_MIXED_DEFAULT
+        bool "Use the TinyUSB backend (USB speed: mixed) by default"
+        depends on UB_USB_TINYUSB
+        default n
+
     config UB_USB_HIGH_SPEED_DEFAULT
         bool "USB port at high speed by default (ESP32-P4)"
         depends on IDF_TARGET_ESP32P4

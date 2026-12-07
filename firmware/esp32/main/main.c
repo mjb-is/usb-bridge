@@ -28,6 +28,7 @@
 #include "ub_fake_cdc.h"
 #include "ub_log.h"
 #include "ub_node.h"
+#include "ub_tusb.h"
 #include "ub_usbhost.h"
 #include "ubweb.h"
 
@@ -380,22 +381,44 @@ void app_main(void)
     // A port that can run at high speed (P4) runs at full speed unless set
     // to high (Settings, USB speed): see ub_usbhost.h.
     char usb_speed[8];
-#if CONFIG_UB_USB_HIGH_SPEED_DEFAULT
+#if CONFIG_UB_USB_MIXED_DEFAULT
+    setting("usb_speed", "mixed", usb_speed, sizeof(usb_speed));
+#elif CONFIG_UB_USB_HIGH_SPEED_DEFAULT
     setting("usb_speed", "high", usb_speed, sizeof(usb_speed));
 #else
     setting("usb_speed", "full", usb_speed, sizeof(usb_speed));
 #endif
-    if (strcmp(usb_speed, "high") != 0) {
+    int mixed_ok = 0;
+#if CONFIG_UB_USB_TINYUSB
+    mixed_ok = 1;
+#endif
+    if (strcmp(usb_speed, "high") != 0 && !(mixed_ok && strcmp(usb_speed, "mixed") == 0)) {
         snprintf(usb_speed, sizeof(usb_speed), "full");
     }
-    ub_backend_t *usb = ub_usbhost_start(strcmp(usb_speed, "high") == 0);
+    ub_backend_t *usb = NULL;
+    int tusb = 0;
+#if CONFIG_UB_USB_TINYUSB
+    // Mixed: TinyUSB's host stack, the hub at high speed with splits for
+    // full and low speed devices behind it.
+    if (strcmp(usb_speed, "mixed") == 0) {
+        usb = ub_tusb_start();
+        tusb = usb != NULL;
+        if (usb == NULL) {
+            ESP_LOGE(TAG, "TinyUSB did not start: falling back to the ESP-IDF USB host at full speed");
+            snprintf(usb_speed, sizeof(usb_speed), "full");
+        }
+    }
+#endif
+    if (usb == NULL) {
+        usb = ub_usbhost_start(strcmp(usb_speed, "high") == 0);
+    }
     if (usb == NULL) {
         ESP_LOGE(TAG, "no USB host: only the test device can be shared");
     }
     usb_ok = usb != NULL;
     backend = ub_mux_new(usb, 9);
     const char *note = NULL;
-    int (*lost)(void) = usb ? ub_usbhost_lost_devices : NULL;
+    int (*lost)(void) = usb && !tusb ? ub_usbhost_lost_devices : NULL;
     if (backend == NULL) {
         ESP_LOGE(TAG, "no device backend");
     } else {
@@ -518,7 +541,8 @@ void app_main(void)
                           .eth_default_board = eth_default_board(), .target = CONFIG_IDF_TARGET,
                           .usb_channels = ub_usbhost_channels(),
 #if CONFIG_IDF_TARGET_ESP32P4
-                          .usb_speed = usb_speed_s, .usb_tt_refused = ub_usbhost_tt_refused,
+                          .usb_speed = usb_speed_s, .usb_tt_refused = tusb ? NULL : ub_usbhost_tt_refused,
+                          .usb_mixed = mixed_ok,
                           .coproc_version = coproc_ver, .coproc_ota_begin = coproc_ota_begin,
                           .coproc_ota_write = coproc_ota_write, .coproc_ota_end = coproc_ota_end,
                           .coproc_chip = 0x0D, // ESP32-C6

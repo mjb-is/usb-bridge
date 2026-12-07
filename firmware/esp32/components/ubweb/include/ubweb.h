@@ -78,6 +78,7 @@ typedef struct {
     // refused behind a high speed hub. NULL or 0 when not offered.
     int usb_channels;
     const char *usb_speed;
+    int usb_mixed; // "mixed" (TinyUSB: high speed hub with splits) can be chosen
     int (*usb_tt_refused)(void);
     // The Wi-Fi co-processor (the ESP32-C6 on the ESP32-P4 board), or NULL:
     // its firmware version (shown on the page) and its firmware update
