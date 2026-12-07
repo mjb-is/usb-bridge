@@ -6,6 +6,20 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- ESP32 firmware for the ESP32-P4, on the Waveshare ESP32-P4-WIFI6-DEV-KIT
+  (chip revision 3.x): the board's USB hub with three USB-A sockets, Wi-Fi
+  from its ESP32-C6 (esp_hosted), and its own Ethernet port (IP101), chosen
+  by default. One source tree for both chips (`sdkconfig.defaults` plus
+  `sdkconfig.defaults.esp32s3` and `.esp32p4`). Release assets
+  `usb-bridge-esp32p4-VERSION-full.bin` and `-ota.bin`; the ESP32-S3 assets
+  keep their names.
+- ESP32-P4: Settings, USB speed. The port runs at full speed by default, so
+  full speed sticks behind the board's high speed hub work (ESP-IDF has no
+  transaction translator); high speed is for a drive on its own.
+- ESP32 firmware: menuconfig option to log the USB host library at debug
+  level (`UB_USB_DEBUG_LOG`).
+
 ## [0.2.1] - 2026-12-05
 
 ### Fixed

@@ -84,6 +84,7 @@ that Linux and Windows already have, and adds what they lack.
 | Windows on ARM64 | built, but not yet run on ARM64 hardware |
 | Home Assistant OS | an app that uses and shares devices ([usb-bridge-ha](docs/manual/home-assistant.md)) |
 | ESP32-S3 board | shares small devices over Wi-Fi; a wired W5500 module is built but untested. See [firmware/esp32](firmware/esp32/README.md) |
+| ESP32-P4 board (Waveshare ESP32-P4-WIFI6-DEV-KIT) | shares the sticks on its 3 port hub over Ethernet or Wi-Fi. See [firmware/esp32](firmware/esp32/README.md#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit) |
 | macOS, Android | not supported |
 
 There is a command line, a terminal UI (`usbbridge tui`), a desktop app for
@@ -188,6 +189,12 @@ serial mode about 100 KiB/s.
   display adapters and USB-C docks.
 * The board's own test devices are fully tested. Tests with real sticks are
   still in progress.
+
+The same firmware also runs on the Waveshare ESP32-P4-WIFI6-DEV-KIT: a USB hub
+with three USB-A sockets, 100 Mbit Ethernet and Wi-Fi 6, so several sticks on
+one small board. Tested with a Zigbee stick (USB/IP and serial mode), a
+Bluetooth dongle and a thumb drive at once. See
+[ESP32-P4](firmware/esp32/README.md#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit).
 
 Details: [What works on the ESP32](firmware/esp32/README.md#what-works-on-the-esp32)
 and [Suitable boards](firmware/esp32/README.md#suitable-boards). This is not

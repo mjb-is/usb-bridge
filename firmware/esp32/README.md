@@ -1,6 +1,7 @@
-# usb-bridge on the ESP32-S3
+# usb-bridge on the ESP32-S3 and ESP32-P4
 
-Firmware that turns an ESP32-S3 (N16R8: 16 MB flash, 8 MB octal PSRAM)
+Firmware that turns an ESP32-S3 (N16R8: 16 MB flash, 8 MB octal PSRAM), or
+the Waveshare ESP32-P4-WIFI6-DEV-KIT (see [ESP32-P4](#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit)),
 into a usb-bridge **sharing node**: full speed USB sticks (Zigbee, Z-Wave,
 serial) plugged into the S3's OTG port, directly or through a simple hub,
 are shared to up to 4 paired usb-bridge nodes (Linux, Windows or the Home
@@ -91,12 +92,85 @@ What a board needs:
 | [Espressif ESP32-S3-USB-OTG](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-usb-otg/user_guide.html) | Expected to work, not yet tested | ESP32-S3-MINI-1 with 8 MB flash and no PSRAM, which is below the N16R8 the firmware is built for, so it may need a build with a smaller partition table and less memory. A full size USB-A host socket with 5 V at up to 500 mA, switched by the board, so no adapter cable. A small screen and buttons that the firmware does not use. |
 | [Waveshare ESP32-S3-ETH](https://docs.waveshare.com/ESP32-S3-ETH) | Expected to work, not yet tested | ESP32-S3R8 with 16 MB flash, 8 MB PSRAM and a W5500 Ethernet chip on the board. The firmware has a ready made profile for its pins. One USB-C port, and the page does not say it can supply 5 V, so expect to need a USB-C to USB-A OTG adapter and a powered arrangement for the dongle. |
 
-Only the first board has been used with this firmware. The others are chosen
+| [Waveshare ESP32-P4-WIFI6-DEV-KIT](https://docs.waveshare.com/ESP32-P4-WIFI6-DEV-KIT) (Rev 1.2) | Tested | ESP32-P4 build, not S3. Three USB-A sockets on a hub, 100 Mbit Ethernet, Wi-Fi 6 from an ESP32-C6. Jumper on DEVICE for the hub. See [ESP32-P4](#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit). |
+
+Of the S3 boards, only the first has been used with this firmware. The others are chosen
 from their makers' specifications, and the 5 V and USB details in particular
 should be checked on your own board before you rely on it.
 
-The ESP32-P4 boards, some with several USB-A ports and a 100 Mbit Ethernet
-port, could suit a later port of the firmware. They are not supported now.
+### ESP32-P4: Waveshare ESP32-P4-WIFI6-DEV-KIT
+
+The same firmware also builds for the ESP32-P4 (`idf.py set-target
+esp32p4`), for the Waveshare ESP32-P4-WIFI6-DEV-KIT (Rev 1.2 tested: ESP32-P4
+chip revision 3.2, 32 MB PSRAM in the package, 16 MB flash). The board has
+a USB hub with three USB-A sockets on the P4's USB port, a 100 Mbit
+Ethernet port and Wi-Fi 6 from an ESP32-C6 on the board, so it makes a small
+networked USB hub for several sticks at once.
+
+What differs from the S3 boards:
+
+* USB: set the jumper marked HOST and DEVICE to DEVICE (jumper on the
+  middle pin and the DEVICE end). That connects the P4's high speed USB port
+  to the board's hub (a CH334F). With the jumper on HOST the P4 drives one
+  socket directly instead, at high speed, and the hub is off. From
+  Waveshare's schematic and the bus ids seen on the board:
+
+  | Socket | Jumper on DEVICE | Jumper on HOST |
+  |---|---|---|
+  | Double USB-A next to the jumper (J2), both sockets | hub ports 1 and 2 (bus ids 1-1.1, 1-1.2) | not connected |
+  | Double USB-A next to the speaker connector (J8), one socket | hub port 3 (1-1.3) | not connected |
+  | J8, the other socket | not connected | the P4 directly (1-1), high speed |
+  | USB-C marked USB | the P4's separate full speed USB 1.1 port, not used by this firmware | same |
+
+  The hub's fourth port goes only to two test pads (TP1, TP2) on the board.
+  Which of the two J8 sockets is which is not marked; try a stick in each.
+* USB speed: ESP-IDF cannot reach full or low speed devices behind a high
+  speed hub (it has no transaction translator), and most sticks are full
+  speed. So the port runs at full speed by default and the hub with it:
+  every full speed stick works, and a USB 2 drive runs at full speed too.
+  Settings, USB speed, High speed makes high speed devices behind the hub
+  run at 480 Mbit/s, and the full speed ones are then not seen (the page
+  says so). With the jumper on HOST and nothing but one device in the
+  direct socket, high speed suits a drive.
+* 16 USB host channels instead of 8, so several devices at once.
+* Wi-Fi comes from the ESP32-C6 over SDIO (esp_hosted 2.12 and
+  esp_wifi_remote; the page and the setup network work as on the S3).
+* Ethernet: the built in port (IP101) is chosen by default, so on Network
+  Auto a cable takes over from Wi-Fi as soon as it is plugged in.
+* No RGB light. The BOOT button (GPIO 35) is also the Ethernet's data pin
+  TXD1, so it works only while the built in Ethernet is off (Settings,
+  Network: Wi-Fi only, or module None). With Ethernet on, use the serial
+  console (the USB-C socket marked USB TO UART) instead.
+* Setup: a device on a hub port that does not answer while it is being set
+  up would leave the hub's other ports dark (the host library has no
+  timeout there and sets up one device at a time). A watchdog notices a
+  port with a device but nothing set up for 6 seconds and starts the USB
+  port again; the log says "did not answer during setup". On the test
+  board a USB 2 drive did this on about half of all starts, and the restart
+  brought everything up within 15 seconds of boot.
+* Firmware files: `usb-bridge-esp32p4-VERSION-full.bin` (serial flash at
+  0x0; the bootloader sits at 0x2000 on the P4, the full image takes care
+  of that) and `-ota.bin` (update from the page). The P4 build runs only on
+  chip revision 3.x.
+* The ESP32-C6 on the board runs the esp_hosted firmware it came with (an
+  early 2.x, which reports no version). Wi-Fi, the setup network and
+  updates over Wi-Fi work with it; esp_hosted asks for the C6 to be updated
+  to match, which this firmware does not do yet. Over the cable the C6 is
+  not involved.
+
+Tested on the board (Rev 1.2, chip revision 3.2), against a Linux node:
+
+| Test | Result |
+|---|---|
+| Start, Wi-Fi, page, setup network name, mDNS, pairing (first pairing preset) | works |
+| Ethernet: cable in, address, Wi-Fi steps aside on Auto | works |
+| Update from the page | works over the cable (1.58 MB in 12 s) and over Wi-Fi (11 to 14 s); one of three tries over Wi-Fi ended in a restart, not reproduced |
+| Sonoff Zigbee 3.0 Dongle Plus (CP2102N, Z-Stack) over USB/IP | `/dev/ttyUSB0`, Z-Stack answers, 50 of 50 requests in one session, 10 of 10 open and close cycles |
+| The same stick in serial mode (CP210x driver on the ESP) | rfc2217: 50 of 50, 10 of 10 cycles |
+| USB 2 thumb drive, read only | 822 kB/s at full speed; 2.2 MB/s at high speed through the hub (full speed sticks then refused, as described) |
+| CSR Bluetooth 2.0 dongle | `hci0` on the Linux node, inquiry finds devices |
+| All three at once | all work together (drive 751 kB/s while the others are in use) |
+| Restarts | all three devices after 5 of 5 resets and 3 of 3 restarts |
 
 ## Serial bridge mode
 
@@ -329,9 +403,23 @@ idf.py menuconfig        # "usb-bridge": optional presets, light and button pins
 idf.py build flash monitor
 ```
 
-ESP-IDF 5.5. `sdkconfig.defaults` sets the flash size, octal PSRAM, the
-partition table with two OTA slots and rollback, the mbedTLS options (TLS
-1.3, threading) and the network buffers.
+ESP-IDF 5.5 (built and tested with 5.5.6). `sdkconfig.defaults` sets what
+every board shares: the flash size, PSRAM, the partition table with two OTA
+slots and rollback, the mbedTLS options (TLS 1.3, threading) and the network
+buffers. ESP-IDF then reads `sdkconfig.defaults.esp32s3` or
+`sdkconfig.defaults.esp32p4` for the chip: octal PSRAM and the W5500 on the
+S3; chip revision 3.x, the ESP32-C6 Wi-Fi (esp_hosted, pulled in only for
+the P4 by `main/idf_component.yml`), the built in Ethernet and the hub port
+timing on the P4. For the P4:
+
+```
+idf.py set-target esp32p4
+idf.py build flash monitor
+```
+
+To build both from one tree, give each its own build directory and
+sdkconfig, as the release workflow does:
+`idf.py -B build-esp32p4 -D SDKCONFIG=sdkconfig.esp32p4 -D IDF_TARGET=esp32p4 build`.
 
 ## Test devices
 
@@ -515,7 +603,8 @@ the setup network without a login (they are next to the device). Hold for
 default, `admin`, the setup network is open (no password) for those 10
 minutes, and from the next start the network is Wi-Fi with no Ethernet
 module. Pins: `CONFIG_UB_LED_GPIO` (48; 38 on DevKitC-1
-v1.1), `CONFIG_UB_BUTTON_GPIO` (0).
+v1.1; none on the ESP32-P4 board), `CONFIG_UB_BUTTON_GPIO` (0; 35 on the
+ESP32-P4 board, where it works only with the built in Ethernet off).
 
 ## Firmware update
 

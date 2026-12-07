@@ -1,6 +1,7 @@
-# usb-bridge sharing node firmware for the ESP32-S3 (N16R8).
+# usb-bridge sharing node firmware for the ESP32-S3 (N16R8) and the ESP32-P4
+# (Waveshare ESP32-P4-WIFI6-DEV-KIT).
 #
-#   idf.py set-target esp32s3
+#   idf.py set-target esp32s3      # or esp32p4
 #   idf.py menuconfig      # usb-bridge: Wi-Fi, node name, first pairing
 #   idf.py build flash monitor
 #
