@@ -1,4 +1,4 @@
-idf_component_register(SRCS "main.c" "wifi_mgr.c" "eth_mgr.c" "ha_mqtt.c" "indicator.c"
+idf_component_register(SRCS "main.c" "wifi_mgr.c" "eth_mgr.c" "ha_mqtt.c" "indicator.c" "coproc.c"
                        INCLUDE_DIRS "."
                        PRIV_REQUIRES ubnode ubproto ubpair ubfake ubusbhost ubweb
                                      nvs_flash esp_wifi esp_netif esp_event esp_timer vfs log

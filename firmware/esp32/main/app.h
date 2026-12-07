@@ -53,6 +53,17 @@ const char *eth_board_id(int i);
 int eth_custom_supported(void);
 const char *eth_default_board(void);
 
+// ---- the ESP32-P4 board's Wi-Fi co-processor (coproc.c, P4 only) ----
+
+// Its esp_hosted firmware version ("2.12.13", or "unknown").
+void coproc_version(char *out, size_t cap);
+// A firmware update of the co-processor: begin, the image in any number of
+// writes, end (which also switches the co-processor to it). 0 or -1. The
+// host restarts afterwards, to meet the co-processor again.
+int coproc_ota_begin(size_t total);
+int coproc_ota_write(const uint8_t *buf, size_t len);
+int coproc_ota_end(void);
+
 // ---- Home Assistant entities over MQTT discovery (ha_mqtt.c) ----
 
 typedef struct {

@@ -331,6 +331,11 @@ static void check_update(int sta_configured, int sta_up)
     }
 }
 
+#if CONFIG_IDF_TARGET_ESP32P4
+// The Wi-Fi co-processor's firmware version, read once its link is up.
+static char coproc_ver[16];
+#endif
+
 // ---- main ----
 
 void app_main(void)
@@ -491,6 +496,9 @@ void app_main(void)
                           .usb_channels = ub_usbhost_channels(),
 #if CONFIG_IDF_TARGET_ESP32P4
                           .usb_speed = usb_speed_s, .usb_tt_refused = ub_usbhost_tt_refused,
+                          .coproc_version = coproc_ver, .coproc_ota_begin = coproc_ota_begin,
+                          .coproc_ota_write = coproc_ota_write, .coproc_ota_end = coproc_ota_end,
+                          .coproc_chip = 0x0D, // ESP32-C6
 #endif
                           .mqtt_status = ha_mqtt_status, .mqtt_changed = ha_mqtt_reload};
     if (ubweb_start(&wc) != 0) {
@@ -537,6 +545,12 @@ void app_main(void)
         // A network is needed to keep new firmware when Wi-Fi is set up or a
         // cable is in.
         check_update(w.sta_configured || (eth_ok && w.eth_link), net_up(&w));
+#if CONFIG_IDF_TARGET_ESP32P4
+        if (t >= 10 && t % 10 == 0 && (!coproc_ver[0] || strcmp(coproc_ver, "unknown") == 0) && t <= 120) {
+            coproc_version(coproc_ver, sizeof(coproc_ver));
+            ESP_LOGI(TAG, "Wi-Fi co-processor firmware (esp_hosted): %s", coproc_ver);
+        }
+#endif
         if (t == 60 && !eth_skipped) {
             erase_setting("eth_tries"); // ran a minute: Ethernet (if on) is fine
         }

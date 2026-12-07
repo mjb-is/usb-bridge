@@ -79,6 +79,15 @@ typedef struct {
     int usb_channels;
     const char *usb_speed;
     int (*usb_tt_refused)(void);
+    // The Wi-Fi co-processor (the ESP32-C6 on the ESP32-P4 board), or NULL:
+    // its firmware version (shown on the page) and its firmware update
+    // (POST api/coproc-ota with the image; the device restarts after it).
+    // coproc_chip is the chip id an image must name (0x0D: ESP32-C6).
+    const char *coproc_version;
+    int (*coproc_ota_begin)(size_t total);
+    int (*coproc_ota_write)(const uint8_t *buf, size_t len);
+    int (*coproc_ota_end)(void);
+    unsigned coproc_chip;
     // Home Assistant over MQTT: the connection state in words, and "the
     // settings changed" (SetMqtt). NULL: not built in.
     void (*mqtt_status)(char *out, size_t cap);

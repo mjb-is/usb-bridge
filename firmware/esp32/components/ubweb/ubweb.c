@@ -651,6 +651,11 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     }
     cJSON_AddStringToObject(e, "firmwareState", state);
     cJSON_AddStringToObject(e, "target", cfg.target ? cfg.target : "esp32s3");
+    if (cfg.coproc_version) {
+        cJSON *cp = cJSON_AddObjectToObject(e, "coproc");
+        cJSON_AddStringToObject(cp, "version", cfg.coproc_version[0] ? cfg.coproc_version : "unknown");
+        cJSON_AddBoolToObject(cp, "update", cfg.coproc_ota_begin != NULL);
+    }
     cJSON *ub = cJSON_AddObjectToObject(e, "usb");
     cJSON_AddNumberToObject(ub, "channels", cfg.usb_channels > 0 ? cfg.usb_channels : 8);
     if (cfg.usb_speed) {
@@ -1502,6 +1507,80 @@ static esp_err_t ota_handler(httpd_req_t *r)
     return reply_result(r, cJSON_CreateString(part->label));
 }
 
+// The Wi-Fi co-processor's firmware (ESP32-P4 board): the image goes
+// through esp_hosted into the co-processor's other slot; then the device
+// restarts to meet it again. Best sent over the cable: over Wi-Fi the
+// co-processor carries its own update.
+static esp_err_t coproc_ota_handler(httpd_req_t *r)
+{
+    if (plain_gate(r)) {
+        return ESP_OK;
+    }
+    if (!csrf_ok(r)) {
+        httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "missing X-Requested-With");
+        return ESP_OK;
+    }
+    if (!is_authed(r)) {
+        return reply_error(r, "log in first");
+    }
+    if (cfg.coproc_ota_begin == NULL) {
+        return reply_error(r, "this board has no Wi-Fi co-processor");
+    }
+    if (r->content_len < 64 || r->content_len > 4 * 1024 * 1024) {
+        return reply_error(r, "the file is empty or too large");
+    }
+    char *buf = malloc(4096);
+    if (buf == NULL) {
+        return reply_error(r, "out of memory");
+    }
+    size_t left = r->content_len;
+    int started = 0;
+    const char *fail = NULL;
+    while (fail == NULL && left > 0) {
+        int n = httpd_req_recv(r, buf, left < 4096 ? left : 4096);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            fail = "the upload failed";
+            break;
+        }
+        if (!started) {
+            // ESP image header: magic 0xE9, chip id at bytes 12 and 13.
+            unsigned chip = n >= 14 ? ((uint8_t)buf[12] | (uint8_t)buf[13] << 8) : 0xFFFF;
+            if (n < 14 || (uint8_t)buf[0] != 0xE9 || chip != cfg.coproc_chip) {
+                fail = "that is not a firmware image for the Wi-Fi co-processor (ESP32-C6)";
+                break;
+            }
+            if (cfg.coproc_ota_begin(r->content_len) != 0) {
+                fail = "the co-processor did not start the update";
+                break;
+            }
+            started = 1;
+            UB_LOGI("web: Wi-Fi co-processor update, %u bytes", (unsigned)r->content_len);
+        }
+        if (cfg.coproc_ota_write((const uint8_t *)buf, (size_t)n) != 0) {
+            fail = "the co-processor refused part of the image";
+            break;
+        }
+        left -= (size_t)n;
+    }
+    free(buf);
+    if (fail == NULL && cfg.coproc_ota_end() != 0) {
+        fail = "the co-processor did not accept the image";
+    }
+    if (fail != NULL) {
+        UB_LOGW("web: co-processor update: %s", fail);
+        if (started) {
+            ubweb_restart_later(2000); // meet the co-processor afresh
+        }
+        return reply_error(r, fail);
+    }
+    UB_LOGI("web: co-processor update done, restarting");
+    ubweb_restart_later(3000);
+    return reply_result(r, NULL);
+}
+
 // ---- pages ----
 
 static esp_err_t page_handler(httpd_req_t *r)
@@ -1542,6 +1621,7 @@ static void register_all(httpd_handle_t srv)
         {.uri = "/", .method = HTTP_GET, .handler = page_handler},
         {.uri = "/index.html", .method = HTTP_GET, .handler = page_handler},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = ota_handler},
+        {.uri = "/api/coproc-ota", .method = HTTP_POST, .handler = coproc_ota_handler},
         {.uri = "/api/*", .method = HTTP_POST, .handler = api_handler},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {

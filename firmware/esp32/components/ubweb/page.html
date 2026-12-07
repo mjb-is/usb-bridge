@@ -398,6 +398,15 @@ progress { width: 100%; }
   <div class="msg" id="fMsg"></div>
 </section>
 
+<section class="card hidden authOnly" data-tab="firmware" id="cpCard">
+  <h2>Wi-Fi co-processor</h2>
+  <p class="hint">Wi-Fi on this board comes from an ESP32-C6 running esp_hosted firmware, now <span class="mono" id="cpVer">-</span>. Upload an esp_hosted slave image built for the ESP32-C6 (<span class="mono">network_adapter.bin</span>). It goes into the C6's other slot, then the device restarts. Use the cable for this if you can: over Wi-Fi the C6 carries its own update.</p>
+  <div class="row"><input id="cpFile" type="file" accept=".bin"></div>
+  <progress id="cpProg" class="hidden" max="100" value="0"></progress>
+  <div class="row"><button class="primary" id="cpGo">Update the co-processor</button></div>
+  <div class="msg" id="cpMsg"></div>
+</section>
+
 <section class="card hidden authOnly" data-tab="firmware">
   <h2>Restart</h2>
   <p class="hint">The attached device drops for a few seconds and comes back by itself.</p>
@@ -646,6 +655,8 @@ function render() {
       $("mqPassNote").textContent = mq.passwordSet ? "A password is stored. Leave empty to keep it." : "No password stored.";
     }
   }
+  show("cpCard", !!e.coproc && e.authed);
+  if (e.coproc) $("cpVer").textContent = e.coproc.version;
   const usb = e.usb || {};
   show("usbCard", !!usb.speed && e.authed);
   if (usb.speed && !$("usbCard").dataset.filled && e.authed) {
@@ -957,6 +968,26 @@ $("fGo").onclick = () => {
     else restarting("fMsg", "Written to " + j.result + ". Restarting into the new firmware...");
   };
   x.onerror = () => { busy("fGo", false); show("fProg", false); msg("fMsg", "The upload failed.", "err"); };
+  x.send(f);
+};
+$("cpGo").onclick = () => {
+  const f = $("cpFile").files[0];
+  if (!f) return msg("cpMsg", "Choose the co-processor firmware file first.", "err");
+  if (!confirm("Update the Wi-Fi co-processor and restart? Do not power off until the page is back.")) return;
+  const x = new XMLHttpRequest();
+  x.open("POST", "api/coproc-ota");
+  x.setRequestHeader("X-Requested-With", "usbbridge");
+  x.setRequestHeader("Content-Type", "application/octet-stream");
+  show("cpProg", true); busy("cpGo", true); msg("cpMsg", "Uploading...");
+  x.upload.onprogress = (ev) => { if (ev.lengthComputable) $("cpProg").value = (100 * ev.loaded) / ev.total; };
+  x.onload = () => {
+    busy("cpGo", false);
+    let j = {};
+    try { j = JSON.parse(x.responseText); } catch (e) { j = { error: "unexpected answer" }; }
+    if ("error" in j) { show("cpProg", false); msg("cpMsg", j.error, "err"); }
+    else restarting("cpMsg", "Sent to the co-processor. Restarting...");
+  };
+  x.onerror = () => { busy("cpGo", false); show("cpProg", false); msg("cpMsg", "The upload failed.", "err"); };
   x.send(f);
 };
 
