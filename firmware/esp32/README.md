@@ -486,8 +486,11 @@ the link through one (see Throughput).
    do not see it); the default is every paired node.
 
 If the stored network cannot be joined within 30 seconds after a start, the
-setup network comes up as well (and goes again once the device is on the
-network and nobody uses the setup network).
+setup network comes up as well, and the same happens when the device has
+had no network at all (no Wi-Fi and no cable) for 2 minutes while running.
+It goes again once the device is on a network and nobody uses the setup
+network. The setup network always uses its WPA2 password; the only way to
+an open setup network is the button (below).
 
 To start again from the setup network with the default page password (for
 example a moved board or a forgotten password), hold BOOT for 10 seconds.

@@ -223,9 +223,15 @@ void wifi_ap_start(int min_seconds)
     ap_on = 1;
     ap_is_open = want_open;
     ubweb_captive_dns(1);
-    if (want_open) {
-        ESP_LOGW(TAG, "setup network %s on, OPEN (no password) for now: join it and the setup page opens, or browse "
-                      "to http://192.168.4.1/", ap_ssid);
+    if (want_open && strlen(ap_pass) < 8) {
+        // Only the button (the 10 second hold) opens the setup network on
+        // purpose; this is the fallback for a password that could not be
+        // derived, which should never happen.
+        ESP_LOGE(TAG, "setup network %s on, OPEN because there is NO SETUP PASSWORD (it could not be derived): "
+                      "this should never happen", ap_ssid);
+    } else if (want_open) {
+        ESP_LOGW(TAG, "setup network %s on, OPEN (no password) for now (BOOT held 10 s): join it and the setup page "
+                      "opens, or browse to http://192.168.4.1/", ap_ssid);
     } else {
         // Printed on purpose: the serial console is how someone at the
         // device finds the setup network's password.

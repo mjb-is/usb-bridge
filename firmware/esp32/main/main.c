@@ -422,6 +422,8 @@ void app_main(void)
     static char setup_pass[16];
     if (ub_identity_secret(&node.id, "usb-bridge setup network v1", setup_pass, 3) != 0) {
         setup_pass[0] = 0; // open, rather than no way in
+        ESP_LOGE(TAG, "SETUP NETWORK PASSWORD COULD NOT BE DERIVED FROM THE NODE KEY: the setup network will be OPEN "
+                      "(no password) whenever it comes up. This should never happen.");
     }
     // Network: Auto (cable when it is in, Wi-Fi as well), Wired or Wi-Fi.
     // The wired side runs only with an Ethernet module chosen; Wired falls
@@ -575,12 +577,15 @@ void app_main(void)
         if (t == 60 && !eth_skipped) {
             erase_setting("eth_tries"); // ran a minute: Ethernet (if on) is fine
         }
-        // Wired only and no network for 2 minutes: the setup network comes
-        // up, so the device stays reachable without a cable.
+        // No network at all for 2 minutes while running (Wi-Fi lost, cable
+        // out, or wired only without a cable): the setup network comes up,
+        // WPA2 with its derived password as always, so the device stays
+        // reachable. It goes again once a network is back and nobody is on
+        // it (wifi_tick).
         static int down_s;
         down_s = net_up(&w) ? 0 : down_s + 1;
-        if (!use_sta && down_s == 120 && !w.ap_active) {
-            ESP_LOGW(TAG, "no wired network for 2 minutes: setup network on");
+        if (down_s == 120 && !w.ap_active) {
+            ESP_LOGW(TAG, "no network for 2 minutes: setup network on");
             wifi_ap_start(0);
         }
 
