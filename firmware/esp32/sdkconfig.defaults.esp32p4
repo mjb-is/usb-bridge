@@ -13,5 +13,11 @@ CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y
 CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
 
+# Ports of the board's hub: more time after power on and after a reset
+# before the first request (the host library tries a port only once).
+CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS=100
+CONFIG_USB_HOST_EXT_PORT_CUSTOM_POWER_ON_DELAY_ENABLE=y
+CONFIG_USB_HOST_EXT_PORT_CUSTOM_POWER_ON_DELAY_MS=500
+
 # Wired network: the P4's EMAC with an IP101 PHY (RMII).
 CONFIG_ETH_USE_ESP32_EMAC=y

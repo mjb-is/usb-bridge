@@ -375,11 +375,33 @@ static void device_arrived(uh_t *u, uint8_t addr)
             r->num_interfaces, addr);
 }
 
+#if CONFIG_IDF_TARGET_ESP32P4
+// Hubs the stuck setup watchdog has opened (the host library never reports
+// hubs to clients, so it finds them by address). Client task and watchdog
+// task, under the table lock.
+#define MAX_HUBS 4
+static struct {
+    usb_device_handle_t dev;
+    uint8_t addr;
+    char busid[sizeof(((ub_usb_device_t *)0)->busid)];
+} hubc[MAX_HUBS];
+#endif
+
 static void device_left(uh_t *u, usb_device_handle_t h)
 {
     lock(u);
     udev_t *d = by_handle(u, h);
     if (d == NULL) {
+#if CONFIG_IDF_TARGET_ESP32P4
+        for (int i = 0; i < MAX_HUBS; i++) {
+            if (hubc[i].dev == h) {
+                hubc[i].dev = NULL; // a hub the watchdog had open: let it go
+                unlock(u);
+                usb_host_device_close(u->client, h);
+                return;
+            }
+        }
+#endif
         unlock(u);
         return;
     }
@@ -429,6 +451,224 @@ static void client_task(void *arg)
         u->nnew = 0;
     }
 }
+
+#if CONFIG_IDF_TARGET_ESP32P4
+// ---- stuck setup watchdog (P4) ----
+//
+// On the Waveshare board a USB 2 drive behind the hub, with the hub at full
+// speed, sometimes never answers the first request of its setup (about one
+// start in two). The host library has no timeout there and sets up one
+// device at a time, so every port after it stays dark too. This task asks
+// each hub for its ports' status every 2 s; a port with a device connected
+// and enabled but nothing set up behind it for 6 s is stuck, and the USB
+// port is powered off and on again, so everything is set up afresh. At
+// most 4 tries in a row; a scan without a stuck port starts the count
+// again.
+
+typedef struct {
+    SemaphoreHandle_t done;
+    int status;
+    uint8_t data[8];
+} wd_req_t;
+
+static wd_req_t wd_q; // static: a transfer that never finishes may still write here
+
+static void wd_cb(usb_transfer_t *x)
+{
+    wd_req_t *q = x->context;
+    int n = x->actual_num_bytes - 8;
+    q->status = x->status;
+    memset(q->data, 0, sizeof(q->data));
+    if (n > 0) {
+        memcpy(q->data, x->data_buffer + 8, n > 8 ? 8 : (size_t)n);
+    }
+    usb_host_transfer_free(x);
+    xSemaphoreGive(q->done);
+}
+
+// One control IN request to a hub (up to 8 bytes into wd_q.data): 0 or -1.
+static int wd_ctrl(uh_t *u, usb_device_handle_t dev, uint8_t rt, uint8_t req, uint16_t val, uint16_t idx, uint16_t len)
+{
+    usb_transfer_t *x;
+    if (usb_host_transfer_alloc(8 + 64, 0, &x) != ESP_OK) {
+        return -1;
+    }
+    uint8_t *s = x->data_buffer;
+    s[0] = rt;
+    s[1] = req;
+    s[2] = (uint8_t)val;
+    s[3] = (uint8_t)(val >> 8);
+    s[4] = (uint8_t)idx;
+    s[5] = (uint8_t)(idx >> 8);
+    s[6] = (uint8_t)len;
+    s[7] = (uint8_t)(len >> 8);
+    x->num_bytes = 8 + 64; // IN: rounded up to the hub's packet size
+    x->device_handle = dev;
+    x->bEndpointAddress = 0;
+    x->callback = wd_cb;
+    x->context = &wd_q;
+    x->timeout_ms = 0;
+    xSemaphoreTake(wd_q.done, 0);
+    if (usb_host_transfer_submit_control(u->client, x) != ESP_OK) {
+        usb_host_transfer_free(x);
+        return -1;
+    }
+    if (xSemaphoreTake(wd_q.done, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        return -1; // still with the library, which frees it in wd_cb
+    }
+    return wd_q.status == USB_TRANSFER_STATUS_COMPLETED ? 0 : -1;
+}
+
+// Opens the hubs on the bus that are not open yet (into hubc).
+static void wd_find_hubs(uh_t *u)
+{
+    uint8_t addrs[16];
+    int n = 0;
+    if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) != ESP_OK) {
+        return;
+    }
+    for (int a = 0; a < n; a++) {
+        int known = 0;
+        lock(u);
+        for (int i = 0; i < MAX_DEVS; i++) {
+            known |= u->d[i].used && u->d[i].addr == addrs[a];
+        }
+        for (int i = 0; i < MAX_HUBS; i++) {
+            known |= hubc[i].dev != NULL && hubc[i].addr == addrs[a];
+        }
+        unlock(u);
+        if (known) {
+            continue;
+        }
+        usb_device_handle_t h;
+        if (usb_host_device_open(u->client, addrs[a], &h) != ESP_OK) {
+            continue;
+        }
+        const usb_device_desc_t *dd;
+        usb_device_info_t di;
+        int keep = 0;
+        if (usb_host_get_device_descriptor(h, &dd) == ESP_OK && dd->bDeviceClass == 0x09 &&
+            usb_host_device_info(h, &di) == ESP_OK) {
+            lock(u);
+            for (int i = 0; i < MAX_HUBS && !keep; i++) {
+                if (hubc[i].dev == NULL) {
+                    hubc[i].dev = h;
+                    hubc[i].addr = addrs[a];
+                    make_busid(u, &di, hubc[i].busid, sizeof(hubc[i].busid));
+                    keep = 1;
+                }
+            }
+            unlock(u);
+        }
+        if (!keep) {
+            usb_host_device_close(u->client, h);
+        }
+    }
+}
+
+static void wd_task(void *arg)
+{
+    uh_t *u = arg;
+    wd_q.done = xSemaphoreCreateBinary();
+    static TickType_t since[MAX_HUBS][8];
+    int tries = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        wd_find_hubs(u);
+        usb_device_handle_t hubs[MAX_HUBS] = {0};
+        char ids[MAX_HUBS][sizeof(hubc[0].busid)];
+        lock(u);
+        for (int i = 0; i < MAX_HUBS; i++) {
+            hubs[i] = hubc[i].dev;
+            snprintf(ids[i], sizeof(ids[i]), "%s", hubc[i].busid);
+        }
+        unlock(u);
+        int stuck = 0;
+        char stuck_id[sizeof(ids[0]) + 4] = "";
+        TickType_t now = xTaskGetTickCount();
+        for (int i = 0; i < MAX_HUBS; i++) {
+            if (hubs[i] == NULL) {
+                memset(since[i], 0, sizeof(since[i]));
+                continue;
+            }
+            // Hub descriptor: bNbrPorts is byte 2.
+            if (wd_ctrl(u, hubs[i], 0xA0, 6, 0x2900, 0, 8) != 0) {
+                // Gone (unplugged, or the port went off): let go of it, so
+                // the library can free it; it is found again if it is back.
+                lock(u);
+                if (hubc[i].dev == hubs[i]) {
+                    hubc[i].dev = NULL;
+                }
+                unlock(u);
+                usb_host_device_close(u->client, hubs[i]);
+                memset(since[i], 0, sizeof(since[i]));
+                continue;
+            }
+            int nports = wd_q.data[2];
+            nports = nports < 1 ? 1 : nports > 7 ? 7 : nports;
+            for (int p = 1; p <= nports; p++) {
+                if (wd_ctrl(u, hubs[i], 0xA3, 0, 0, (uint16_t)p, 4) != 0) {
+                    continue; // GET_STATUS of the port
+                }
+                int status = wd_q.data[0] | wd_q.data[1] << 8;
+                char want[sizeof(ids[0]) + 4];
+                snprintf(want, sizeof(want), "%s.%u", ids[i], (unsigned)(p & 7));
+                int present = 0, full = 1;
+                lock(u);
+                for (int k = 0; k < MAX_DEVS; k++) {
+                    if (u->d[k].used && strcmp(u->d[k].info.dev.busid, want) == 0) {
+                        present = 1;
+                    }
+                    if (!u->d[k].used) {
+                        full = 0;
+                    }
+                }
+                for (int k = 0; k < MAX_HUBS; k++) {
+                    present |= hubc[k].dev != NULL && strcmp(hubc[k].busid, want) == 0;
+                }
+                unlock(u);
+                if ((status & 3) == 3 && !present && !full) { // connected and enabled, nothing set up
+                    if (since[i][p] == 0) {
+                        since[i][p] = now;
+                    } else if (now - since[i][p] >= pdMS_TO_TICKS(6000)) {
+                        stuck = 1;
+                        snprintf(stuck_id, sizeof(stuck_id), "%s", want);
+                    }
+                } else {
+                    since[i][p] = 0;
+                }
+            }
+        }
+        if (!stuck) {
+            tries = 0;
+            continue;
+        }
+        if (tries >= 4) {
+            continue; // gave up; a scan without a stuck port starts again
+        }
+        tries++;
+        UB_LOGW("usb: the device on %s did not answer during setup: starting the USB port again (try %d of 4)",
+                stuck_id, tries);
+        memset(since, 0, sizeof(since));
+        // Let go of the hubs first: clients hear nothing when a hub goes,
+        // and an open handle would keep it from being freed.
+        for (int i = 0; i < MAX_HUBS; i++) {
+            lock(u);
+            usb_device_handle_t h = hubc[i].dev;
+            hubc[i].dev = NULL;
+            unlock(u);
+            if (h) {
+                usb_host_device_close(u->client, h);
+            }
+        }
+        usb_host_lib_set_root_port_power(false);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        force_full_speed();
+        usb_host_lib_set_root_port_power(true);
+        vTaskDelay(pdMS_TO_TICKS(4000)); // time to set everything up again
+    }
+}
+#endif
 
 static void lib_task(void *arg)
 {
@@ -1044,6 +1284,9 @@ ub_backend_t *ub_usbhost_start(int high_speed)
         return NULL;
     }
     xTaskCreatePinnedToCore(client_task, "usb_client", 6144, u, 9, NULL, 0);
+#if CONFIG_IDF_TARGET_ESP32P4
+    xTaskCreatePinnedToCore(wd_task, "usb_wd", 4096, u, 5, NULL, 0);
+#endif
 #if CONFIG_IDF_TARGET_ESP32P4
     UB_LOGI("usb: host ready on the high speed port, running at %s speed (hubs supported), waiting for devices",
             port_high_speed ? "high" : "full");
