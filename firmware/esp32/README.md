@@ -132,6 +132,14 @@ What differs from the S3 boards:
   run at 480 Mbit/s, and the full speed ones are then not seen (the page
   says so). With the jumper on HOST and nothing but one device in the
   direct socket, high speed suits a drive.
+* USB speed, Mixed (experimental): a second USB host stack, TinyUSB
+  (vendored in `components/tinyusb`, see its `VENDORED.md`), which does
+  the split transactions ESP-IDF cannot. The hub runs at high speed and
+  every device at its own speed behind it: a drive at 480 Mbit/s next to
+  full speed sticks. It is built in (menuconfig `UB_USB_TINYUSB`) but not
+  the default yet (`UB_USB_MIXED_DEFAULT`); Full speed with ESP-IDF stays
+  the default and the fallback. Isochronous devices (audio, webcams) work
+  on neither.
 * 16 USB host channels instead of 8, so several devices at once.
 * Wi-Fi comes from the ESP32-C6 over SDIO (esp_hosted 2.13.1 and
   esp_wifi_remote; the page and the setup network work as on the S3). The

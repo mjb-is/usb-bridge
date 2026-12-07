@@ -19,6 +19,18 @@ All notable changes are recorded here. The format follows
   transaction translator); high speed is for a drive on its own.
 - ESP32 firmware: menuconfig option to log the USB host library at debug
   level (`UB_USB_DEBUG_LOG`).
+- ESP32-P4: USB speed "Mixed" (experimental): a TinyUSB based USB backend
+  with split transactions, so a high speed hub carries high, full and low
+  speed devices together.
+- ESP32-P4: the Wi-Fi co-processor's (ESP32-C6) firmware version shows on
+  the page and can be updated from it; esp_hosted 2.13.1 on both sides.
+- ESP32-P4: BOOT works as a button for 3 seconds after a start, before the
+  built in Ethernet takes its pin.
+
+### Changed
+- ESP32 firmware: the setup network also comes up after 2 minutes without
+  any network while running (before: only in Wired mode). It always has its
+  WPA2 password; only the 10 second BOOT hold opens it.
 
 ## [0.2.1] - 2026-12-05
 
