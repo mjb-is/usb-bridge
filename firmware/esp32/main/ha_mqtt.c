@@ -199,7 +199,11 @@ static cJSON *entity(const char *component, const char *obj, const char *name, c
     cJSON_AddItemToArray(ids, cJSON_CreateString(node_id));
     cJSON_AddStringToObject(d, "name", cfg.node->name);
     cJSON_AddStringToObject(d, "mf", "usb-bridge");
+#if CONFIG_IDF_TARGET_ESP32P4
+    cJSON_AddStringToObject(d, "mdl", "ESP32-P4 sharing node");
+#else
     cJSON_AddStringToObject(d, "mdl", "ESP32-S3 sharing node");
+#endif
     cJSON_AddStringToObject(d, "sw", esp_app_get_description()->version);
     ubweb_wifi_t w = {0};
     cfg.net_status(&w);
@@ -582,7 +586,7 @@ void ha_mqtt_start(const ha_cfg_t *c)
 {
     cfg = *c;
     uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    esp_base_mac_addr_get(mac); // the Wi-Fi station MAC on the S3
     snprintf(node_id, sizeof(node_id), "usbbridge_%02x%02x%02x", mac[3], mac[4], mac[5]);
     snprintf(t_state, sizeof(t_state), "usb-bridge/%s/state", node_id);
     snprintf(t_avail, sizeof(t_avail), "usb-bridge/%s/status", node_id);

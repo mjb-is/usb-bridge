@@ -3,3 +3,13 @@ dependencies:
   # mDNS: the device answers as usb-bridge-xxxxxx.local and advertises
   # _usb-bridge._tcp (its listener) and _https._tcp (its page).
   espressif/mdns: "~1.15.0"
+  # ESP32-P4: no radio of its own. Wi-Fi comes from the ESP32-C6 on the
+  # board over SDIO; esp_wifi_remote keeps the esp_wifi API.
+  espressif/esp_wifi_remote:
+    version: "~1.6.5"
+    rules:
+      - if: "target in [esp32p4]"
+  espressif/esp_hosted:
+    version: "~3.1.0"
+    rules:
+      - if: "target in [esp32p4]"

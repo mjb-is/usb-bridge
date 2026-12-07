@@ -33,12 +33,13 @@ void wifi_setup_window(int seconds);
 void wifi_tick(void);
 void wifi_status(ubweb_wifi_t *out);
 
-// ---- wired network, W5500 on SPI (eth_mgr.c) ----
+// ---- wired network: W5500 on SPI (ESP32-S3) or the built in EMAC
+// (ESP32-P4) (eth_mgr.c) ----
 
-// Starts Ethernet for board profile board ("waveshare-s3-eth",
+// Starts Ethernet for board profile board (S3: "waveshare-s3-eth",
 // "goouuu-w5500", or "custom" with pins "SCLK,MOSI,MISO,CS,INT,RST", INT
-// and RST -1 for none). 0 when a W5500 answered; -1 for no profile, bad
-// pins or no chip (everything undone, Wi-Fi carries on).
+// and RST -1 for none; P4: "p4-builtin"). 0 when the chip answered; -1 for
+// no profile, bad pins or no chip (everything undone, Wi-Fi carries on).
 int eth_start(const char *board, const char *custom_pins, const char *hostname);
 // Fills the eth_* fields of the status.
 void eth_status(ubweb_wifi_t *out);
@@ -46,6 +47,11 @@ void eth_status(ubweb_wifi_t *out);
 int eth_parse_pins(const char *s, int pins[6]);
 int eth_check_pins(const char *s);
 const char *eth_board_label(const char *id);
+// The profiles of this chip by index (NULL past the end), whether custom
+// pins are offered, and the profile used while none is stored.
+const char *eth_board_id(int i);
+int eth_custom_supported(void);
+const char *eth_default_board(void);
 
 // ---- Home Assistant entities over MQTT discovery (ha_mqtt.c) ----
 

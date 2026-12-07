@@ -23,16 +23,29 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
 #include "ub_log.h"
 #include "usb/usb_host.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "soc/usb_dwc_struct.h"
+#endif
 
 #define MAX_DEVS 12   // table entries, hubs included
 #define MAX_EPS 32
 #define MAX_IFACES 16
 #define CLOSE_WAIT_MS 3000
-// Transfer buffers must be internal DMA memory on the S3, so long bulk
-// URBs (usb-storage sends up to 120 KiB) run as a series of chunks.
+// Transfer buffers must be internal DMA memory, so long bulk URBs
+// (usb-storage sends up to 120 KiB) run as a series of chunks. The P4 has
+// more internal RAM and a high speed port, where bigger chunks pay.
+#if CONFIG_IDF_TARGET_ESP32P4
+#define CHUNK 32768
+#define PATH_PREFIX "/esp32p4/usb1/"
+#define HOST_CHANNELS 16
+#else
 #define CHUNK 8192
+#define PATH_PREFIX "/esp32s3/usb1/"
+#define HOST_CHANNELS 8
+#endif
 #define EVQ 16
 
 #define REASON_CHANNELS "not enough USB channels: unplug another device or use fewer hubs"
@@ -228,17 +241,40 @@ static void make_busid(uh_t *u, const usb_device_info_t *di, char *out, size_t c
 // for its control endpoint). Such a device never reaches us, so count those
 // messages to tell the user.
 static volatile int no_channel_events;
+static volatile int tt_events;
 static vprintf_like_t prev_vprintf;
 
 static int log_hook(const char *fmt, va_list ap)
 {
     if (strstr(fmt, "No more HCD channels") != NULL) {
         no_channel_events++;
+    } else if (strstr(fmt, "transaction translator") != NULL) {
+        // A full or low speed device behind a high speed hub (hub.c).
+        tt_events++;
     }
     return prev_vprintf(fmt, ap);
 }
 
 int ub_usbhost_lost_devices(void) { return no_channel_events; }
+int ub_usbhost_tt_refused(void) { return tt_events; }
+int ub_usbhost_channels(void) { return HOST_CHANNELS; }
+
+static int port_high_speed;
+int ub_usbhost_high_speed(void) { return port_high_speed; }
+
+// Full speed mode on the P4's high speed port: HCFG.FSLSSupp makes the core
+// skip the high speed handshake at port reset, so everything on the port,
+// the board's hub included, runs at full speed. The core keeps the bit
+// until a soft reset, which the host library does when it recovers the
+// port; it is set again from the library task before the next reset.
+#if CONFIG_IDF_TARGET_ESP32P4
+static void force_full_speed(void)
+{
+    if (!port_high_speed && !USB_DWC_HS.hcfg_reg.fslssupp) {
+        USB_DWC_HS.hcfg_reg.fslssupp = 1;
+    }
+}
+#endif
 
 // Not done: skipping devices with nothing to share (a USB-C dock's billboard
 // device) through the enumeration filter would save a channel, but on IDF
@@ -284,7 +320,7 @@ static void device_arrived(uh_t *u, uint8_t addr)
     d->is_hub = dd->bDeviceClass == 0x09; // hub class
     ub_usb_device_t *r = &d->info.dev;
     make_busid(u, &di, r->busid, sizeof(r->busid));
-    snprintf(r->path, sizeof(r->path), "/esp32s3/usb1/%s", r->busid);
+    snprintf(r->path, sizeof(r->path), PATH_PREFIX "%s", r->busid);
     r->busnum = 1;
     r->devnum = di.dev_addr;
     r->speed = di.speed == USB_SPEED_LOW ? UB_SPEED_LOW : di.speed == USB_SPEED_FULL ? UB_SPEED_FULL : UB_SPEED_HIGH;
@@ -366,8 +402,14 @@ static void lib_task(void *arg)
 {
     (void)arg;
     for (;;) {
-        uint32_t flags;
+        uint32_t flags = 0;
+#if CONFIG_IDF_TARGET_ESP32P4
+        // Wake every 50 ms to keep full speed mode across a port recovery.
+        force_full_speed();
+        usb_host_lib_handle_events(pdMS_TO_TICKS(50), &flags);
+#else
         usb_host_lib_handle_events(portMAX_DELAY, &flags);
+#endif
         if (flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) {
             usb_host_device_free_all();
         }
@@ -917,7 +959,7 @@ static const ub_backend_ops_t uh_ops = {
     .close = uh_close,
 };
 
-ub_backend_t *ub_usbhost_start(void)
+ub_backend_t *ub_usbhost_start(int high_speed)
 {
     static uh_t *u;
     if (u) {
@@ -931,14 +973,31 @@ ub_backend_t *ub_usbhost_start(void)
     u->base.ctx = u;
     u->lock = xSemaphoreCreateRecursiveMutex();
     prev_vprintf = esp_log_set_vprintf(log_hook);
+#if CONFIG_IDF_TARGET_ESP32P4
+    port_high_speed = high_speed != 0;
+#else
+    (void)high_speed; // the S3's port is full speed only
+    port_high_speed = 0;
+#endif
     usb_host_config_t hc = {
         .skip_phy_setup = false,
         .intr_flags = ESP_INTR_FLAG_LEVEL1,
+#if CONFIG_IDF_TARGET_ESP32P4
+        // Powered below, once the speed is set.
+        .root_port_unpowered = true,
+#endif
     };
     if (usb_host_install(&hc) != ESP_OK) {
         UB_LOGE("usb: host library install failed");
         return NULL;
     }
+#if CONFIG_IDF_TARGET_ESP32P4
+    force_full_speed();
+    if (usb_host_lib_set_root_port_power(true) != ESP_OK) {
+        UB_LOGE("usb: cannot power the USB port");
+        return NULL;
+    }
+#endif
     xTaskCreatePinnedToCore(lib_task, "usb_lib", 4096, NULL, 10, NULL, 0);
     usb_host_client_config_t cc = {
         .is_synchronous = false,
@@ -950,6 +1009,11 @@ ub_backend_t *ub_usbhost_start(void)
         return NULL;
     }
     xTaskCreatePinnedToCore(client_task, "usb_client", 6144, u, 9, NULL, 0);
+#if CONFIG_IDF_TARGET_ESP32P4
+    UB_LOGI("usb: host ready on the high speed port, running at %s speed (hubs supported), waiting for devices",
+            port_high_speed ? "high" : "full");
+#else
     UB_LOGI("usb: host ready (hubs supported), waiting for devices");
+#endif
     return &u->base;
 }

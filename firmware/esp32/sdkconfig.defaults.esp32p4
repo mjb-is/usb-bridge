@@ -1,0 +1,17 @@
+# ESP32-P4 (Waveshare ESP32-P4-WIFI6-DEV-KIT): chip revision 3.x, 16 MB
+# flash, 32 MB PSRAM in the package, Wi-Fi 6 from an ESP32-C6 on SDIO
+# (esp_hosted and esp_wifi_remote keep the esp_wifi API), Ethernet from the
+# P4's own EMAC with an IP101 PHY, USB 2.0 high speed OTG to a 4 port hub.
+CONFIG_IDF_TARGET="esp32p4"
+# Revisions 3.x only (the rev < 3 silicon is a different build).
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y
+CONFIG_SPIRAM_SPEED_200M=y
+
+# Wi-Fi through the ESP32-C6 (esp_hosted over SDIO, 4 bit, its default pins
+# CLK 18, CMD 19, D0 to D3 14 to 17, C6 reset 54).
+CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y
+CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
+
+# Wired network: the P4's EMAC with an IP101 PHY (RMII).
+CONFIG_ETH_USE_ESP32_EMAC=y

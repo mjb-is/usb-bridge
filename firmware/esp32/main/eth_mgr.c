@@ -1,19 +1,26 @@
-// Wired network: a WIZnet W5500 on SPI (the ESP32-S3 has no Ethernet MAC of
-// its own), through ESP-IDF's esp_eth driver in MAC RAW mode, so lwIP runs
-// on it like on Wi-Fi. Nothing here runs unless an Ethernet module is
-// chosen in Settings; without a W5500 on the pins the driver's chip check
-// fails, the module is reported as not found and Wi-Fi carries on.
+// Wired network, through ESP-IDF's esp_eth driver, so lwIP runs on it like
+// on Wi-Fi:
 //
-// Wired has the higher route priority, so with both up (Network: Auto) the
-// default route, and so reverse connect, goes over the cable; listeners,
-// the web page and mDNS answer on every interface.
+// * ESP32-S3: a WIZnet W5500 on SPI (the S3 has no Ethernet MAC of its
+//   own), in MAC RAW mode. Without a W5500 on the pins the driver's chip
+//   check fails, the module is reported as not found and Wi-Fi carries on.
+// * ESP32-P4: the P4's own EMAC with the IP101 PHY on the board (RMII), as
+//   on the Waveshare ESP32-P4-WIFI6-DEV-KIT and Espressif's P4 boards: MDC
+//   31, MDIO 52, PHY reset 51, PHY address 1, the 50 MHz RMII clock in on
+//   50, TX_EN 49, TXD0 34, TXD1 35, CRS_DV 28, RXD0 29, RXD1 30 (ESP-IDF's
+//   ETH_ESP32_EMAC_DEFAULT_CONFIG for the P4).
+//
+// Nothing here runs unless an Ethernet module is chosen in Settings (on the
+// P4 the built in one is chosen by default). Wired has the higher route
+// priority, so with both up (Network: Auto) the default route, and so
+// reverse connect, goes over the cable; listeners, the web page and mDNS
+// answer on every interface.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "app.h"
 #include "driver/gpio.h"
-#include "driver/spi_master.h"
 #include "esp_eth.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -22,16 +29,25 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "sdkconfig.h"
+#if !CONFIG_IDF_TARGET_ESP32P4
+#include "driver/spi_master.h"
+#endif
 
 static const char *TAG = "usb-bridge";
 
-// Pins of a board profile; -1 for INT (polled) or RST (none).
+// Pins of a board profile; -1 for INT (polled) or RST (none). The P4's
+// built in Ethernet has fixed pins (above) and none here.
 typedef struct {
     const char *id;
     const char *label;
     int sclk, mosi, miso, cs, intr, rst;
 } eth_board_t;
 
+#if CONFIG_IDF_TARGET_ESP32P4
+static const eth_board_t boards[] = {
+    {"p4-builtin", "Built in Ethernet (IP101)", -1, -1, -1, -1, -1, -1},
+};
+#else
 // Waveshare ESP32-S3-ETH: W5500 on SPI2, MISO 12, MOSI 11, SCLK 13, CS 14,
 // RST 9, INT 10 (Waveshare, "ESP32-S3-ETH Development Environment Setup
 // ESP-IDF", docs.waveshare.com/ESP32-S3-ETH).
@@ -43,6 +59,8 @@ static const eth_board_t boards[] = {
     {"waveshare-s3-eth", "Waveshare ESP32-S3-ETH", 13, 11, 12, 14, 10, 9},
     {"goouuu-w5500", "W5500 module on the GoouuuTech board", 12, 11, 13, 10, 4, 5},
 };
+#endif
+#define NBOARDS (sizeof(boards) / sizeof(boards[0]))
 
 static esp_netif_t *eth_if;
 static esp_eth_handle_t eth_h;
@@ -73,14 +91,39 @@ static void set_ip(const char *s)
 
 const char *eth_board_label(const char *id)
 {
-    for (size_t i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
+    for (size_t i = 0; i < NBOARDS; i++) {
         if (strcmp(boards[i].id, id) == 0) {
             return boards[i].label;
         }
     }
+#if CONFIG_IDF_TARGET_ESP32P4
+    return "";
+#else
     return strcmp(id, "custom") == 0 ? "W5500 on custom pins" : "";
+#endif
 }
 
+const char *eth_board_id(int i) { return i >= 0 && i < (int)NBOARDS ? boards[i].id : NULL; }
+
+int eth_custom_supported(void)
+{
+#if CONFIG_IDF_TARGET_ESP32P4
+    return 0;
+#else
+    return 1;
+#endif
+}
+
+const char *eth_default_board(void)
+{
+#if CONFIG_IDF_TARGET_ESP32P4
+    return "p4-builtin"; // on the board: a cable just works
+#else
+    return "none";
+#endif
+}
+
+#if !CONFIG_IDF_TARGET_ESP32P4
 // A pin the W5500 may use on an ESP32-S3 N16R8: not USB, not flash or
 // octal PSRAM, not a strapping pin.
 static int pin_ok(int p, int optional)
@@ -96,9 +139,15 @@ static int pin_ok(int p, int optional)
     }
     return 1;
 }
+#endif
 
 int eth_parse_pins(const char *s, int pins[6])
 {
+#if CONFIG_IDF_TARGET_ESP32P4
+    (void)s;
+    (void)pins;
+    return -1; // no W5500 on custom pins on the P4: it has its own Ethernet
+#else
     int n = sscanf(s, "%d,%d,%d,%d,%d,%d", &pins[0], &pins[1], &pins[2], &pins[3], &pins[4], &pins[5]);
     if (n != 6) {
         return -1;
@@ -114,6 +163,7 @@ int eth_parse_pins(const char *s, int pins[6])
         }
     }
     return 0;
+#endif
 }
 
 int eth_check_pins(const char *s)
@@ -149,15 +199,42 @@ static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+// Frees what the driver start left (the SPI bus on the S3).
+static void free_bus(void)
+{
+#if !CONFIG_IDF_TARGET_ESP32P4
+    spi_bus_free(SPI2_HOST);
+#endif
+}
+
 int eth_start(const char *board, const char *custom, const char *hostname)
 {
-    int p[6];
     const eth_board_t *b = NULL;
-    for (size_t i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
+    for (size_t i = 0; i < NBOARDS; i++) {
         if (strcmp(boards[i].id, board) == 0) {
             b = &boards[i];
         }
     }
+    esp_eth_mac_t *mac = NULL;
+    esp_eth_phy_t *phy = NULL;
+#if CONFIG_IDF_TARGET_ESP32P4
+    (void)custom;
+    if (b == NULL) {
+        return -1; // no module chosen: nothing runs
+    }
+    snprintf(eth_label, sizeof(eth_label), "%s", b->label);
+    int64_t t0 = esp_timer_get_time();
+    ESP_LOGI(TAG, "Ethernet: starting the built in EMAC with the IP101 PHY (MDC 31, MDIO 52, RST 51)");
+    eth_esp32_emac_config_t ec32 = ETH_ESP32_EMAC_DEFAULT_CONFIG();
+    eth_mac_config_t mc = ETH_MAC_DEFAULT_CONFIG();
+    eth_phy_config_t pc = ETH_PHY_DEFAULT_CONFIG();
+    pc.phy_addr = 1;
+    pc.reset_gpio_num = 51;
+    mac = esp_eth_mac_new_esp32(&ec32, &mc);
+    phy = mac ? esp_eth_phy_new_ip101(&pc) : NULL;
+    const char *chip = "IP101";
+#else
+    int p[6];
     if (b) {
         int q[6] = {b->sclk, b->mosi, b->miso, b->cs, b->intr, b->rst};
         memcpy(p, q, sizeof(p));
@@ -205,14 +282,17 @@ int eth_start(const char *board, const char *custom, const char *hostname)
     eth_mac_config_t mc = ETH_MAC_DEFAULT_CONFIG();
     eth_phy_config_t pc = ETH_PHY_DEFAULT_CONFIG();
     pc.reset_gpio_num = p[5];
-    esp_eth_mac_t *mac = esp_eth_mac_new_w5500(&wc, &mc);
-    esp_eth_phy_t *phy = esp_eth_phy_new_w5500(&pc);
+    mac = esp_eth_mac_new_w5500(&wc, &mc);
+    phy = esp_eth_phy_new_w5500(&pc);
+    const char *chip = "W5500";
+#endif
     esp_eth_config_t ec = ETH_DEFAULT_CONFIG(mac, phy);
     esp_err_t err = mac && phy ? esp_eth_driver_install(&ec, &eth_h) : ESP_ERR_NO_MEM;
     int ms = (int)((esp_timer_get_time() - t0) / 1000);
     if (err != ESP_OK) {
-        // Most likely no W5500 on these pins (its version register did not
-        // answer). Undo everything, so the pins and the bus are free again.
+        // Most likely no chip on these pins (the W5500's version register,
+        // or the PHY's ID, did not answer). Undo everything, so the pins
+        // and the bus are free again.
         if (mac) {
             mac->del(mac);
         }
@@ -220,16 +300,19 @@ int eth_start(const char *board, const char *custom, const char *hostname)
             phy->del(phy);
         }
         eth_h = NULL;
-        spi_bus_free(SPI2_HOST);
+        free_bus();
         char st[48];
-        snprintf(st, sizeof(st), "no W5500 found (looked for %d ms)", ms);
+        snprintf(st, sizeof(st), "no %s found (looked for %d ms)", chip, ms);
         set_state(st);
-        ESP_LOGW(TAG, "Ethernet: no W5500 found (%s, %d ms): Wi-Fi only", esp_err_to_name(err), ms);
+        ESP_LOGW(TAG, "Ethernet: no %s found (%s, %d ms): Wi-Fi only", chip, esp_err_to_name(err), ms);
         return -1;
     }
     uint8_t mac_addr[6];
-    esp_read_mac(mac_addr, ESP_MAC_ETH);
-    esp_eth_ioctl(eth_h, ETH_CMD_S_MAC_ADDR, mac_addr);
+    if (esp_read_mac(mac_addr, ESP_MAC_ETH) == ESP_OK) {
+        esp_eth_ioctl(eth_h, ETH_CMD_S_MAC_ADDR, mac_addr);
+    } else {
+        esp_eth_ioctl(eth_h, ETH_CMD_G_MAC_ADDR, mac_addr);
+    }
     esp_netif_inherent_config_t base = ESP_NETIF_INHERENT_DEFAULT_ETH();
     base.route_prio = 200; // above Wi-Fi (100): the cable wins while it is up
     esp_netif_config_t nc = {.base = &base, .driver = NULL, .stack = ESP_NETIF_NETSTACK_DEFAULT_ETH};
@@ -260,12 +343,14 @@ int eth_start(const char *board, const char *custom, const char *hostname)
         mac->del(mac);
         phy->del(phy);
         eth_h = NULL;
-        spi_bus_free(SPI2_HOST);
-        set_state("the W5500 did not start");
-        ESP_LOGE(TAG, "Ethernet: the W5500 answered but did not start: Wi-Fi only");
+        free_bus();
+        char st[48];
+        snprintf(st, sizeof(st), "the %s did not start", chip);
+        set_state(st);
+        ESP_LOGE(TAG, "Ethernet: the %s answered but did not start: Wi-Fi only", chip);
         return -1;
     }
-    ESP_LOGI(TAG, "Ethernet: W5500 found (%d ms), MAC %02x:%02x:%02x:%02x:%02x:%02x", ms, mac_addr[0], mac_addr[1],
+    ESP_LOGI(TAG, "Ethernet: %s found (%d ms), MAC %02x:%02x:%02x:%02x:%02x:%02x", chip, ms, mac_addr[0], mac_addr[1],
              mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
     return 0;
 }

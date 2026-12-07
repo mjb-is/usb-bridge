@@ -15,6 +15,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "soc/soc_caps.h"
 
 static const char *TAG = "usb-bridge";
 
@@ -118,7 +119,13 @@ void wifi_init(const char *hostname, const char *ssid, const char *pass, const c
     ESP_ERROR_CHECK(esp_timer_create(&ta, &retry_timer));
 
     uint8_t mac[6];
+#if SOC_WIFI_SUPPORTED
     esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+#else
+    // Wi-Fi from a co-processor (ESP32-P4 with an ESP32-C6): name the setup
+    // network after this chip's own MAC, like the node name.
+    esp_base_mac_addr_get(mac);
+#endif
     snprintf(ap_ssid, sizeof(ap_ssid), "usb-bridge-%02X%02X%02X", mac[3], mac[4], mac[5]);
 
     sta_configured = use_sta && ssid && ssid[0];

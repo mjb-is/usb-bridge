@@ -43,19 +43,36 @@ menu "usb-bridge"
 
     config UB_LED_GPIO
         int "GPIO of the WS2812 RGB light (-1: none)"
+        default -1 if IDF_TARGET_ESP32P4
         default 48
-        range -1 48
+        range -1 54
         help
             48 on ESP32-S3-DevKitC-1 v1.0 and most N16R8 clones, 38 on
-            DevKitC-1 v1.1.
+            DevKitC-1 v1.1. None on the Waveshare ESP32-P4-WIFI6-DEV-KIT.
 
     config UB_BUTTON_GPIO
         int "GPIO of the setup button, active low (-1: none)"
+        default 35 if IDF_TARGET_ESP32P4
         default 0
-        range -1 48
+        range -1 54
         help
-            The BOOT button. Held 3 s: setup mode (setup network for 10
-            minutes and a pairing code). Held 10 s: also resets the page
-            password to the default, "admin".
+            The BOOT button (GPIO 0 on the ESP32-S3, 35 on the ESP32-P4).
+            Held 3 s: setup mode (setup network for 10 minutes and a
+            pairing code). Held 10 s: also resets the page password to the
+            default, "admin".
+
+    config UB_USB_HIGH_SPEED_DEFAULT
+        bool "USB port at high speed by default (ESP32-P4)"
+        depends on IDF_TARGET_ESP32P4
+        default n
+        help
+            The ESP32-P4's USB port can run at high speed (480 Mbit/s), but
+            ESP-IDF cannot reach full or low speed devices behind a high
+            speed hub (no transaction translator), and most sticks are full
+            speed. So the port runs at full speed by default, which makes
+            the board's hub a full speed hub and every full speed device
+            behind it works; high speed devices (drives) then run at full
+            speed too. Settings, USB speed changes it per device (NVS
+            "usb_speed": "full" or "high").
 
 endmenu

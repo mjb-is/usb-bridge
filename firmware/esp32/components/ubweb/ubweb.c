@@ -567,9 +567,20 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     cfg_get("eth_board", board, sizeof(board));
     cfg_get("eth_pins", pins, sizeof(pins));
     cJSON_AddStringToObject(ne, "mode", w.net_mode[0] ? w.net_mode : "auto");
-    cJSON_AddStringToObject(ne, "board", board[0] ? board : "none");
+    cJSON_AddStringToObject(ne, "board", board[0] ? board : cfg.eth_default_board ? cfg.eth_default_board : "none");
     cJSON_AddStringToObject(ne, "pins", pins);
     cJSON_AddBoolToObject(ne, "supported", cfg.eth_board_label != NULL);
+    if (cfg.eth_board_id && cfg.eth_board_label) {
+        // The profiles this chip offers, for the page's list.
+        cJSON *bl = cJSON_AddArrayToObject(ne, "boards");
+        for (int i = 0; cfg.eth_board_id(i) != NULL; i++) {
+            cJSON *b = cJSON_CreateObject();
+            cJSON_AddStringToObject(b, "id", cfg.eth_board_id(i));
+            cJSON_AddStringToObject(b, "label", cfg.eth_board_label(cfg.eth_board_id(i)));
+            cJSON_AddItemToArray(bl, b);
+        }
+        cJSON_AddBoolToObject(ne, "custom", cfg.eth_custom_supported ? cfg.eth_custom_supported() : 1);
+    }
     cJSON_AddStringToObject(ne, "ethBoard", w.eth_board);
     cJSON_AddStringToObject(ne, "ethState", w.eth_state[0] ? w.eth_state : "off");
     cJSON_AddBoolToObject(ne, "ethPresent", w.eth_present);
@@ -639,6 +650,13 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
         state = os == ESP_OTA_IMG_PENDING_VERIFY ? "checking" : os == ESP_OTA_IMG_VALID ? "confirmed" : "other";
     }
     cJSON_AddStringToObject(e, "firmwareState", state);
+    cJSON_AddStringToObject(e, "target", cfg.target ? cfg.target : "esp32s3");
+    cJSON *ub = cJSON_AddObjectToObject(e, "usb");
+    cJSON_AddNumberToObject(ub, "channels", cfg.usb_channels > 0 ? cfg.usb_channels : 8);
+    if (cfg.usb_speed) {
+        cJSON_AddStringToObject(ub, "speed", cfg.usb_speed);
+        cJSON_AddNumberToObject(ub, "ttRefused", cfg.usb_tt_refused ? cfg.usb_tt_refused() : 0);
+    }
     return o;
 #undef st
 }
@@ -973,6 +991,9 @@ static esp_err_t m_set_network(httpd_req_t *r, cJSON *args)
     if (strcmp(board, "none") != 0 && !cfg.eth_board_label(board)[0]) {
         return reply_error(r, "unknown Ethernet module");
     }
+    if (strcmp(board, "custom") == 0 && cfg.eth_custom_supported && !cfg.eth_custom_supported()) {
+        return reply_error(r, "this board has its own Ethernet: custom pins are not offered");
+    }
     if (strcmp(board, "custom") == 0 && (strlen(pins) > 40 || cfg.eth_check_pins(pins) != 0)) {
         return reply_error(r, "pins are six numbers SCLK,MOSI,MISO,CS,INT,RST (INT and RST may be -1), all different, "
                               "not USB (19, 20), flash or PSRAM (26 to 37), strapping pins (0, 3, 45, 46), the "
@@ -1230,6 +1251,25 @@ static esp_err_t m_reboot(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+// SetUsbSpeed [speed]: "full" or "high", on a port that can run at high
+// speed (ESP32-P4). Takes effect after a restart, which follows.
+static esp_err_t m_set_usb_speed(httpd_req_t *r, cJSON *args)
+{
+    const char *sp = arg_str(args, 0);
+    if (cfg.usb_speed == NULL) {
+        return reply_error(r, "this board's USB port runs at full speed only");
+    }
+    if (!sp || (strcmp(sp, "full") != 0 && strcmp(sp, "high") != 0)) {
+        return reply_error(r, "the USB speed is full or high");
+    }
+    if (cfg_set("usb_speed", sp) != 0) {
+        return reply_error(r, "storing the USB speed failed");
+    }
+    UB_LOGI("web: USB port at %s speed: restarting", sp);
+    ubweb_restart_later(1500);
+    return reply_result(r, NULL);
+}
+
 typedef struct {
     const char *name;
     int nargs; // -1: any
@@ -1252,6 +1292,7 @@ static const method_t methods[] = {
     {"SetName", 1, AUTH, m_set_name},
     {"SetWifi", 2, AUTH, m_set_wifi},
     {"SetNetwork", 3, AUTH, m_set_network},
+    {"SetUsbSpeed", 1, AUTH, m_set_usb_speed},
     {"SetMqtt", 4, AUTH, m_set_mqtt},
     {"SetMqttTrust", 2, AUTH, m_set_mqtt_trust},
     {"ScanWifi", 0, AUTH, m_scan},

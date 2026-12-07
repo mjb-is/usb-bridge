@@ -36,11 +36,12 @@ typedef struct {
     char ap_ssid[33];
     int ap_clients;
     int setup_window_s;  // seconds left of setup mode started with the button, or 0
-    // The network setting and the wired side (W5500 on SPI).
+    // The network setting and the wired side (W5500 on SPI, or the
+    // ESP32-P4's own Ethernet).
     char net_mode[8];    // "auto", "wired" or "wifi"
     char eth_board[48];  // the Ethernet module chosen, "" for none
     char eth_state[48];  // "off", "no W5500 found", "no cable", "connected", ...
-    int eth_present;     // a W5500 answered
+    int eth_present;     // the Ethernet chip answered
     int eth_link;        // cable in
     int eth_up;          // with an address
     char eth_ip[16];
@@ -63,6 +64,21 @@ typedef struct {
     // and a check of custom pins (0 or -1). NULL: no wired network support.
     const char *(*eth_board_label)(const char *id);
     int (*eth_check_pins)(const char *pins);
+    // The profiles this chip offers by index (NULL past the end), whether
+    // custom pins are offered, and the profile in use while none is stored.
+    // NULL: the ESP32-S3's list and "none".
+    const char *(*eth_board_id)(int i);
+    int (*eth_custom_supported)(void);
+    const char *eth_default_board;
+    // The chip ("esp32s3", "esp32p4"), for the page's wording.
+    const char *target;
+    // The USB port: its host channels, and on a port that can run at high
+    // speed (ESP32-P4) the speed it runs at ("full" or "high", NVS
+    // "usb_speed", SetUsbSpeed restarts) and the full or low speed devices
+    // refused behind a high speed hub. NULL or 0 when not offered.
+    int usb_channels;
+    const char *usb_speed;
+    int (*usb_tt_refused)(void);
     // Home Assistant over MQTT: the connection state in words, and "the
     // settings changed" (SetMqtt). NULL: not built in.
     void (*mqtt_status)(char *out, size_t cap);

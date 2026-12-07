@@ -278,7 +278,7 @@ progress { width: 100%; }
 
 <section class="card hidden authOnly" data-tab="settings" id="netCard">
   <h2>Network</h2>
-  <p class="hint">A W5500 Ethernet module on SPI gives this device a cable connection. Wired is untested on hardware so far.</p>
+  <p class="hint" id="nHint">A W5500 Ethernet module on SPI gives this device a cable connection. Wired is untested on hardware so far.</p>
   <div class="access" id="nMode">
     <label><input type="radio" name="nMode" value="auto"> Auto: the cable while it is plugged in, Wi-Fi otherwise</label>
     <label><input type="radio" name="nMode" value="wired"> Wired only (Wi-Fi stays off unless no module answers)</label>
@@ -298,6 +298,17 @@ progress { width: 100%; }
   </div>
   <div class="row"><button class="primary" id="nNetGo">Save and restart</button></div>
   <div class="msg" id="nNetMsg"></div>
+</section>
+
+<section class="card hidden authOnly" data-tab="settings" id="usbCard">
+  <h2>USB speed</h2>
+  <p class="hint">The USB port can run at high speed (480 Mbit/s), but full and low speed devices behind a high speed hub, such as the hub on this board, cannot be reached then: most sticks (Zigbee, serial, receivers) are full speed. At full speed every full speed device works, and drives run at full speed too.</p>
+  <div class="access" id="usbSpeed">
+    <label><input type="radio" name="usbSpeed" value="full"> Full speed (12 Mbit/s): every full speed device works</label>
+    <label><input type="radio" name="usbSpeed" value="high"> High speed (480 Mbit/s): only high speed devices behind the hub</label>
+  </div>
+  <div class="row"><button class="primary" id="usbGo">Save and restart</button></div>
+  <div class="msg" id="usbMsg"></div>
 </section>
 
 <section class="card hidden authOnly" data-tab="settings" id="mqCard">
@@ -635,8 +646,25 @@ function render() {
       $("mqPassNote").textContent = mq.passwordSet ? "A password is stored. Leave empty to keep it." : "No password stored.";
     }
   }
+  const usb = e.usb || {};
+  show("usbCard", !!usb.speed && e.authed);
+  if (usb.speed && !$("usbCard").dataset.filled && e.authed) {
+    $("usbCard").dataset.filled = "1";
+    const u = document.querySelector("input[name=usbSpeed][value=" + (usb.speed === "high" ? "high" : "full") + "]");
+    if (u) u.checked = true;
+  }
   if (!$("netCard").dataset.filled && e.authed) {
     $("netCard").dataset.filled = "1";
+    if (net.boards) {
+      // The Ethernet choices this chip offers.
+      const sel = $("nBoard");
+      sel.textContent = "";
+      const opt = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); };
+      opt("none", "None");
+      for (const b of net.boards) opt(b.id, b.label);
+      if (net.custom) opt("custom", "W5500 on other pins");
+      if (!net.custom) $("nHint").textContent = "This board has its own Ethernet port: plug a cable in and, on Auto, it takes over from Wi-Fi.";
+    }
     const r = document.querySelector("input[name=nMode][value=" + (net.mode || "auto") + "]");
     if (r) r.checked = true;
     $("nBoard").value = net.board || "none";
@@ -684,8 +712,11 @@ function render() {
     }
     if (!e.devices.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = "Nothing plugged in."; ul.appendChild(li); }
   }
+  const chip = e.target === "esp32p4" ? "ESP32-P4" : "ESP32-S3";
   $("uNote").textContent = e.deviceNote || (e.lostDevices
-    ? "Some plugged in devices are missing: not enough USB channels to set them up. The ESP32-S3 has 8; each hub takes 2, each device 1, and 1 more per endpoint while attached. Use fewer hubs or devices. Devices that need high speed USB (Wi-Fi dongles, cameras) need a PC node."
+    ? "Some plugged in devices are missing: not enough USB channels to set them up. The " + chip + " has " + (usb.channels || 8) + "; each hub takes 2, each device 1, and 1 more per endpoint while attached. Use fewer hubs or devices." + (usb.speed ? "" : " Devices that need high speed USB (Wi-Fi dongles, cameras) need a PC node.")
+    : usb.ttRefused
+    ? "Some plugged in devices are missing: they are full or low speed devices behind a high speed hub, which the USB port cannot reach at high speed. Settings, USB speed: Full speed makes them work."
     : "");
 
   renderPeers("pList", "pNone", "pMsg");
@@ -837,6 +868,7 @@ $("wGo").onclick = () => {
 const BOARD_PINS = {
   "waveshare-s3-eth": "SCLK 13, MOSI 11, MISO 12, CS 14, INT 10, RST 9 (as Waveshare documents the board).",
   "goouuu-w5500": "Wire the module to SCLK 12, MOSI 11, MISO 13, CS 10, INT 4, RST 5, 3.3 V and GND. These pins are free on the board.",
+  "p4-builtin": "The board's RJ45 port: the ESP32-P4's own Ethernet with an IP101 chip, 100 Mbit/s.",
 };
 function netBoardChanged() {
   const b = $("nBoard").value;
@@ -869,6 +901,12 @@ $("nNetGo").onclick = () => {
   call("SetNetwork", mode, board, board === "custom" ? $("nPins").value.replace(/\s/g, "") : "")
     .then(() => restarting("nNetMsg", "Saved. Restarting..."))
     .catch((e) => msg("nNetMsg", e, "err"));
+};
+$("usbGo").onclick = () => {
+  const s = document.querySelector("input[name=usbSpeed]:checked");
+  if (!s) return msg("usbMsg", "Pick a speed.", "err");
+  if (!confirm("Save the USB speed and restart? Attached devices are let go.")) return;
+  call("SetUsbSpeed", s.value).then(() => restarting("usbMsg", "Saved. Restarting...")).catch((e) => msg("usbMsg", e, "err"));
 };
 $("cGo").onclick = () => {
   call("SetPassword", $("cOld").value, $("cNew").value).then(() => { $("cOld").value = $("cNew").value = ""; msg("cMsg", "Password changed.", "good"); refresh(); })

@@ -1,6 +1,7 @@
-// usb-bridge sharing node on the ESP32-S3: settings and node identity in
-// NVS, Wi-Fi (with a setup access point), the web page, the light and
-// button, pairing, then sharing one device with the one paired peer.
+// usb-bridge sharing node on the ESP32-S3 or ESP32-P4: settings and node
+// identity in NVS, Wi-Fi (with a setup access point), the web page, the
+// light and button, pairing, then sharing the USB devices with the paired
+// peers.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -358,15 +359,28 @@ void app_main(void)
 
     char name[UB_NAME_MAX + 1];
     setting("name", CONFIG_UB_NODE_NAME, name, sizeof(name));
+    // The chip's base MAC: the Wi-Fi station MAC on the S3; the P4 has no
+    // radio of its own (its Wi-Fi is an ESP32-C6 on the board).
+    uint8_t smac[6];
+    esp_base_mac_addr_get(smac);
     if (!name[0] || !ub_valid_name(name)) {
-        uint8_t mac[6];
-        esp_read_mac(mac, ESP_MAC_WIFI_STA);
-        snprintf(name, sizeof(name), "esp-%02x%02x%02x", mac[3], mac[4], mac[5]);
+        snprintf(name, sizeof(name), "esp-%02x%02x%02x", smac[3], smac[4], smac[5]);
     }
 
     // The USB port, plus the virtual test device (a loopback serial port on
     // its own bus 9, no USB host channels), which is off unless turned on.
-    ub_backend_t *usb = ub_usbhost_start();
+    // A port that can run at high speed (P4) runs at full speed unless set
+    // to high (Settings, USB speed): see ub_usbhost.h.
+    char usb_speed[8];
+#if CONFIG_UB_USB_HIGH_SPEED_DEFAULT
+    setting("usb_speed", "high", usb_speed, sizeof(usb_speed));
+#else
+    setting("usb_speed", "full", usb_speed, sizeof(usb_speed));
+#endif
+    if (strcmp(usb_speed, "high") != 0) {
+        snprintf(usb_speed, sizeof(usb_speed), "full");
+    }
+    ub_backend_t *usb = ub_usbhost_start(strcmp(usb_speed, "high") == 0);
     if (usb == NULL) {
         ESP_LOGE(TAG, "no USB host: only the test device can be shared");
     }
@@ -391,7 +405,6 @@ void app_main(void)
         ESP_LOGE(TAG, "node start failed");
         return;
     }
-    indicator_start(CONFIG_UB_LED_GPIO, CONFIG_UB_BUTTON_GPIO, led_state, on_hold);
 
     char ssid[33], pass[65];
     setting("wifi_ssid", CONFIG_UB_WIFI_SSID, ssid, sizeof(ssid));
@@ -407,11 +420,21 @@ void app_main(void)
     // back to Wi-Fi when no W5500 answers, so the device stays reachable.
     char eth_board[24], eth_pins[48];
     setting("net_mode", "auto", net_mode, sizeof(net_mode));
-    setting("eth_board", "none", eth_board, sizeof(eth_board));
+    setting("eth_board", eth_default_board(), eth_board, sizeof(eth_board));
     setting("eth_pins", "", eth_pins, sizeof(eth_pins));
     if (strcmp(net_mode, "auto") != 0 && strcmp(net_mode, "wired") != 0 && strcmp(net_mode, "wifi") != 0) {
         snprintf(net_mode, sizeof(net_mode), "auto");
     }
+    int button = CONFIG_UB_BUTTON_GPIO;
+#if CONFIG_IDF_TARGET_ESP32P4
+    // GPIO 35 is the BOOT button and also the Ethernet's RMII TXD1: while
+    // the built in Ethernet runs it is not a button.
+    if (button == 35 && strcmp(net_mode, "wifi") != 0 && strcmp(eth_board, "none") != 0) {
+        ESP_LOGI(TAG, "BOOT button off: its pin carries Ethernet data (Network: Wi-Fi only, or no module, turns it on)");
+        button = -1;
+    }
+#endif
+    indicator_start(CONFIG_UB_LED_GPIO, button, led_state, on_hold);
     esp_err_t nerr = esp_netif_init();
     nerr = nerr == ESP_OK ? esp_event_loop_create_default() : nerr;
     ESP_ERROR_CHECK(nerr);
@@ -454,15 +477,21 @@ void app_main(void)
     memset(pass, 0, sizeof(pass));
 
     static char mdns_name[32];
-    uint8_t smac[6];
-    esp_read_mac(smac, ESP_MAC_WIFI_STA);
     snprintf(mdns_name, sizeof(mdns_name), "usb-bridge-%02x%02x%02x.local", smac[3], smac[4], smac[5]);
 
+    static char usb_speed_s[8];
+    snprintf(usb_speed_s, sizeof(usb_speed_s), "%s", usb_speed);
     ubweb_config_t wc = {.node = &node, .device_note = note, .wifi_status = net_status, .setup_mode = setup_mode,
                           .lost_devices = lost, .setup_password = wifi_setup_password, .mdns_name = mdns_name,
                           .set_test_device = set_test_device, .test_device_on = test_device_on,
                           .test_plug = test_plug, .test_unplugged = test_unplugged,
                           .eth_board_label = eth_board_label, .eth_check_pins = eth_check_pins,
+                          .eth_board_id = eth_board_id, .eth_custom_supported = eth_custom_supported,
+                          .eth_default_board = eth_default_board(), .target = CONFIG_IDF_TARGET,
+                          .usb_channels = ub_usbhost_channels(),
+#if CONFIG_IDF_TARGET_ESP32P4
+                          .usb_speed = usb_speed_s, .usb_tt_refused = ub_usbhost_tt_refused,
+#endif
                           .mqtt_status = ha_mqtt_status, .mqtt_changed = ha_mqtt_reload};
     if (ubweb_start(&wc) != 0) {
         ESP_LOGE(TAG, "the web page did not start");
