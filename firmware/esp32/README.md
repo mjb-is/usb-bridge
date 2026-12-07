@@ -133,8 +133,12 @@ What differs from the S3 boards:
   says so). With the jumper on HOST and nothing but one device in the
   direct socket, high speed suits a drive.
 * 16 USB host channels instead of 8, so several devices at once.
-* Wi-Fi comes from the ESP32-C6 over SDIO (esp_hosted 2.12 and
-  esp_wifi_remote; the page and the setup network work as on the S3).
+* Wi-Fi comes from the ESP32-C6 over SDIO (esp_hosted 2.13.1 and
+  esp_wifi_remote; the page and the setup network work as on the S3). The
+  firmware reads the radio's signal and channel every 5 seconds rather than
+  on every status request (each is a message to the C6), and keeps
+  allocations up to 16 KB in internal RAM, as esp_hosted's buffers are DMA
+  targets; with them in PSRAM the link failed under traffic.
 * Ethernet: the built in port (IP101) is chosen by default, so on Network
   Auto a cable takes over from Wi-Fi as soon as it is plugged in.
 * No RGB light. The BOOT button (GPIO 35) is also the Ethernet's data pin
@@ -170,7 +174,8 @@ Tested on the board (Rev 1.2, chip revision 3.2), against a Linux node:
 |---|---|
 | Start, Wi-Fi, page, setup network name, mDNS, pairing (first pairing preset) | works |
 | Ethernet: cable in, address, Wi-Fi steps aside on Auto | works |
-| Update from the page | works over the cable (1.58 MB in 12 s) and over Wi-Fi (11 to 14 s); one of three tries over Wi-Fi ended in a restart, not reproduced |
+| Update from the page | works over the cable (1.58 MB in 12 s) and over Wi-Fi (5 of 5, 10 to 11 s, with the C6 on esp_hosted 2.13.1) |
+| C6 firmware update from the page | Waveshare's C6 firmware to esp_hosted 2.13.1 over the cable in 16 s |
 | Sonoff Zigbee 3.0 Dongle Plus (CP2102N, Z-Stack) over USB/IP | `/dev/ttyUSB0`, Z-Stack answers, 50 of 50 requests in one session, 10 of 10 open and close cycles |
 | The same stick in serial mode (CP210x driver on the ESP) | rfc2217: 50 of 50, 10 of 10 cycles |
 | USB 2 thumb drive, read only | 822 kB/s at full speed; 2.2 MB/s at high speed through the hub (full speed sticks then refused, as described) |
