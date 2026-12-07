@@ -44,23 +44,36 @@ jobs:
       UB_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build
+      # One source tree, one build directory per chip. The ESP32-S3 assets
+      # keep their names; the ESP32-P4 (Waveshare ESP32-P4-WIFI6-DEV-KIT,
+      # chip revision 3.x) gets its own.
+      - name: Build ESP32-S3
         shell: bash
         working-directory: firmware/esp32
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           . "$IDF_PATH/export.sh"
-          idf.py set-target esp32s3
-          idf.py build
-      - name: Images
+          idf.py -B build-esp32s3 -D SDKCONFIG=sdkconfig.esp32s3 -D IDF_TARGET=esp32s3 -D DEPENDENCIES_LOCK=dependencies.lock.esp32s3 build
+      - name: Build ESP32-P4
         shell: bash
-        working-directory: firmware/esp32/build
+        working-directory: firmware/esp32
         run: |
           . "$IDF_PATH/export.sh"
-          mkdir -p ../../../fw
-          cp usbbridge-esp32.bin "../../../fw/usb-bridge-esp32-${UB_VERSION}-ota.bin"
-          python -m esptool --chip esp32s3 merge_bin -o "../../../fw/usb-bridge-esp32-${UB_VERSION}-full.bin" @flash_args
-          ls -l ../../../fw
+          idf.py -B build-esp32p4 -D SDKCONFIG=sdkconfig.esp32p4 -D IDF_TARGET=esp32p4 -D DEPENDENCIES_LOCK=dependencies.lock.esp32p4 build
+      - name: Images
+        shell: bash
+        working-directory: firmware/esp32
+        run: |
+          . "$IDF_PATH/export.sh"
+          fw="$GITHUB_WORKSPACE/fw"
+          mkdir -p "$fw"
+          (cd build-esp32s3 &&
+            cp usbbridge-esp32.bin "$fw/usb-bridge-esp32-${UB_VERSION}-ota.bin" &&
+            python -m esptool --chip esp32s3 merge_bin -o "$fw/usb-bridge-esp32-${UB_VERSION}-full.bin" @flash_args)
+          (cd build-esp32p4 &&
+            cp usbbridge-esp32.bin "$fw/usb-bridge-esp32p4-${UB_VERSION}-ota.bin" &&
+            python -m esptool --chip esp32p4 merge_bin -o "$fw/usb-bridge-esp32p4-${UB_VERSION}-full.bin" @flash_args)
+          ls -l "$fw"
       - uses: actions/upload-artifact@v4
         with:
           name: firmware

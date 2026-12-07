@@ -20,7 +20,8 @@ def platform(name: str) -> str:
     if n == "sha256sums.txt":
         return "Checksums"
     if "esp32" in n:
-        return "ESP32-S3 firmware (full flash image)" if n.endswith("-full.bin") else "ESP32-S3 firmware (OTA update)"
+        chip = "ESP32-P4" if "esp32p4" in n else "ESP32-S3"
+        return f"{chip} firmware (full flash image)" if n.endswith("-full.bin") else f"{chip} firmware (OTA update)"
     arm = re.search(r"arm64|aarch64", n) is not None
     arch = "ARM64" if arm else "x64"
     if n.endswith(".deb"):
