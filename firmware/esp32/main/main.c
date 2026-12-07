@@ -167,6 +167,7 @@ static int test_unplugged(void) { return backend ? ub_mux_test_unplugged(backend
 
 static char net_mode[8] = "auto"; // NVS net_mode: auto, wired or wifi
 static int eth_skipped;            // Ethernet left off after failed starts
+static int eth_held_off;           // ESP32-P4: BOOT pressed at start, Ethernet left off
 
 static void net_status(ubweb_wifi_t *w)
 {
@@ -175,6 +176,8 @@ static void net_status(ubweb_wifi_t *w)
     snprintf(w->net_mode, sizeof(w->net_mode), "%s", net_mode);
     if (eth_skipped) {
         snprintf(w->eth_state, sizeof(w->eth_state), "left off: crashed 3 starts in a row");
+    } else if (eth_held_off) {
+        snprintf(w->eth_state, sizeof(w->eth_state), "left off: BOOT pressed at start");
     }
 }
 
@@ -430,21 +433,39 @@ void app_main(void)
     if (strcmp(net_mode, "auto") != 0 && strcmp(net_mode, "wired") != 0 && strcmp(net_mode, "wifi") != 0) {
         snprintf(net_mode, sizeof(net_mode), "auto");
     }
-    int button = CONFIG_UB_BUTTON_GPIO;
+    indicator_start(CONFIG_UB_LED_GPIO, CONFIG_UB_BUTTON_GPIO, led_state, on_hold);
+    int eth_wanted = strcmp(net_mode, "wifi") != 0 && strcmp(eth_board, "none") != 0;
 #if CONFIG_IDF_TARGET_ESP32P4
     // GPIO 35 is the BOOT button and also the Ethernet's RMII TXD1: while
-    // the built in Ethernet runs it is not a button.
-    if (button == 35 && strcmp(net_mode, "wifi") != 0 && strcmp(eth_board, "none") != 0) {
-        ESP_LOGI(TAG, "BOOT button off: its pin carries Ethernet data (Network: Wi-Fi only, or no module, turns it on)");
-        button = -1;
+    // the built in Ethernet runs it is not a button. So before Ethernet
+    // starts, BOOT gets a 3 second window: pressed in it, Ethernet stays off
+    // for this start and the button works as usual (held 3 s: setup mode;
+    // 10 s: page password back to admin, setup network open). BOOT held
+    // through a reset enters the ROM's download mode instead (a strapping
+    // pin), so it has to be pressed just after RST is released.
+    if (CONFIG_UB_BUTTON_GPIO == 35 && eth_wanted) {
+        ESP_LOGI(TAG, "BOOT button: press and hold it now (3 s) to keep Ethernet off for this start and use the button");
+        int pressed = 0;
+        for (int i = 0; i < 300 && !pressed; i++) {
+            pressed = indicator_button_down();
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (pressed) {
+            ESP_LOGW(TAG, "BOOT pressed: Ethernet stays off for this start; hold 3 s for setup mode, 10 s to reset "
+                          "the page password");
+            eth_wanted = 0;
+            eth_held_off = 1;
+        } else {
+            indicator_button_off();
+            ESP_LOGI(TAG, "BOOT not pressed: starting Ethernet (the button is off while its pin carries Ethernet data)");
+        }
     }
 #endif
-    indicator_start(CONFIG_UB_LED_GPIO, button, led_state, on_hold);
     esp_err_t nerr = esp_netif_init();
     nerr = nerr == ESP_OK ? esp_event_loop_create_default() : nerr;
     ESP_ERROR_CHECK(nerr);
     int eth_ok = 0;
-    if (strcmp(net_mode, "wifi") != 0 && strcmp(eth_board, "none") != 0) {
+    if (eth_wanted) {
         // Three starts in a row that crashed (or hung) within a minute of
         // starting Ethernet leave it off for this start, so a bad module or
         // wrong pins cannot lock out a board without a serial cable. Only

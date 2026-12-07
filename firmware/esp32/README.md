@@ -142,9 +142,20 @@ What differs from the S3 boards:
 * Ethernet: the built in port (IP101) is chosen by default, so on Network
   Auto a cable takes over from Wi-Fi as soon as it is plugged in.
 * No RGB light. The BOOT button (GPIO 35) is also the Ethernet's data pin
-  TXD1, so it works only while the built in Ethernet is off (Settings,
-  Network: Wi-Fi only, or module None). With Ethernet on, use the serial
-  console (the USB-C socket marked USB TO UART) instead.
+  TXD1, so once the built in Ethernet runs it is not a button. At each
+  start the firmware watches BOOT for 3 seconds before it starts Ethernet
+  (so a start takes about 3 seconds longer; the serial console says so).
+  Pressed in that window, Ethernet stays off for this start and BOOT works
+  as on the S3: held 3 s, setup mode; held 10 s, the page password goes
+  back to `admin` and the setup network is open for 10 minutes. Not
+  pressed, Ethernet starts as usual. GPIO 35 is also a strapping pin: BOOT
+  held during reset puts the chip in its download mode. So the steps are:
+  press RST, release it, then immediately press and hold BOOT for 10 s,
+  then release. If BOOT is held through reset by mistake, press RST again.
+  With Network set to Wi-Fi only (or module None) BOOT works all the time.
+  After the 10 s hold the network settings go back to their defaults,
+  which on this board are Auto with the built in Ethernet: from the next
+  start a cable is used again.
 * Setup: a device on a hub port that does not answer while it is being set
   up would leave the hub's other ports dark (the host library has no
   timeout there and sets up one device at a time). A watchdog notices a
@@ -478,6 +489,13 @@ If the stored network cannot be joined within 30 seconds after a start, the
 setup network comes up as well (and goes again once the device is on the
 network and nobody uses the setup network).
 
+To start again from the setup network with the default page password (for
+example a moved board or a forgotten password), hold BOOT for 10 seconds.
+On the ESP32-P4 board: press RST, release it, then immediately press and
+hold BOOT for 10 s, then release. If BOOT is held through reset by mistake,
+press RST again. The setup network `usb-bridge-XXXXXX` is then open (no
+password) for 10 minutes and the page password is `admin`.
+
 Presets still work for scripted installs: values in NVS namespace `ubcfg`
 (`wifi_ssid`, `wifi_pass`, `name`, and `pair_addr` with `pair_code` for a
 first pairing; the code is erased after one try) or in menuconfig.
@@ -580,7 +598,9 @@ and updates and is different on every device. To find it:
 * **The page**: Settings, Setup network, Show (logged in).
 * **Without either**: hold BOOT for 10 seconds. The page password goes back
   to `admin` and the setup network opens without a password for 10
-  minutes, then needs its password again.
+  minutes, then needs its password again. On the ESP32-P4 board: press RST,
+  release it, then immediately press and hold BOOT for 10 s, then release.
+  If BOOT is held through reset by mistake, press RST again.
 
 A new board is flashed over its serial port, so the console is at hand for
 first setup.
@@ -615,7 +635,8 @@ default, `admin`, the setup network is open (no password) for those 10
 minutes, and from the next start the network is Wi-Fi with no Ethernet
 module. Pins: `CONFIG_UB_LED_GPIO` (48; 38 on DevKitC-1
 v1.1; none on the ESP32-P4 board), `CONFIG_UB_BUTTON_GPIO` (0; 35 on the
-ESP32-P4 board, where it works only with the built in Ethernet off).
+ESP32-P4 board, where it is a button in the first 3 seconds after a start
+and whenever the built in Ethernet is off: see the ESP32-P4 section).
 
 ## Firmware update
 

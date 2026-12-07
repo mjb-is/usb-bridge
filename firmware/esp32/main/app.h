@@ -98,3 +98,7 @@ typedef enum {
 // on_hold(3) or on_hold(10) runs when the button is released after being
 // held that long.
 void indicator_start(int led_gpio, int button_gpio, led_state_t (*state)(void), void (*on_hold)(int seconds));
+// The button is down now (0 without a button), and: stop watching it (its
+// pin is about to be used for something else; ESP32-P4: Ethernet TXD1).
+int indicator_button_down(void);
+void indicator_button_off(void);

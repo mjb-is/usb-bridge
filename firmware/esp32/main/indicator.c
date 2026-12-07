@@ -13,7 +13,7 @@ static const char *TAG = "usb-bridge";
 
 static rmt_channel_handle_t chan;
 static rmt_encoder_handle_t enc;
-static int button = -1;
+static volatile int button = -1;
 static led_state_t (*get_state)(void);
 static void (*hold_cb)(int);
 
@@ -111,6 +111,10 @@ static void run(void *arg)
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
+
+int indicator_button_down(void) { return button >= 0 && gpio_get_level(button) == 0; }
+
+void indicator_button_off(void) { button = -1; }
 
 void indicator_start(int led_gpio, int button_gpio, led_state_t (*state)(void), void (*on_hold)(int seconds))
 {
