@@ -24,6 +24,11 @@
 #define CFG_TUH_DEVICE_MAX 12
 #define CFG_TUH_ENDPOINT_MAX 16
 
+// Control transfers waiting while another is on the bus (TinyUSB runs one
+// at a time for all devices): room for the hub driver's own requests; the
+// backend itself keeps at most one control transfer in TinyUSB's hands.
+#define CFG_TUH_CONTROL_PENDING_QUEUE_SZ 8
+
 #define CFG_TUH_CDC 0
 #define CFG_TUH_HID 0
 #define CFG_TUH_MSC 0

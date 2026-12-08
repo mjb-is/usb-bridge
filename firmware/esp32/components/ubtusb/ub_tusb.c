@@ -328,6 +328,23 @@ void tuh_umount_cb(uint8_t daddr)
 static void pump(tdev_t *d);
 static int send_chunk(tdev_t *d, int qi, rec_t *r, uint8_t addr);
 
+// The device whose control transfer is in TinyUSB's hands, or NULL.
+static tdev_t *ctrl_owner;
+
+// d's control transfer is over: the next device's may go. Lock held.
+static void ctrl_release(tdev_t *d)
+{
+    if (ctrl_owner != d) {
+        return;
+    }
+    ctrl_owner = NULL;
+    for (int i = 0; i < MAX_DEVS && ctrl_owner == NULL; i++) {
+        if (devs[i].used && devs[i].q[0].head != NULL) {
+            pump(&devs[i]);
+        }
+    }
+}
+
 // Reports a URB and forgets its record. Lock held.
 static void finish(tdev_t *d, rec_t *r, int32_t status, int32_t actual)
 {
@@ -413,6 +430,9 @@ static void xfer_cb(tuh_xfer_t *x)
     }
     finish(d, r, status, actual);
     pump(d);
+    if (qi == 0) {
+        ctrl_release(d);
+    }
     unlock();
 }
 
@@ -439,8 +459,10 @@ static int start(tdev_t *d, int qi, rec_t *r)
                         .buffer = urb->length > 0 ? urb->buf : NULL, .complete_cb = xfer_cb,
                         .user_data = cookie(d, qi)};
         q->active = r;
+        ctrl_owner = d;
         if (!tuh_control_xfer(&x)) {
             q->active = NULL;
+            ctrl_owner = NULL;
             return -UB_LINUX_EPROTO;
         }
         return 0;
@@ -502,8 +524,9 @@ static void pump(tdev_t *d)
                 pp = &r->next;
             }
         }
-        // The next one.
-        while (q->active == NULL && q->head != NULL && !d->closing && !d->gone) {
+        // The next one. Control transfers: one at a time for all devices
+        // (TinyUSB has one control slot and a short queue behind it).
+        while (q->active == NULL && q->head != NULL && !d->closing && !d->gone && !(qi == 0 && ctrl_owner != NULL)) {
             rec_t *r = q->head;
             q->head = r->next;
             if (q->head == NULL) {
@@ -737,6 +760,16 @@ static void t_close(ub_backend_t *b, void *h)
             q->active = NULL;
             q->gen++;
             finish(d, a, -UB_LINUX_ESHUTDOWN, 0);
+            if (qi == 0 && ctrl_owner == d) {
+                // Let the other devices' control transfers go (from the
+                // TinyUSB task: this is a session's thread).
+                ctrl_owner = NULL;
+                for (int i = 0; i < MAX_DEVS; i++) {
+                    if (devs[i].used && &devs[i] != d && devs[i].q[0].head != NULL) {
+                        kick(&devs[i]);
+                    }
+                }
+            }
         }
         while (q->head) {
             rec_t *r = q->head;
@@ -890,6 +923,7 @@ static void restart_stack(void)
         }
     }
     tuh_deinit(RHPORT);
+    ctrl_owner = NULL;
     memset(wd.since, 0, sizeof(wd.since));
     wd.hub = 0;
     vTaskDelay(pdMS_TO_TICKS(500));
