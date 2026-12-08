@@ -605,6 +605,7 @@ void app_main(void)
                           .usb_mixed = mixed_ok,
 #if CONFIG_UB_USB_TINYUSB
                           .usb_hubs = tusb ? web_hubs : NULL,
+                          .usb_port_retry = tusb ? ub_tusb_port_retry : NULL,
                           .usb_pools = tusb ? web_pools : NULL,
 #endif
                           .coproc_version = coproc_ver, .coproc_ota_begin = coproc_ota_begin,

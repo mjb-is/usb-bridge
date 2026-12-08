@@ -77,7 +77,10 @@ All notable changes are recorded here. The format follows
   type, over-current callback, the reason an enumeration was given up,
   `tuh_enum_busy`, DWC2 pool counts). A port refused for too many
   devices or hubs, or a too long descriptor, shows that reason and is
-  never power cycled.
+  never power cycled. Its power is switched off (some devices reconnect
+  by themselves after the port is disabled and would be set up and
+  refused every 2.5 s); Retry on the page (`RetryUsbPort`) or a restart
+  switches it on.
 - ESP32-P4: up to 14 sessions at once (devices in use plus lists), was
   6, and one eventfd per session: a 6th device attached at the same time
   was refused with status 5 because the default eventfd pool holds 5.

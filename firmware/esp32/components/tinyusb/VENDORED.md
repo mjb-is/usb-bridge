@@ -49,10 +49,14 @@ When 4608 is merged upstream, take master and apply only the patches it
 has not taken.
 
 Seen with 4608 on the board (8 December 2026): a Yealink CP700 refused for
-a too long configuration descriptor (test build with a 256 byte buffer) is
-enumerated again about every 2.5 s after its port is disabled; it is
-refused each time and nothing else is held up. The backend logs the reason
-once.
+a too long configuration descriptor (test build with a 256 byte buffer)
+reconnects by itself about 2.3 s after 4608 clears PORT_ENABLE: the VL817
+then reports wPortStatus 0x0101, wPortChange 0x0001 (C_PORT_CONNECTION,
+still connected, not enabled, no C_PORT_ENABLE), `hub.c` takes that as a
+new attach (`STATE_CLEAR_CHANGE`, then `STATE_CHECK_CONN`,
+`HCD_EVENT_DEVICE_ATTACH`), and it is set up and refused again, every
+2.5 s. So our backend (not TinyUSB) also switches the port's power off
+after such a refusal; Retry on the page or a restart switches it on.
 
 Ours, in `config/tusb_config.h`: 24 devices and 10 hubs, and
 `CFG_TUH_DWC2_ENDPOINT_MAX` 140, room for 24 devices with about 4

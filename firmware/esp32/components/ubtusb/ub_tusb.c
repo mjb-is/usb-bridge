@@ -888,6 +888,9 @@ typedef struct {
     uint8_t cycles;       // power cycles in a row
     uint8_t no_answer;    // given up on it
     uint8_t oc;           // over-current now
+    uint8_t off;          // switched off by us after a limit (see tuh_enum_failed_cb); on again by retry or restart
+    uint8_t off_pending;  // switch it off at the next tick
+    uint8_t retry_pending; // switch it on again at the next tick (ub_tusb_port_retry)
 } wport_t;
 static struct {
     uint8_t hub;          // hub address being asked, 0 when idle
@@ -978,34 +981,119 @@ static void note_oc(uint8_t hub, uint8_t port, int active)
 void tuh_hub_over_current_cb(uint8_t hub_addr, uint8_t hub_port, bool active) { note_oc(hub_addr, hub_port, active); }
 
 // TinyUSB (patch 3, see VENDORED.md): a device left unconfigured for lack of
-// room; TinyUSB disables its hub port and goes on with the other ports. The
-// watchdog leaves a port with such a reason alone (never power cycles it).
-// Some devices come back after the port is disabled and fail the same way
-// every few seconds (a Yealink CP700 with a too long descriptor did): the
-// reason is logged once until the port is empty.
+// room; TinyUSB disables its hub port and goes on with the other ports. Some
+// devices then reconnect by themselves (a Yealink CP700 with a too long
+// descriptor did, 2.3 s after the port was disabled: C_PORT_CONNECTION with
+// the port still connected), and the hub driver sets them up again, every
+// few seconds. So the port's power is also switched off here: it stays off,
+// with the reason on the page, until Retry (ub_tusb_port_retry) or a
+// restart. The watchdog never power cycles such a port.
 void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint8_t reason)
 {
     (void)rhport;
     char n[48];
     port_name(hub_addr, hub_port, n, sizeof(n));
     int limit = reason == TUH_ENUM_FAIL_NO_ADDRESS ? UB_TUSB_PORT_LIMIT_ADDR : UB_TUSB_PORT_LIMIT_CONFIG;
-    if (hub_addr < NADDR && hub_port <= WD_PORTS && wd.p[hub_addr][hub_port].limit == limit) {
-        wd.p[hub_addr][hub_port].since = 0;
-        return; // said already
-    }
+    int on_hub = hub_addr != 0 && hub_addr < NADDR && hub_port >= 1 && hub_port <= WD_PORTS;
+    const char *after = on_hub ? "that port is switched off until Retry on the page or a restart"
+                               : "the board's port stays unused until the device is unplugged";
     if (reason == TUH_ENUM_FAIL_NO_ADDRESS) {
-        UB_LOGW("usb: the device on %s was not set up: too many devices or hubs (at most %d devices and %d hubs); "
-                "that port is off until it is unplugged",
-                n, CFG_TUH_DEVICE_MAX, CFG_TUH_HUB);
+        UB_LOGW("usb: the device on %s was not set up: too many devices or hubs (at most %d devices and %d hubs); %s",
+                n, CFG_TUH_DEVICE_MAX, CFG_TUH_HUB, after);
     } else {
-        UB_LOGW("usb: the device on %s was not set up: its configuration descriptor is longer than %d bytes; "
-                "that port is off until it is unplugged",
-                n, CFG_TUH_ENUMERATION_BUFSIZE);
+        UB_LOGW("usb: the device on %s was not set up: its configuration descriptor is longer than %d bytes; %s", n,
+                CFG_TUH_ENUMERATION_BUFSIZE, after);
     }
     if (hub_addr < NADDR && hub_port <= WD_PORTS) {
         wport_t *w = &wd.p[hub_addr][hub_port];
         w->limit = (uint8_t)limit;
         w->since = 0;
+        w->off_pending = (uint8_t)on_hub;
+    }
+}
+
+static void off_cb(tuh_xfer_t *x)
+{
+    if (x->result != XFER_RESULT_SUCCESS) {
+        UB_LOGW("usb: the hub did not switch port %u's power", (unsigned)x->setup->wIndex);
+    }
+}
+
+static void retry_take(void);
+
+// From the task loop: switch off the ports refused for a limit, and on
+// again those asked for by Retry.
+static void off_tick(void)
+{
+    retry_take();
+    for (uint8_t a = 1; a < NADDR; a++) {
+        for (uint8_t p = 1; p <= WD_PORTS; p++) {
+            wport_t *w = &wd.p[a][p];
+            if (w->retry_pending) {
+                if (hub_port_set_feature(a, p, HUB_FEATURE_PORT_POWER, off_cb, 0)) {
+                    char n[48];
+                    port_name(a, p, n, sizeof(n));
+                    UB_LOGI("usb: %s switched on again (Retry)", n);
+                    w->retry_pending = 0;
+                    w->off = 0;
+                    w->off_pending = 0;
+                    w->limit = 0;
+                    w->since = 0;
+                }
+                return; // one request per tick
+            }
+            if (w->off_pending) {
+                if (hub_port_clear_feature(a, p, HUB_FEATURE_PORT_POWER, off_cb, 0)) {
+                    w->off_pending = 0;
+                    w->off = 1;
+                }
+                return;
+            }
+        }
+    }
+}
+
+// Retry asked by the page (another task): taken up by retry_take() in the
+// TinyUSB task, which owns the hub tables.
+static char retry_busid[32];
+static int retry_port;
+
+int ub_tusb_port_retry(const char *hub_busid, int port)
+{
+    int r = -1;
+    lock();
+    for (int i = 0; i < nhubsnap; i++) {
+        if (strcmp(hubsnap[i].busid, hub_busid) == 0 && port >= 1 && port <= hubsnap[i].ports &&
+            (hubsnap[i].state[port] == UB_TUSB_PORT_LIMIT_ADDR || hubsnap[i].state[port] == UB_TUSB_PORT_LIMIT_CONFIG)) {
+            snprintf(retry_busid, sizeof(retry_busid), "%s", hub_busid);
+            retry_port = port;
+            r = 0;
+        }
+    }
+    unlock();
+    return r;
+}
+
+static void retry_take(void)
+{
+    char b[32];
+    int port;
+    lock();
+    snprintf(b, sizeof(b), "%s", retry_busid);
+    port = retry_port;
+    retry_busid[0] = 0;
+    unlock();
+    if (!b[0]) {
+        return;
+    }
+    for (uint8_t a = CFG_TUH_DEVICE_MAX + 1; a < NADDR; a++) {
+        char h[32];
+        if (is_hub(a)) {
+            make_busid(a, h, sizeof(h));
+            if (strcmp(h, b) == 0) {
+                wd.p[a][port].retry_pending = 1;
+            }
+        }
     }
 }
 
@@ -1174,7 +1262,8 @@ static void wd_cb(tuh_xfer_t *x)
         uint8_t eh = 0, ep = 0;
         cycling |= tuh_enum_busy(&eh, &ep) && eh == h && ep == p;
         if (!(st & 1)) {
-            if (!cycling) {
+            // switched off by us after a limit: keep the reason until Retry
+            if (!cycling && !w->off && !w->off_pending) {
                 // nothing there (unplugged): forget what this port went through
                 w->since = 0;
                 w->limit = 0;
@@ -1361,6 +1450,7 @@ static void tusb_task(void *arg)
     for (;;) {
         tuh_task_ext(100, false);
         cyc_tick();
+        off_tick();
         if (restarting) {
             restart_stack();
         } else if (xTaskGetTickCount() - last_scan >= pdMS_TO_TICKS(2000)) {

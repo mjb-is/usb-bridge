@@ -884,10 +884,26 @@ function renderUsb(e) {
           const det = el("div", "tdet");
           det.appendChild(el("div", "", what.charAt(0).toUpperCase() + what.slice(1)));
           det.appendChild(el("div", "mono muted", n.b));
-          det.appendChild(el("div", "muted", what.includes("too many") ? "Unplug another device or hub, then this one, and plug it in again."
+          const limit = what.includes("too many") || what.includes("descriptor");
+          const hubPort = n.prob.port !== undefined && n.b.includes(".");
+          det.appendChild(el("div", "muted", what.includes("too many") ? "Unplug another device or hub, then press Retry."
             : what.includes("descriptor") ? "This device is too big for this host to set up."
             : what.includes("over-current") ? "A device draws more than the port can give: use a powered hub."
             : "Unplug it and plug it in again."));
+          if (limit && hubPort) {
+            det.appendChild(el("div", "muted", "The port is switched off so the device is not tried again and again. Retry switches it on (a restart does too)."));
+            if (e.authed) {
+              const acts = el("div", "acts");
+              const b = el("button", "", "Retry");
+              b.onclick = (ev) => {
+                ev.stopPropagation();
+                b.disabled = true;
+                call("RetryUsbPort", n.b.slice(0, n.b.lastIndexOf(".")), n.prob.port).then(refresh).catch(() => { b.disabled = false; });
+              };
+              acts.appendChild(b);
+              det.appendChild(acts);
+            }
+          }
           li.appendChild(det);
         }
       } else {

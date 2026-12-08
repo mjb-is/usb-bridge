@@ -1224,6 +1224,21 @@ static esp_err_t m_set_serial(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+// RetryUsbPort [hubBusid, port]: switch on again a hub port switched off
+// after a limit (too many devices or hubs, descriptor too long).
+static esp_err_t m_retry_usb_port(httpd_req_t *r, cJSON *args)
+{
+    const char *hub = arg_str(args, 0);
+    cJSON *port = cJSON_GetArrayItem(args, 1);
+    if (!hub || !cJSON_IsNumber(port)) {
+        return reply_error(r, "RetryUsbPort takes a hub's bus id and a port number");
+    }
+    if (!cfg.usb_port_retry || cfg.usb_port_retry(hub, port->valueint) != 0) {
+        return reply_error(r, "that port is not switched off");
+    }
+    return reply_result(r, NULL);
+}
+
 static esp_err_t m_set_name(httpd_req_t *r, cJSON *args)
 {
     const char *name = arg_str(args, 0);
@@ -1568,6 +1583,7 @@ static const method_t methods[] = {
     {"SetAccess", 3, AUTH, m_set_access},
     {"SetSerial", 3, AUTH, m_set_serial},
     {"SetName", 1, AUTH, m_set_name},
+    {"RetryUsbPort", 2, AUTH, m_retry_usb_port},
     {"SetWifi", 2, AUTH, m_set_wifi},
     {"SetNetwork", 3, AUTH, m_set_network},
     {"SetUsbSpeed", 1, AUTH, m_set_usb_speed},

@@ -52,6 +52,11 @@ typedef struct {
 } ub_tusb_usage_t;
 void ub_tusb_usage(ub_tusb_usage_t *u);
 
+// Switches on again a hub port switched off after a limit (too many devices
+// or hubs, descriptor too long), so the device there is tried once more.
+// 0, or -1 when that port is not in such a state.
+int ub_tusb_port_retry(const char *hub_busid, int port);
+
 // Short words for a port state ("" for empty or a device).
 const char *ub_tusb_port_state_name(int state);
 

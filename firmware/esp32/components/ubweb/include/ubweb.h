@@ -101,6 +101,8 @@ typedef struct {
     int (*usb_tt_refused)(void);
     // The hubs and their ports, for the page's tree (TinyUSB backend), or NULL.
     int (*usb_hubs)(ubweb_hub_t *out, int max);
+    // Switch a hub port refused for a limit on again (RetryUsbPort), or NULL.
+    int (*usb_port_retry)(const char *hub_busid, int port);
     // How full the USB pools are, as name/used/max triples, or NULL.
     int (*usb_pools)(const char **name, int *used, int *max, int n);
     // The Wi-Fi co-processor (the ESP32-C6 on the ESP32-P4 board), or NULL:
