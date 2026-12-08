@@ -130,6 +130,20 @@ h3 { font-size: 14px; margin: 0 0 6px; }
 .chip2.busy { color: var(--accent); border-color: var(--accent); }
 .chip2.warn { color: var(--warn); border-color: var(--warn); }
 .chip2.off { color: var(--muted); }
+.trow .sh { display: none; }
+/* Phones: less indent, short counts and chips, and names that wrap rather
+   than shrink to a few letters. */
+@media (max-width: 480px) {
+  .tree ul { padding-left: 14px; }
+  .tree ul > li::before, .tree ul > li::after { left: -9px; }
+  .tree ul > li::after { width: 7px; }
+  .trow { gap: 6px; }
+  .trow .tog { width: 16px; }
+  .trow .tname { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.25; }
+  .trow .lg { display: none; }
+  .trow .sh { display: inline; }
+  .chip2 { max-width: none; padding: 2px 6px; }
+}
 .tdet { margin: 0 0 8px 26px; padding: 8px 10px; border-radius: 8px; background: var(--chip); font-size: 13px; overflow-wrap: anywhere; }
 .tdet div + div { margin-top: 3px; }
 .tdet .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
@@ -700,11 +714,11 @@ const treeShut = new Set(); // hubs folded away (bus ids)
 const treeOpen = new Set(); // rows showing their details (bus ids or keys)
 function chipFor(d) {
   const bb = !!d.unavailable && d.unavailable.includes("billboard");
-  if (!d.present) return ["off", "unplugged"];
-  if (d.inUse) return ["busy", "in use by " + (d.inUseBy || "a paired node")];
-  if (bb) return ["off", "not shared"];
-  if (d.unavailable) return ["warn", "unavailable"];
-  return ["free", "free"];
+  if (!d.present) return ["off", "unplugged", "off"];
+  if (d.inUse) return ["busy", "in use by " + (d.inUseBy || "a paired node"), "in use"];
+  if (bb) return ["off", "not shared", "off"];
+  if (d.unavailable) return ["warn", "unavailable", "off"];
+  return ["free", "free", "free"];
 }
 function el(tag, cls, text) {
   const x = document.createElement(tag);
@@ -770,12 +784,16 @@ function treeRow(o) {
     s.title = { "1.5M": "low speed", "12M": "full speed", "480M": "high speed" }[o.speed] || o.speed;
     row.appendChild(s);
   }
-  if (o.count) row.appendChild(el("span", "tcount", o.count));
-  if (o.chip) {
-    const c = el("span", "chip2 " + o.chip[0], o.chip[1]);
-    c.title = o.chip[1];
-    row.appendChild(c);
-  }
+  // Long words for wide screens, short ones for phones (CSS picks).
+  const both = (cls, long, short) => {
+    const x = el("span", cls);
+    x.appendChild(el("span", "lg", long));
+    x.appendChild(el("span", "sh", short || long));
+    x.title = long;
+    return x;
+  };
+  if (o.count) row.appendChild(both("tcount", o.count[0], o.count[1]));
+  if (o.chip) row.appendChild(both("chip2 " + o.chip[0], o.chip[1], o.chip[2]));
   const toggle = () => o.onOpen();
   row.onclick = toggle;
   row.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); } };
@@ -812,7 +830,7 @@ function renderUsb(e) {
         const fold = treeShut.has(n.b);
         const used = n.kids.filter((k) => k.dev || k.hub).length;
         li.appendChild(treeRow({
-          kind: "hub", name: hubName(h, root), speed: h.speed, count: h.ports + " ports, " + used + " used",
+          kind: "hub", name: hubName(h, root), speed: h.speed, count: [h.ports + " ports, " + used + " used", used + "/" + h.ports],
           fold: n.kids.length ? fold : undefined, onFold: () => flip(treeShut, n.b), open: treeOpen.has(n.b), onOpen: () => flip(treeOpen, n.b),
         }));
         if (treeOpen.has(n.b)) {
@@ -841,7 +859,7 @@ function renderUsb(e) {
         const port = "Port " + n.prob.port;
         li.appendChild(treeRow({
           kind: "other", warn: !setting, name: setting ? port + ": setting up" : port + ": " + what.replace(/^not set up: /, "").replace(/^off: /, ""),
-          chip: setting ? ["off", "setting up"] : ["warn", what.startsWith("off") ? "off" : "not set up"],
+          chip: setting ? ["off", "setting up", "wait"] : ["warn", what.startsWith("off") ? "off" : "not set up", what.startsWith("off") ? "off" : "failed"],
           open: treeOpen.has(n.b), onOpen: () => flip(treeOpen, n.b),
         }));
         if (treeOpen.has(n.b)) {
@@ -869,7 +887,7 @@ function renderUsb(e) {
   show("uGoneBox", off.length > 0);
   for (const d of off) {
     const li = el("li");
-    li.appendChild(treeRow({ kind: devKind(d), name: devName(d), chip: ["off", "unplugged"], open: treeOpen.has(d.key), onOpen: () => flip(treeOpen, d.key) }));
+    li.appendChild(treeRow({ kind: devKind(d), name: devName(d), chip: ["off", "unplugged", "off"], open: treeOpen.has(d.key), onOpen: () => flip(treeOpen, d.key) }));
     if (treeOpen.has(d.key) || accessOpen === d.key || modeOpen === d.key) li.appendChild(devDetail(d, e));
     gone.appendChild(li);
   }
