@@ -103,15 +103,35 @@ h3 { font-size: 14px; margin: 0 0 6px; }
 .devs .st.free { color: var(--ok); } .devs .st.busy { color: var(--accent); }
 .devs .st.unav { color: var(--warn); } .devs .st.gone { color: var(--muted); }
 .devs .st.bad { color: var(--bad); }
-.treeh { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin: 14px 0 6px; }
-.tree { list-style: none; margin: 0; padding: 0; font-size: 13px; }
-.tree li { padding: 2px 0; overflow-wrap: anywhere; }
-.tree .bid { color: var(--muted); margin-right: 6px; }
-.tree .hub { font-weight: 600; }
-.tree .prob { color: var(--warn); }
-.tree .gone { color: var(--muted); }
-.devs .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
-.devs .acts button { min-height: 32px; padding: 0 10px; font-size: 13px; }
+/* The USB tree: connector lines drawn with borders, one row per hub, device or port. */
+.treeh { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin: 16px 0 6px; }
+.tree, .tree ul { list-style: none; margin: 0; padding: 0; }
+.tree ul { padding-left: 22px; }
+.tree li { position: relative; }
+.tree ul > li::before { content: ""; position: absolute; left: -13px; top: 0; bottom: 0; border-left: 1px solid var(--line); }
+.tree ul > li:last-child::before { bottom: auto; height: 19px; }
+.tree ul > li::after { content: ""; position: absolute; left: -13px; top: 19px; width: 10px; border-top: 1px solid var(--line); }
+.trow { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 3px 6px; margin-left: -6px; border-radius: 8px; cursor: pointer; }
+.trow:hover { background: var(--chip); }
+.trow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.trow .ico { flex: none; width: 18px; height: 18px; color: var(--muted); }
+.trow .tname { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trow .tcount { flex: none; font-size: 12px; color: var(--muted); }
+.trow .tog { flex: none; width: 22px; height: 22px; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 12px; line-height: 22px; }
+.trow .tog svg { width: 12px; height: 12px; transition: transform .15s; }
+.trow .tog[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.trow .tog.none { visibility: hidden; }
+.chip2 { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 46%; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid var(--line); color: var(--muted); }
+.chip2::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.chip2.free { color: var(--ok); border-color: var(--ok); }
+.chip2.busy { color: var(--accent); border-color: var(--accent); }
+.chip2.warn { color: var(--warn); border-color: var(--warn); }
+.chip2.off { color: var(--muted); }
+.tdet { margin: 0 0 8px 26px; padding: 8px 10px; border-radius: 8px; background: var(--chip); font-size: 13px; overflow-wrap: anywhere; }
+.tdet div + div { margin-top: 3px; }
+.tdet .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.tdet .acts button { min-height: 32px; padding: 0 10px; font-size: 13px; }
+.tdet .access { background: var(--card); }
 .access { margin-top: 8px; padding: 10px; border-radius: 8px; background: var(--chip); }
 .access label { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: var(--text); font-size: 14px; }
 .access input[type=checkbox], .access input[type=radio] { width: auto; flex: none; }
@@ -228,8 +248,7 @@ button.danger.solid { background: var(--bad); color: #fff; }
   <p id="adLogin"></p>
 </section>
 
-<div class="two" data-tab="status">
-  <section class="card">
+<section class="card" data-tab="status">
     <h2>This device</h2>
     <dl class="grid">
       <dt>Name</dt><dd id="dName"></dd>
@@ -243,18 +262,17 @@ button.danger.solid { background: var(--bad); color: #fff; }
       <dt>Certificate</dt><dd><span class="mono" id="dCert"></span> <span class="muted">SHA-256, compare with the browser's</span></dd>
       <dt>Setup net</dt><dd><span id="dAp"></span> <span class="muted" id="dApMore"></span></dd>
     </dl>
-  </section>
-  <section class="card">
-    <h2>Shared USB devices</h2>
-    <ul class="devs" id="uList"></ul>
-    <p class="hint" id="uNote"></p>
-    <div class="hidden" id="uTreeBox">
-      <h3 class="treeh">How they are connected</h3>
-      <ul class="tree" id="uTree"></ul>
-    </div>
-    <div class="msg" id="uMsg"></div>
-  </section>
-</div>
+</section>
+<section class="card" data-tab="status">
+  <h2>USB devices</h2>
+  <ul class="tree" id="uList"></ul>
+  <div class="hidden" id="uGoneBox">
+    <h3 class="treeh">Not plugged in</h3>
+    <ul class="tree" id="uGone"></ul>
+  </div>
+  <p class="hint" id="uNote"></p>
+  <div class="msg" id="uMsg"></div>
+</section>
 
 <section class="card" data-tab="status">
   <h2>Paired nodes</h2>
@@ -603,6 +621,240 @@ function renderPeers(ulId, noneId, msgId) {
   }
 }
 
+// ---- the USB tree: hubs, devices and ports, with each device's controls ----
+// Small single colour icons (currentColor), by kind.
+const SVG = {
+  hub: '<circle cx="8" cy="3" r="1.7"/><path d="M8 4.7V9M8 9 3.5 11.5M8 9l4.5 2.5M8 9v3"/><circle cx="3" cy="12.5" r="1.3"/><circle cx="13" cy="12.5" r="1.3"/><circle cx="8" cy="13.4" r="1.3"/>',
+  storage: '<rect x="2" y="4.5" width="12" height="7" rx="1.5"/><path d="M4.5 9h.01M7 9h4.5"/>',
+  radio: '<path d="M8 8v6.5M5.5 14.5h5"/><circle cx="8" cy="6.5" r="1.3"/><path d="M5.2 3.8a4 4 0 0 0 0 5.4M10.8 3.8a4 4 0 0 1 0 5.4M3 1.8a7 7 0 0 0 0 9.4M13 1.8a7 7 0 0 1 0 9.4"/>',
+  bt: '<path d="M4.5 5 11 10.5 8 13.5v-11l3 3L4.5 11"/>',
+  hid: '<rect x="4.5" y="1.5" width="7" height="13" rx="3.5"/><path d="M8 1.5V6"/>',
+  net: '<rect x="5.5" y="1.5" width="5" height="4" rx=".6"/><rect x="1.5" y="10.5" width="5" height="4" rx=".6"/><rect x="9.5" y="10.5" width="5" height="4" rx=".6"/><path d="M8 5.5v2.5M4 10.5V8h8v2.5"/>',
+  audio: '<path d="M3 10V8a5 5 0 0 1 10 0v2"/><rect x="2" y="9.5" width="3" height="5" rx="1"/><rect x="11" y="9.5" width="3" height="5" rx="1"/>',
+  display: '<rect x="1.5" y="2.5" width="13" height="8.5" rx="1"/><path d="M6 14h4M8 11v3"/>',
+  other: '<path d="M8 1.5v8.5M5.5 4 8 1.5 10.5 4M5 6.5v2l3 1.5M11 6v1.8L8 9.3"/><circle cx="8" cy="12.3" r="1.8"/>',
+  warn: '<path d="M8 2 1.5 13.5h13z"/><path d="M8 6.5v3.2M8 11.8h.01"/>',
+};
+function icon(kind) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 16 16");
+  s.setAttribute("class", "ico");
+  s.setAttribute("aria-hidden", "true");
+  s.setAttribute("fill", "none");
+  s.setAttribute("stroke", "currentColor");
+  s.setAttribute("stroke-width", "1.4");
+  s.setAttribute("stroke-linecap", "round");
+  s.setAttribute("stroke-linejoin", "round");
+  s.innerHTML = SVG[kind] || SVG.other;
+  return s;
+}
+const HUB_VENDOR = { "1a86": "QinHeng", "05e3": "Genesys", "2109": "VIA", "14cd": "Super Top", "0424": "Microchip", "1a40": "Terminus", "0bda": "Realtek", "174c": "ASMedia" };
+// Known devices: a friendly name and kind; for the rest the device's own name and its class.
+const KNOWN = {
+  "0a12:0001": ["Bluetooth adapter (CSR)", "bt"],
+  "10c4:ea60": ["Serial adapter (CP210x)", "radio"],
+  "1a86:55d4": ["Zigbee adapter (Sonoff Dongle-E)", "radio"],
+  "1a86:7523": ["Serial adapter (CH340)", "radio"],
+  "0403:6001": ["Serial adapter (FTDI)", "radio"],
+  "0bda:8153": ["Network adapter (Realtek)", "net"],
+  "0bda:8151": ["Network adapter (Realtek)", "net"],
+  "2357:011f": ["Wi-Fi adapter (TP-Link)", "net"],
+  "046d:c548": ["Logitech receiver", "hid"],
+  "2109:0102": ["USB-C display (billboard)", "display"],
+};
+const CLASS_KIND = { storage: "storage", hid: "hid", audio: "audio", wireless: "bt", comms: "net", hub: "hub", video: "display", imaging: "display" };
+function vidpid(d) { return (d.key || "").split(":").slice(0, 2).join(":"); }
+const VENDOR_KIND = { "047f": "audio", "0d8c": "audio", "1395": "audio", "0b0e": "audio" }; // Poly, C-Media, Sennheiser, Jabra
+function devKind(d) {
+  const k = KNOWN[vidpid(d)];
+  return k ? k[1] : d.serialKind ? "radio" : VENDOR_KIND[vidpid(d).split(":")[0]] || CLASS_KIND[d.class] || "other";
+}
+// The device's own name (its product string), or "" when it has none.
+function devOwnName(d) {
+  const own = (d.description || "").trim();
+  return own && own !== "unplugged" && !/^[0-9a-f]{4}:[0-9a-f]{4}$/.test(own) ? own : "";
+}
+function devName(d) {
+  const k = KNOWN[vidpid(d)], own = devOwnName(d);
+  if (k) return k[0];
+  if (own) return own;
+  const cls = { storage: "Storage", hid: "Keyboard or mouse", audio: "Audio device", wireless: "Wireless adapter", comms: "Network adapter" }[d.class];
+  return cls || "USB device " + vidpid(d);
+}
+function hubName(h, root) {
+  const v = h.id.split(":")[0];
+  if (root && v === "1a86") return "Board hub";
+  return "Hub" + (HUB_VENDOR[v] ? " (" + HUB_VENDOR[v] + ")" : "");
+}
+// Bus ids in order: 1-1.2 before 1-1.10.
+function busKey(b) { return b.split(/[-.]/).map((x) => x.padStart(3, "0")).join("."); }
+const treeShut = new Set(); // hubs folded away (bus ids)
+const treeOpen = new Set(); // rows showing their details (bus ids or keys)
+function chipFor(d) {
+  const bb = !!d.unavailable && d.unavailable.includes("billboard");
+  if (!d.present) return ["off", "unplugged"];
+  if (d.inUse) return ["busy", "in use by " + (d.inUseBy || "a paired node")];
+  if (bb) return ["off", "not shared"];
+  if (d.unavailable) return ["warn", "unavailable"];
+  return ["free", "free"];
+}
+function el(tag, cls, text) {
+  const x = document.createElement(tag);
+  if (cls) x.className = cls;
+  if (text !== undefined) x.textContent = text;
+  return x;
+}
+// The detail under a device: ids, sharing, and the controls.
+function devDetail(d, e) {
+  const box = el("div", "tdet");
+  const bb = !!d.unavailable && d.unavailable.includes("billboard");
+  box.appendChild(el("div", "", devOwnName(d) || devName(d)));
+  box.appendChild(el("div", "mono muted", [d.busid, vidpid(d), d.class && d.class !== "-" ? d.class + ", " + d.speed : ""].filter(Boolean).join("  ")));
+  box.appendChild(el("div", "mono muted", d.key));
+  if (d.inUse) box.appendChild(el("div", "", "In use by " + (d.inUseBy || "a paired node") + (d.how ? " (" + d.how + ")" : "")));
+  if (d.unavailable) box.appendChild(el("div", "muted", (bb ? "Not shared: " : "Unavailable: ") + d.unavailable));
+  if (d.mode === "serial") box.appendChild(el("div", "muted", "Shared as a serial port" + (d.serialKind ? " (" + d.serialKind + ")" : "") + ", plain data at " + d.line));
+  else if (d.serialKind) box.appendChild(el("div", "muted", "Shared over USB/IP (can also be shared as a serial port)"));
+  if (!bb && (ov.peers.length > 1 || !d.allowAll)) box.appendChild(el("div", "muted", "May use it: " + (d.allowAll ? "every paired node" : d.allow.length ? d.allow.join(", ") : "nobody")));
+  if (e.authed && modeOpen === d.key) box.appendChild(modeForm(d));
+  else if (e.authed && ov.peers.length && accessOpen === d.key) box.appendChild(accessForm(d));
+  else if (e.authed && !bb && (ov.peers.length || d.serialKind || d.mode === "serial")) {
+    const acts = el("div", "acts");
+    if (ov.peers.length) {
+      const b = el("button", "", "Who may use it");
+      b.onclick = (ev) => { ev.stopPropagation(); accessOpen = d.key; modeOpen = null; render(); };
+      acts.appendChild(b);
+    }
+    if (d.serialKind || d.mode === "serial") {
+      const m = el("button", "", "USB/IP or serial");
+      m.onclick = (ev) => { ev.stopPropagation(); modeOpen = d.key; accessOpen = null; render(); };
+      acts.appendChild(m);
+    }
+    box.appendChild(acts);
+  }
+  return box;
+}
+// One row: an optional fold button, the icon, the name, a count or a chip.
+function treeRow(o) {
+  const row = el("div", "trow");
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.setAttribute("aria-expanded", String(!!o.open));
+  const tog = el("button", "tog" + (o.fold === undefined ? " none" : ""));
+  tog.type = "button";
+  tog.innerHTML = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>';
+  if (o.fold !== undefined) {
+    tog.setAttribute("aria-expanded", String(!o.fold));
+    tog.setAttribute("aria-label", o.fold ? "Show what is on this hub" : "Fold this hub");
+    tog.onclick = (ev) => { ev.stopPropagation(); o.onFold(); };
+  } else {
+    tog.tabIndex = -1;
+  }
+  row.appendChild(tog);
+  if (o.warn) row.appendChild(Object.assign(icon("warn"), { style: "color: var(--warn)" }));
+  else row.appendChild(icon(o.kind));
+  const name = el("span", "tname", o.name);
+  name.title = o.name;
+  row.appendChild(name);
+  if (o.count) row.appendChild(el("span", "tcount", o.count));
+  if (o.chip) {
+    const c = el("span", "chip2 " + o.chip[0], o.chip[1]);
+    c.title = o.chip[1];
+    row.appendChild(c);
+  }
+  const toggle = () => o.onOpen();
+  row.onclick = toggle;
+  row.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); } };
+  return row;
+}
+function renderUsb(e) {
+  const usb = e.usb || {}, hubs = usb.hubs || [];
+  const tree = $("uList"), gone = $("uGone");
+  const sig = JSON.stringify([e.devices, hubs, ov.peers.map((p) => p.name), e.authed, accessOpen, modeOpen, [...treeShut], [...treeOpen]]);
+  if (tree.dataset.sig === sig) return;
+  tree.dataset.sig = sig;
+  // Nodes by bus id: hubs, devices, and hub ports with a problem.
+  const nodes = new Map();
+  const node = (b) => { if (!nodes.has(b)) nodes.set(b, { b, kids: [] }); return nodes.get(b); };
+  for (const h of hubs) {
+    node(h.busid).hub = h;
+    for (const p of h.problems) node(h.busid + "." + p.port).prob = p;
+  }
+  for (const d of e.devices) if (d.present) node(d.busid || d.key).dev = d;
+  const all = [...nodes.values()].sort((x, y) => (busKey(x.b) < busKey(y.b) ? -1 : 1));
+  const roots = [];
+  for (const n of all) {
+    const i = n.b.lastIndexOf(".");
+    const parent = i > 0 ? nodes.get(n.b.slice(0, i)) : null;
+    (parent && parent.hub ? parent.kids : roots).push(n);
+  }
+  const rerender = () => { tree.dataset.sig = ""; render(); };
+  const flip = (set, k) => { if (set.has(k)) set.delete(k); else set.add(k); rerender(); };
+  const build = (list, ul) => {
+    for (const n of list) {
+      const li = el("li");
+      if (n.hub) {
+        const h = n.hub, root = !n.b.includes(".");
+        const fold = treeShut.has(n.b);
+        const used = n.kids.filter((k) => k.dev || k.hub).length;
+        li.appendChild(treeRow({
+          kind: "hub", name: hubName(h, root), count: h.ports + " ports, " + used + " used",
+          fold: n.kids.length ? fold : undefined, onFold: () => flip(treeShut, n.b), open: treeOpen.has(n.b), onOpen: () => flip(treeOpen, n.b),
+        }));
+        if (treeOpen.has(n.b)) {
+          const det = el("div", "tdet");
+          det.appendChild(el("div", "mono muted", n.b + "  " + h.id));
+          if (h.power) det.appendChild(el("div", "muted", "Port power switched " + h.power));
+          li.appendChild(det);
+        }
+        if (!fold && n.kids.length) {
+          const sub = el("ul");
+          build(n.kids, sub);
+          li.appendChild(sub);
+        }
+      } else if (n.dev) {
+        const d = n.dev;
+        li.appendChild(treeRow({ kind: devKind(d), name: devName(d), chip: chipFor(d), open: treeOpen.has(n.b), onOpen: () => flip(treeOpen, n.b) }));
+        if (treeOpen.has(n.b) || accessOpen === d.key || modeOpen === d.key) li.appendChild(devDetail(d, e));
+      } else if (n.prob) {
+        const what = n.prob.what, setting = what === "setting up";
+        const port = "Port " + n.prob.port;
+        li.appendChild(treeRow({
+          kind: "other", warn: !setting, name: setting ? port + ": setting up" : port + ": " + what.replace(/^not set up: /, "").replace(/^off: /, ""),
+          chip: setting ? ["off", "setting up"] : ["warn", what.startsWith("off") ? "off" : "not set up"],
+          open: treeOpen.has(n.b), onOpen: () => flip(treeOpen, n.b),
+        }));
+        if (treeOpen.has(n.b)) {
+          const det = el("div", "tdet");
+          det.appendChild(el("div", "", what.charAt(0).toUpperCase() + what.slice(1)));
+          det.appendChild(el("div", "mono muted", n.b));
+          det.appendChild(el("div", "muted", what.includes("too many") ? "Unplug another device or hub, then this one, and plug it in again."
+            : what.includes("descriptor") ? "This device is too big for this host to set up."
+            : what.includes("over-current") ? "A device draws more than the port can give: use a powered hub."
+            : "Unplug it and plug it in again."));
+          li.appendChild(det);
+        }
+      } else {
+        continue;
+      }
+      ul.appendChild(li);
+    }
+  };
+  tree.textContent = "";
+  build(roots, tree);
+  if (!roots.length) tree.appendChild(el("li", "muted", "Nothing plugged in."));
+  // Devices seen before and unplugged now: below, with their settings.
+  gone.textContent = "";
+  const off = e.devices.filter((d) => !d.present);
+  show("uGoneBox", off.length > 0);
+  for (const d of off) {
+    const li = el("li");
+    li.appendChild(treeRow({ kind: devKind(d), name: devName(d), chip: ["off", "unplugged"], open: treeOpen.has(d.key), onOpen: () => flip(treeOpen, d.key) }));
+    if (treeOpen.has(d.key) || accessOpen === d.key || modeOpen === d.key) li.appendChild(devDetail(d, e));
+    gone.appendChild(li);
+  }
+}
+
 // Which nodes may use a device: a small form under the device.
 let accessOpen = null;
 function accessForm(d) {
@@ -760,47 +1012,7 @@ function render() {
   $("dApMore").textContent = w.apActive ? w.apClients + " joined" + (e.setupWindow ? ", " + mins(e.setupWindow) + " left" : "") : "";
   $("apName").textContent = w.apSSID;
 
-  // One row per device: name, bus id and key, state, who may use it.
-  const ul = $("uList"), usig = JSON.stringify([e.devices, ov.peers.map((p) => p.name), e.authed, accessOpen, modeOpen]);
-  if (ul.dataset.sig !== usig) {
-    ul.dataset.sig = usig;
-    ul.textContent = "";
-    for (const d of e.devices) {
-      const li = document.createElement("li");
-      const add = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; x.textContent = text; li.appendChild(x); return x; };
-      add("div", "", d.description + (d.class && d.class !== "-" ? " (" + d.class + ", " + d.speed + ")" : ""));
-      add("div", "mono muted", (d.busid ? d.busid + "  " : "") + d.key);
-      // A USB-C billboard (a dock without its display mode here): greyed out, never shared.
-      const bb = !!d.unavailable && d.unavailable.includes("billboard");
-      const st = !d.present ? ["gone", "unplugged"] : d.inUse ? ["busy", "in use by " + (d.inUseBy || "a paired node") + (d.how ? " (" + d.how + ")" : "")]
-        : bb ? ["gone", "not shared: " + d.unavailable]
-        : d.unavailable ? ["unav", "unavailable: " + d.unavailable] : ["free", "free"];
-      if (bb) li.classList.add("muted");
-      add("div", "st " + st[0], st[1]);
-      if (d.mode === "serial") add("div", "muted", "Shared as a serial port" + (d.serialKind ? " (" + d.serialKind + ")" : "") + ", plain data at " + d.line);
-      else if (d.serialKind) add("div", "muted", "Shared over USB/IP (can also be shared as a serial port)");
-      if (!bb && (ov.peers.length > 1 || !d.allowAll)) add("div", "muted", "May use it: " + (d.allowAll ? "every paired node" : d.allow.length ? d.allow.join(", ") : "nobody"));
-      if (e.authed && modeOpen === d.key) li.appendChild(modeForm(d));
-      else if (e.authed && ov.peers.length && accessOpen === d.key) li.appendChild(accessForm(d));
-      else if (e.authed && !bb && (ov.peers.length || d.serialKind || d.mode === "serial")) {
-        const acts = add("div", "acts", "");
-        if (ov.peers.length) {
-          const b = document.createElement("button");
-          b.textContent = "Who may use it";
-          b.onclick = () => { accessOpen = d.key; modeOpen = null; render(); };
-          acts.appendChild(b);
-        }
-        if (d.serialKind || d.mode === "serial") {
-          const m = document.createElement("button");
-          m.textContent = "USB/IP or serial";
-          m.onclick = () => { modeOpen = d.key; accessOpen = null; render(); };
-          acts.appendChild(m);
-        }
-      }
-      ul.appendChild(li);
-    }
-    if (!e.devices.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = "Nothing plugged in."; ul.appendChild(li); }
-  }
+  renderUsb(e);
   const chip = e.target === "esp32p4" ? "ESP32-P4" : "ESP32-S3";
   const hubs = usb.hubs || [];
   $("uNote").textContent = e.deviceNote || (e.lostDevices
@@ -808,40 +1020,8 @@ function render() {
     : usb.ttRefused
     ? "Some plugged in devices are missing: they are full or low speed devices behind a high speed hub, which the USB port cannot reach at high speed. Settings, USB speed: Full speed makes them work."
     : hubs.some((h) => h.problems.some((p) => p.what.startsWith("not set up") || p.what.startsWith("off")))
-    ? "Some ports have a device that is not set up: see How they are connected below."
+    ? "Some ports have a device that is not set up: tap it above to see why."
     : "");
-
-  // The tree: hubs, devices and the ports that are not fine, indented by depth.
-  show("uTreeBox", hubs.length > 0);
-  if (hubs.length) {
-    const rows = [];
-    for (const h of hubs) {
-      rows.push({ b: h.busid, t: "Hub " + h.id + ", " + h.ports + " ports" + (h.power ? ", power switched " + h.power : ""), c: "hub" });
-      for (const p of h.problems) rows.push({ b: h.busid + "." + p.port, t: p.what, c: "prob" });
-    }
-    for (const d of e.devices) {
-      if (d.present && d.busid) rows.push({ b: d.busid, t: d.description, c: d.unavailable ? "gone" : "" });
-    }
-    const key = (b) => b.split(/[-.]/).map((x) => x.padStart(3, "0")).join(".");
-    rows.sort((x, y) => (key(x.b) < key(y.b) ? -1 : key(x.b) > key(y.b) ? 1 : 0));
-    const tree = $("uTree"), tsig = JSON.stringify(rows);
-    if (tree.dataset.sig !== tsig) {
-      tree.dataset.sig = tsig;
-      tree.textContent = "";
-      for (const r of rows) {
-        const li = document.createElement("li");
-        li.style.paddingLeft = 16 * (r.b.split(".").length - 1) + "px";
-        const b = document.createElement("span");
-        b.className = "bid mono";
-        b.textContent = r.b;
-        const t = document.createElement("span");
-        if (r.c) t.className = r.c;
-        t.textContent = r.t;
-        li.append(b, t);
-        tree.appendChild(li);
-      }
-    }
-  }
 
   renderPeers("pList", "pNone", "pMsg");
   renderPeers("ppList", "ppNone", "ppMsg");

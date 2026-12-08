@@ -55,6 +55,11 @@ All notable changes are recorded here. The format follows
   during setup is switched off and on before the whole USB stack is
   restarted, and only if other ports wait too. USB-C billboard devices are
   listed greyed out and never shared. Over-current on a hub port is logged.
+- ESP32 firmware page: the USB devices card is a tree of hubs and devices
+  with connector lines, an icon and a plain name per row, a status chip on
+  the right, and the ids, sharing and controls behind a tap. It replaces
+  the flat device list and the separate text tree; unplugged devices are
+  listed below it.
 - ESP32 firmware: after a start from power on or a power dip, the log and
   the Status card ("Started") say a USB device may have drawn too much
   power.

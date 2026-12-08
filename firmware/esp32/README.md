@@ -183,8 +183,8 @@ What differs from the S3 boards:
   on hubs that switch all ports together), at most twice; only if other
   ports wait too is the USB stack started again (at most 4 times), and a
   port that still fails on its own is given up ("giving up on the device on
-  1-1.3 port 2"). The Status card shows the hubs as a tree under the
-  devices, with each port that is not set up and why.
+  1-1.3 port 2"). The USB devices card on Status shows the hubs and what
+  is on them as a tree, with each port that is not set up and why.
 * Hubs and docks (Mixed): up to 6 hubs and 16 devices at once (a dock
   often holds two hubs), configuration descriptors up to 2 KB. A device
   past those limits is not set up: its port is switched off, the log and
@@ -566,10 +566,24 @@ another network or address, the overlay says so and points to its mDNS name
 or the router; after 90 seconds without an answer it lists what to try. A
 new web certificate reloads only the page, not the device.
 
+The USB devices card is a tree: each hub (the board's own first) with what
+is plugged into it, drawn with connector lines and folded away with its
+arrow. Each row has an icon for its kind (hub, storage, radio or Zigbee,
+Bluetooth, keyboard or mouse, network, audio, display), a plain name
+(known devices by what they are, such as "Bluetooth adapter (CSR)",
+otherwise the device's own name) and a chip: free, in use by a node, not
+shared (a USB-C billboard), unavailable, or for a hub port "not set up".
+Tap a row for the detail: bus id, vendor and product id, class, speed,
+the device's own name, who may use it and how it is shared, with the
+"Who may use it" and "USB/IP or serial" controls; on a hub its power
+switching. Devices seen before and unplugged now are listed below the
+tree. Without hub information (the ESP32-S3, or Full and High speed on
+the ESP32-P4) the devices are listed without the hubs.
+
 The page has tabs (the URL hash keeps the tab across refresh and back):
 **Status** (readable without logging in: name, address, Wi-Fi network and
 signal, firmware and slot, key and certificate, the setup network, the
-shared devices with who uses them and who may, the paired nodes with their
+USB devices card, the paired nodes with their
 keys and connection state; logged in also Forget and "Who may use it"),
 **Pairing** (the paired nodes, and pairing both ways), **Settings** (rename,
 Wi-Fi, the setup network and its password, test devices, page password) and
