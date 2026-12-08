@@ -646,7 +646,7 @@ void app_main(void)
             static ub_node_status_t st;
             ub_node_status(&node, &st);
             ESP_LOGI(TAG, "%d peers, %d waiting connections, %d devices in use; Wi-Fi %s %d dBm; wired %s; free heap %u internal, %u total",
-                     st.npeers, st.idle, st.session_active, w.sta_connected ? w.ip : "down", w.rssi,
+                     st.npeers, st.idle, st.session_active, w.sta_connected ? w.ip : w.sta_standby ? "standby (cable in use)" : "down", w.rssi,
                      w.eth_up ? w.eth_ip : w.eth_state,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)esp_get_free_heap_size());
             for (int i = 0; i < st.npeers; i++) {

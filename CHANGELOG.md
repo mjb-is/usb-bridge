@@ -32,6 +32,9 @@ All notable changes are recorded here. The format follows
 - ESP32 firmware: the setup network also comes up after 2 minutes without
   any network while running (before: only in Wired mode). It always has its
   WPA2 password; only the 10 second BOOT hold opens it.
+- ESP32 firmware: on Auto with the cable in use, Wi-Fi shows as "standby
+  (cable in use)" (new `wifi.standby` in `GetOverview`) instead of
+  "connecting", and the page's state badge follows the network in use.
 
 ### Security
 - ESP32 firmware: a pairing code is only ever shown behind a login, on any

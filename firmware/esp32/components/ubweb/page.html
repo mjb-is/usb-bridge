@@ -625,7 +625,8 @@ function render() {
   if (!e.setupPassword) { $("apPass").textContent = "hidden"; $("apShow").textContent = "Show"; }
   $("dVer").textContent = ov.version;
   $("dSlot").textContent = e.partition ? (e.firmwareState === "checking" ? e.partition + ", new: checking it works" : e.partition) : "";
-  $("dWifi").textContent = !w.configured ? "not set up" : w.connected ? w.ssid : "connecting to " + (w.ssid || "the stored network");
+  $("dWifi").textContent = !w.configured ? "not set up" : w.connected ? w.ssid
+    : w.standby ? "standby (cable in use), " + w.ssid : "connecting to " + (w.ssid || "the stored network");
   $("dSig").textContent = w.connected ? w.rssi + " dBm, " + signal(w.rssi) : "";
   const net = e.net || {};
   $("dIp").textContent = [net.ethUp ? net.ethIp + " (wired)" : "", w.ip ? w.ip + (net.ethUp ? " (Wi-Fi)" : "") : ""].filter(Boolean).join(", ") || "-";
@@ -736,16 +737,19 @@ function render() {
   const failing = ov.peers.filter((p) => p.failing), waiting = ov.peers.filter((p) => !p.connected && !p.failing);
   const users = ov.peers.filter((p) => p.using).map((p) => p.name);
   const names = ov.peers.length === 1 ? peer.name : ov.peers.length + " nodes";
-  if (!w.connected && w.apActive) setState("setup", "Setup network on");
-  else if (!w.connected) setState("connecting", "Connecting to Wi-Fi");
+  // The active network decides (the cable or Wi-Fi); Wi-Fi's own state only
+  // shows here when nothing carries traffic.
+  const online = !!net.active || w.connected;
+  if (!online && w.apActive) setState("setup", "Setup network on");
+  else if (!online) setState("connecting", net.mode === "wired" ? "Waiting for the cable" : w.configured ? "Connecting to Wi-Fi" : "No network");
   else if (!peer) setState("unpaired", "Not paired");
   else if (e.inUse) setState("attached", (e.inUse > 1 ? e.inUse + " devices in use by " : "In use by ") + users.join(", "));
   else if (failing.length) setState("error", "Cannot reach " + failing.map((p) => p.name).join(", "));
   else if (waiting.length) setState("connecting", "Connecting to " + waiting.map((p) => p.name).join(", "));
   else setState("ready", "Paired with " + names + ", ready");
 
-  // Joining a network: logged in on the setup network while not on Wi-Fi.
-  const needWifi = e.authed && !w.connected;
+  // Joining a network: logged in while no network carries traffic.
+  const needWifi = e.authed && !online;
   show("setupCard", needWifi);
   show("loginCard", !e.authed);
   show("logout", e.authed);

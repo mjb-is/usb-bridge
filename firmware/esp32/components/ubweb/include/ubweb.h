@@ -26,6 +26,7 @@ extern "C" {
 typedef struct {
     int sta_configured;  // a network is stored
     int sta_connected;   // with an address
+    int sta_standby;     // Auto with the cable up: stays off its network on purpose
     char sta_ssid[33];
     int rssi;
     int channel;

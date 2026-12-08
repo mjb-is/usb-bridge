@@ -552,6 +552,7 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     cJSON *wi = cJSON_AddObjectToObject(e, "wifi");
     cJSON_AddBoolToObject(wi, "configured", w.sta_configured);
     cJSON_AddBoolToObject(wi, "connected", w.sta_connected);
+    cJSON_AddBoolToObject(wi, "standby", w.sta_standby);
     cJSON_AddStringToObject(wi, "ssid", w.sta_ssid);
     cJSON_AddNumberToObject(wi, "rssi", w.rssi);
     cJSON_AddNumberToObject(wi, "channel", w.channel);
