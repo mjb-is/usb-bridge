@@ -166,6 +166,7 @@ button.danger.solid { background: var(--bad); color: #fff; }
     <div class="bar" id="rsBar"><div id="rsFill"></div></div>
     <p id="rsText"></p>
     <p class="where hidden" id="rsWhere"></p>
+    <p class="where hidden" id="rsCert">If the device is back, your browser may need to accept its certificate again: reload the page.</p>
     <div class="late hidden" id="rsLate"></div>
     <div class="acts hidden" id="rsActs"><button type="button" id="rsClose">Close</button><button type="button" class="primary" id="rsRetry">Keep waiting</button></div>
   </div>
@@ -832,6 +833,14 @@ function render() {
   const needWifi = e.authed && !online;
   show("setupCard", needWifi);
   show("loginCard", !e.authed);
+  // Back from a restart this page asked for: a short note if the login was lost.
+  if (noted() && $("rsBack").classList.contains("hidden")) {
+    note(false);
+    if (!e.authed) {
+      msg("lMsg", "The device restarted: log in again.", "info");
+      if (!AUTH_TABS.includes(location.hash.slice(1))) location.hash = "#login";
+    }
+  }
   show("logout", e.authed);
   show("pwBanner", e.authed && e.defaultPassword);
   show("pairBlocked", e.authed && e.defaultPassword);
@@ -950,10 +959,14 @@ function probe(ms) {
     headers: { "Content-Type": "application/json", "X-Requested-With": "usbbridge" }, body: "[]" })
     .then((r) => r.json()).then((j) => j.result).finally(() => clearTimeout(t));
 }
+function note(on) { try { if (on) sessionStorage.setItem("ubRestart", "1"); else sessionStorage.removeItem("ubRestart"); } catch (e) {} }
+function noted() { try { return sessionStorage.getItem("ubRestart") === "1"; } catch (e) { return false; } }
 function restarting(out, text, opt = {}) {
   msg(out, text, "info");
+  note(true); // after the reload: a short note if the login did not survive
   rs.restart = opt.restart !== false;
-  rs.t0 = Date.now(); rs.limit = 90;
+  rs.t0 = Date.now(); rs.limit = 90; rs.failSince = 0; rs.away = false;
+  show("rsCert", false);
   $("rsTitle").textContent = rs.restart ? "Restarting " + ((ov && ov.name) || "the device") + "..." : "Reloading the page...";
   $("rsText").textContent = text;
   $("rsWhere").textContent = opt.where || "";
@@ -965,6 +978,7 @@ function restarting(out, text, opt = {}) {
 }
 function rsWaiting() {
   show("rsLate", false); show("rsActs", false); show("rsSpin", true); show("rsBar", true);
+  $("rsRetry").textContent = "Keep waiting";
 }
 function rsTick(run) {
   if (run !== rs.run) return;
@@ -974,13 +988,23 @@ function rsTick(run) {
   if (s < 4) return setTimeout(() => rsTick(run), 1000);
   probe(2500).then((o) => {
     if (run !== rs.run) return;
-    // Back: after a restart the board's uptime is shorter than the time since the save.
-    if (o && o.esp && (!rs.restart || o.esp.uptime < s + 2)) {
+    rs.failSince = 0;
+    // Back: any answer after it went away, or an uptime shorter than the
+    // time since the save. GetOverview answers without a login.
+    if (o && o.esp && (!rs.restart || rs.away || o.esp.uptime < s + 2)) {
       $("rsTitle").textContent = "Back. Reloading the page...";
       show("rsSpin", false);
       setTimeout(() => location.reload(), 800);
     } else setTimeout(() => rsTick(run), 2000);
-  }).catch(() => setTimeout(() => rsTick(run), 2000));
+  }).catch(() => {
+    if (run !== rs.run) return;
+    rs.away = true;
+    if (!rs.failSince) rs.failSince = Date.now();
+    // No answer for 30 s: the device may be back behind a certificate this
+    // browser no longer accepts, which looks the same from here.
+    if (Date.now() - rs.failSince > 30000) { show("rsCert", true); show("rsActs", true); $("rsRetry").textContent = "Reload the page"; }
+    setTimeout(() => rsTick(run), 2000);
+  });
 }
 function rsLate() {
   show("rsSpin", false); show("rsBar", false);
@@ -992,7 +1016,8 @@ function rsLate() {
   box.appendChild(p);
   const ul = document.createElement("ul");
   const tips = [
-    "Wait a little and press Keep waiting: a firmware update or a new network can take longer.",
+    "Reload the page: if the device is back, your browser may need to accept its certificate again.",
+    "Wait a little and reload again: a firmware update or a new network can take longer.",
     "If it may be on another network or address now: " + lookFor(),
     "Look at the light: blue blinking means its setup network is on; join it and the page opens.",
     "If the light is off or stays red, unplug the power for a few seconds and plug it in again.",
@@ -1000,10 +1025,13 @@ function rsLate() {
   for (const t of tips) { const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); }
   box.appendChild(ul);
   show("rsLate", true); show("rsActs", true);
+  $("rsRetry").textContent = "Reload the page";
   $("rsRetry").focus();
 }
-$("rsRetry").onclick = () => { rs.limit = (Date.now() - rs.t0) / 1000 + 90; rsWaiting(); rsTick(++rs.run); };
-$("rsClose").onclick = () => { rs.run++; show("rsBack", false); refresh(); };
+// A real reload, not another try from this page: it lets the browser show
+// a certificate question if there is one.
+$("rsRetry").onclick = () => location.reload();
+$("rsClose").onclick = () => { rs.run++; note(false); show("rsBack", false); refresh(); };
 // Where the board will be after a network change, compared with now.
 function netAfter(mode, board) {
   const net = (ov && ov.esp.net) || {};

@@ -19,6 +19,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "lwip/sockets.h"
+#include "mbedtls/sha256.h"
 #include "nvs.h"
 #include "ub_log.h"
 #include "ub_pwhash.h"
@@ -117,10 +118,16 @@ void ubweb_restart_later(int delay_ms)
 
 // ---- sessions (httpd runs handlers on one task; the lock is for safety) ----
 
+// A session keeps only the SHA-256 of its token, in RAM and in NVS
+// (KEY_SESSIONS), so a login lasts across a restart and what is stored
+// cannot be used as a cookie. The idle clock starts again at each start;
+// the cookie itself lasts at most 24 hours from the login.
 typedef struct {
-    char tok[33];
+    uint8_t h[32];
+    int used;
     int64_t last;
 } session_t;
+#define KEY_SESSIONS "web_sess"
 
 static session_t sessions[SESSIONS];
 static pthread_mutex_t sess_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -181,19 +188,59 @@ static int cookie_token(httpd_req_t *r, char tok[33])
     return 0;
 }
 
+static void tok_hash(const char tok[33], uint8_t h[32]) { mbedtls_sha256((const unsigned char *)tok, 32, h, 0); }
+
+static int nvs_put_blob(const char *key, const void *v, size_t n);
+
+// The session hashes to NVS (call with sess_lock held): on login, logout
+// and when sessions end, never per request.
+static void save_sessions(void)
+{
+    uint8_t b[SESSIONS][32];
+    int any = 0;
+    for (int i = 0; i < SESSIONS; i++) {
+        memcpy(b[i], sessions[i].used ? sessions[i].h : (const uint8_t[32]){0}, 32);
+        any |= sessions[i].used;
+    }
+    nvs_put_blob(KEY_SESSIONS, any ? b : NULL, sizeof(b));
+}
+
+static uint8_t *nvs_blob(const char *key, size_t *len);
+
+static void load_sessions(void)
+{
+    size_t n = 0;
+    uint8_t *b = nvs_blob(KEY_SESSIONS, &n);
+    if (b && n == SESSIONS * 32) {
+        static const uint8_t zero[32];
+        pthread_mutex_lock(&sess_lock);
+        for (int i = 0; i < SESSIONS; i++) {
+            if (memcmp(b + 32 * i, zero, 32) != 0) {
+                memcpy(sessions[i].h, b + 32 * i, 32);
+                sessions[i].used = 1;
+                sessions[i].last = now_s();
+            }
+        }
+        pthread_mutex_unlock(&sess_lock);
+    }
+    free(b);
+}
+
 static int is_authed(httpd_req_t *r)
 {
     char tok[33];
     if (cookie_token(r, tok) != 0) {
         return 0;
     }
+    uint8_t h[32];
+    tok_hash(tok, h);
     int ok = 0;
     pthread_mutex_lock(&sess_lock);
     for (int i = 0; i < SESSIONS; i++) {
-        if (sessions[i].tok[0] && now_s() - sessions[i].last < SESSION_IDLE_S) {
+        if (sessions[i].used && now_s() - sessions[i].last < SESSION_IDLE_S) {
             uint8_t d = 0;
             for (int j = 0; j < 32; j++) {
-                d |= (uint8_t)(sessions[i].tok[j] ^ tok[j]);
+                d |= (uint8_t)(sessions[i].h[j] ^ h[j]);
             }
             if (d == 0) {
                 sessions[i].last = now_s();
@@ -215,13 +262,19 @@ static void start_session(httpd_req_t *r)
     }
     pthread_mutex_lock(&sess_lock);
     int slot = 0;
-    for (int i = 1; i < SESSIONS; i++) {
+    for (int i = 0; i < SESSIONS; i++) {
+        if (!sessions[i].used) {
+            slot = i;
+            break;
+        }
         if (sessions[i].last < sessions[slot].last) {
             slot = i;
         }
     }
-    snprintf(sessions[slot].tok, sizeof(sessions[slot].tok), "%s", tok);
+    tok_hash(tok, sessions[slot].h);
+    sessions[slot].used = 1;
     sessions[slot].last = now_s();
+    save_sessions();
     pthread_mutex_unlock(&sess_lock);
     char *h = cookie_hdr[is_tls(r)];
     snprintf(h, sizeof(cookie_hdr[0]), "ub_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400%s", tok,
@@ -233,8 +286,11 @@ static void end_sessions(void)
 {
     pthread_mutex_lock(&sess_lock);
     memset(sessions, 0, sizeof(sessions));
+    save_sessions();
     pthread_mutex_unlock(&sess_lock);
 }
+
+void ubweb_end_sessions(void) { end_sessions(); }
 
 // ---- where a request came from ----
 
@@ -719,12 +775,15 @@ static esp_err_t m_logout(httpd_req_t *r, cJSON *args)
 {
     char tok[33];
     if (cookie_token(r, tok) == 0) {
+        uint8_t h[32];
+        tok_hash(tok, h);
         pthread_mutex_lock(&sess_lock);
         for (int i = 0; i < SESSIONS; i++) {
-            if (strcmp(sessions[i].tok, tok) == 0) {
+            if (sessions[i].used && memcmp(sessions[i].h, h, 32) == 0) {
                 memset(&sessions[i], 0, sizeof(sessions[i]));
             }
         }
+        save_sessions();
         pthread_mutex_unlock(&sess_lock);
     }
     httpd_resp_set_hdr(r, "Set-Cookie", is_tls(r) ? "ub_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure"
@@ -1642,6 +1701,15 @@ static httpd_handle_t https_srv;
 static uint8_t *own_cert, *own_key; // in use while HTTPS runs with them
 static uint32_t cert_ip;             // the station address the self-signed one names
 static uint32_t cert_eth_ip;         // and the wired one
+#define KEY_SS_CERT "web_ss_crt"     // the self-signed certificate (DER), kept across starts
+#define KEY_SS_META "web_ss_meta"    // what it names (ss_meta_t)
+#define SS_IPS 4
+static int ss_kept;                  // the self-signed certificate in use is the kept one
+typedef struct {
+    char name[UB_NAME_MAX + 1];
+    char mdns[48];
+    uint32_t ips[SS_IPS];
+} ss_meta_t;
 
 // Seconds since 1970, or 0 while the clock is not set (no SNTP answer yet).
 static long long clock_now(void)
@@ -1748,21 +1816,66 @@ static int start_https(void)
     if (cfg.mdns_name && cfg.mdns_name[0]) {
         dns[nd++] = cfg.mdns_name;
     }
-    // Addresses: Wi-Fi, the wired network, and the setup network's.
-    uint8_t ips[3][4] = {{0}, {0}, {0}};
-    static const uint8_t ap_ip[4] = AP_IP_BYTES;
-    int ni = 0;
     cert_ip = netif_addr("WIFI_STA_DEF");
     cert_eth_ip = netif_addr("ETH_DEF");
-    if (cert_ip) {
-        memcpy(ips[ni++], &cert_ip, 4); // network byte order, as the SAN wants
+    const uint32_t cur[2] = {cert_ip, cert_eth_ip};
+    // The self-signed certificate is kept in NVS, so the fingerprint a
+    // browser accepted stays the same across restarts, address changes and
+    // firmware updates. It is made again only for a new name (or with NVS
+    // erased). It names the addresses known when it was made; a browser
+    // that accepted it once accepts it on another address the same way.
+    ss_meta_t want = {0}, old = {0};
+    snprintf(want.name, sizeof(want.name), "%s", n->name);
+    snprintf(want.mdns, sizeof(want.mdns), "%s", cfg.mdns_name ? cfg.mdns_name : "");
+    size_t ml = 0, sl = 0;
+    uint8_t *m = nvs_blob(KEY_SS_META, &ml), *sc = nvs_blob(KEY_SS_CERT, &sl);
+    if (m && ml == sizeof(old)) {
+        memcpy(&old, m, sizeof(old));
     }
-    if (cert_eth_ip) {
-        memcpy(ips[ni++], &cert_eth_ip, 4);
-    }
-    memcpy(ips[ni++], ap_ip, 4);
-    int len = ub_identity_web_cert(&n->id, n->name, dns, nd, (const uint8_t (*)[4])ips, ni, cert, sizeof(cert),
+    int reuse = m && ml == sizeof(old) && sc && sl > 0 && sl <= sizeof(cert) && strcmp(old.name, want.name) == 0 &&
+                strcmp(old.mdns, want.mdns) == 0;
+    int len;
+    ss_kept = reuse;
+    if (reuse) {
+        memcpy(cert, sc, sl);
+        len = (int)sl;
+        uint8_t h[32];
+        mbedtls_sha256(cert, sl, h, 0);
+        for (int i = 0; i < 32; i++) {
+            snprintf(cert_sha + 2 * i, 3, "%02x", h[i]);
+        }
+    } else {
+        // Addresses: the current ones first, then those named before, then
+        // the setup network's.
+        int nw = 0;
+        for (int i = 0; i < 2; i++) {
+            if (cur[i] && nw < SS_IPS) {
+                want.ips[nw++] = cur[i];
+            }
+        }
+        for (int j = 0; j < SS_IPS && nw < SS_IPS; j++) {
+            if (old.ips[j] && old.ips[j] != cur[0] && old.ips[j] != cur[1]) {
+                want.ips[nw++] = old.ips[j];
+            }
+        }
+        uint8_t ips[SS_IPS + 1][4];
+        static const uint8_t ap_ip[4] = AP_IP_BYTES;
+        for (int i = 0; i < nw; i++) {
+            memcpy(ips[i], &want.ips[i], 4); // network byte order, as the SAN wants
+        }
+        memcpy(ips[nw], ap_ip, 4);
+        len = ub_identity_web_cert(&n->id, n->name, dns, nd, (const uint8_t (*)[4])ips, nw + 1, cert, sizeof(cert),
                                    cert_sha);
+        // Kept only once it names an address on the network: one made before
+        // there is any lasts until the address comes (then HTTPS restarts).
+        if (len > 0 && nw > 0 && nvs_put_blob(KEY_SS_CERT, cert, (size_t)len) == 0 &&
+            nvs_put_blob(KEY_SS_META, &want, sizeof(want)) == 0) {
+            ss_kept = 1;
+            UB_LOGI("web: new self-signed certificate, kept for later starts");
+        }
+    }
+    free(m);
+    free(sc);
     int klen = ub_identity_key_der(&n->id, key, sizeof(key));
     if (len <= 0 || klen <= 0) {
         UB_LOGE("web: cannot make the HTTPS certificate (%d, %d)", len, klen);
@@ -1784,13 +1897,15 @@ static int start_https(void)
 void ubweb_tick(void)
 {
     uint32_t ip = netif_addr("WIFI_STA_DEF"), eip = netif_addr("ETH_DEF");
-    int moved = !cert_own && https_up && ((ip != 0 && ip != cert_ip) || (eip != 0 && eip != cert_eth_ip));
+    // A first address for a self-signed certificate not kept yet: make the
+    // one to keep, naming it. A kept one never changes with the address.
+    int moved = !cert_own && !ss_kept && https_up && ((ip != 0 && ip != cert_ip) || (eip != 0 && eip != cert_eth_ip));
     if (!reload_wanted && !moved) {
         return;
     }
     reload_wanted = 0;
     if (moved) {
-        UB_LOGI("web: address changed: new self-signed certificate");
+        UB_LOGI("web: first address: the self-signed certificate to keep");
     }
     if (https_srv) {
         httpd_ssl_stop(https_srv);
@@ -1805,6 +1920,7 @@ void ubweb_tick(void)
 int ubweb_start(const ubweb_config_t *c)
 {
     cfg = *c;
+    load_sessions();
     https_up = start_https() == 0;
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
     // Plain HTTP: the setup network, redirects, and the fallback when HTTPS

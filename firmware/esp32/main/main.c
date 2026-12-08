@@ -250,6 +250,7 @@ static void on_hold(int seconds)
         ESP_LOGW(TAG, "button: page password back to the default (admin), setup network open for 10 minutes, "
                       "network back to Wi-Fi without an Ethernet module (from the next start)");
         erase_setting("web_pw");
+        ubweb_end_sessions();
         erase_setting("eth_board");
         erase_setting("net_mode");
         wifi_setup_open(600);

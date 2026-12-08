@@ -121,6 +121,10 @@ void ubweb_captive_dns(int on);
 // Restarts after delay_ms, so a reply can go out first.
 void ubweb_restart_later(int delay_ms);
 
+// Logs everyone out (also the logins kept across restarts): the button
+// that puts the page password back to the default.
+void ubweb_end_sessions(void);
+
 #ifdef __cplusplus
 }
 #endif

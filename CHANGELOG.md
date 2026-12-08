@@ -43,6 +43,16 @@ All notable changes are recorded here. The format follows
   device comes back at another address and where to find it, and after 90
   seconds what to try. Questions use the page's own dialog instead of the
   browser's.
+- ESP32 firmware: the self-signed web certificate is made once and kept in
+  NVS, so restarts, address changes and firmware updates no longer change
+  its fingerprint (before, every start made a new one and the browser
+  warned again). Logins last across a restart (session token hashes in
+  NVS).
+
+### Fixed
+- ESP32 firmware page: the restart overlay never noticed a restarted device
+  in a browser that had accepted the old certificate; it now counts any
+  answer after a gap, and after 30 seconds offers a real reload.
 
 ### Security
 - ESP32 firmware: a pairing code is only ever shown behind a login, on any

@@ -276,9 +276,9 @@ strapping pins 0, 3, 45 and 46, the console UART 43 and 44 and the light
 The Status tab shows the module and its state (no W5500 found, no cable,
 cable in, connected), each address, and which network is in use. The
 listener, the web page and mDNS answer on every interface; reverse connect
-follows the default route; the self-signed web certificate names the wired
-address too and is made again when it changes (your own certificate is
-left as it is).
+follows the default route; the self-signed web certificate names the
+addresses known when it was made and is kept after that, so it does not
+change with the address (your own certificate is left as it is).
 
 Without a W5500 the start fails in about 0.1 s (111 ms, tested on the
 board with both profiles' pins unconnected: the page was back as fast as
@@ -529,7 +529,9 @@ lab940 +1").
 
 A save that restarts the device (network, Wi-Fi, name, USB speed, firmware,
 Restart) covers the page with "Restarting", asks the device every 2 seconds
-until it answers, then reloads the page. When the device comes back on
+until it answers (any answer after it went away), then reloads the page.
+After 30 seconds without an answer it adds that the browser may need to
+accept the certificate again, with a Reload button. When the device comes back on
 another network or address, the overlay says so and points to its mDNS name
 or the router; after 90 seconds without an answer it lists what to try. A
 new web certificate reloads only the page, not the device.
@@ -572,7 +574,11 @@ internal heap figures.
 Page password. It is `admin` until changed; a changed one is stored as
 PBKDF2-HMAC-SHA256 (10000 rounds, random salt), and "no hash stored" means
 the default. A login gives an HttpOnly, SameSite=Strict cookie (Secure over
-HTTPS; 24 hours idle); 5 wrong passwords block logins for a minute. While
+HTTPS; 24 hours idle, and at most 24 hours from the login); 5 wrong
+passwords block logins for a minute. A login lasts across a restart: only
+the SHA-256 of each session token is kept in NVS, never the token itself.
+Logging out, changing the password and the 10 second BOOT hold end the
+sessions. While
 the password is `admin`, the page refuses to pair (both ways: `Pair` and
 `PairCode`) with "change the page password from admin first", and shows a
 banner. Pairings made before keep working, so a device that was paired
@@ -588,13 +594,17 @@ written with the firmware pair with the default password too. Changing who may u
 ### HTTPS
 
 The page is served over HTTPS on port 443 with a self-signed certificate
-made at every start from the node's own P-256 key (the key the paired nodes
-pin), so there is no second key to store. The certificate names the device
-(`NAME`, `NAME.local` and `usb-bridge-xxxxxx.local`) and its addresses (on
-the home network and `192.168.4.1` on the setup network; it is made again
-when the address changes) and is valid for server use only. Browsers warn
-once, because no authority signed it; the Status tab shows the
-certificate's SHA-256 so it can be compared with what the browser shows.
+signed by the node's own P-256 key (the key the paired nodes pin), so there
+is no second key to store. It is made once, when the device first has an
+address on the network, and kept in NVS: restarts, address changes and
+firmware updates keep the same certificate and fingerprint, so a browser
+that accepted it once does not warn again. Only a new device name or
+erased NVS makes a new one. The certificate names the device (`NAME`,
+`NAME.local` and `usb-bridge-xxxxxx.local`) and the addresses known when it
+was made (on the home network, and `192.168.4.1` on the setup network) and
+is valid for server use only. Browsers warn once, because no authority
+signed it; the Status tab shows the certificate's SHA-256 so it can be
+compared with what the browser shows.
 
 Your own certificate stops the warning: Settings, Web page certificate,
 paste a certificate for the device's name or address from an authority your
