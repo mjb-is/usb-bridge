@@ -124,6 +124,9 @@ What differs from the S3 boards:
 
   The hub's fourth port goes only to two test pads (TP1, TP2) on the board.
   Which of the two J8 sockets is which is not marked; try a stick in each.
+  For more than three devices, plug a USB hub into one of the hub sockets
+  and use USB speed Mixed, which handles a hub behind the hub and mixed
+  speeds. All the devices then share the one 480 Mbit/s link.
 * USB speed, Full and High (ESP-IDF's USB host): ESP-IDF cannot reach
   full or low speed devices behind a high speed hub (it has no transaction
   translator), and most sticks are full speed. Full speed runs the port,
