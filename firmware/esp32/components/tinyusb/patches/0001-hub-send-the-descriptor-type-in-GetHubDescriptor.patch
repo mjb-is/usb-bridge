@@ -1,0 +1,58 @@
+From a4cedb389b2cdf75136c800eea25dc5222756b55 Mon Sep 17 00:00:00 2001
+From: mjb-is <94977417+mjb-is@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:17:03 +0000
+Subject: [PATCH 1/5] hub: send the descriptor type in GetHubDescriptor
+
+The hub driver asked for the hub descriptor with wValue 0. USB 2.0
+11.24.2.5 puts the descriptor type in the high byte of wValue (0x29 for a
+hub), as Linux sends it. Most hubs answer either way, but the VIA VL817
+(2109:2817, the USB 2 hub in many USB-C docks) STALLs the request with
+type 0. The driver then serves none of that hub's ports, so nothing
+plugged into it is ever enumerated.
+
+(cherry picked from commit e64527c5469356ac81cf81abe173e63a706a23ac)
+---
+ src/host/hub.c | 5 +++--
+ src/host/hub.h | 3 +++
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/host/hub.c b/src/host/hub.c
+index 5cdd964..bb7d8c9 100644
+--- a/src/host/hub.c
++++ b/src/host/hub.c
+@@ -320,7 +320,8 @@ static void config_get_hub_descriptor(tuh_xfer_t* xfer) {
+     get_hub_itf(daddr)->mtt = false;
+   }
+ 
+-  // Get Hub Descriptor
++  // Get Hub Descriptor: the descriptor type goes in the high byte of wValue (USB 2.0 11.24.2.5). Some hubs, e.g. the
++  // VIA VL817 (2109:2817), STALL a request with type 0, and then none of their ports would be served
+   tusb_control_request_t const request = {
+     .bmRequestType_bit = {
+       .recipient = TUSB_REQ_RCPT_DEVICE,
+@@ -328,7 +329,7 @@ static void config_get_hub_descriptor(tuh_xfer_t* xfer) {
+       .direction = TUSB_DIR_IN
+     },
+     .bRequest = HUB_REQUEST_GET_DESCRIPTOR,
+-    .wValue   = 0,
++    .wValue   = HUB_DESC_TYPE_HUB << 8,
+     .wIndex   = 0,
+     .wLength  = sizeof(hub_desc_cs_t)
+   };
+diff --git a/src/host/hub.h b/src/host/hub.h
+index 730198c..01fdb44 100644
+--- a/src/host/hub.h
++++ b/src/host/hub.h
+@@ -80,6 +80,9 @@ typedef enum {
+   HUB_PROTOCOL_HIGH_SPEED_MTT = 2, // Hi-speed hub with multiple TTs
+ } hub_protocol_t;
+ 
++// Hub descriptor type (USB 2.0 Table 11-13), for the high byte of wValue in GetHubDescriptor
++#define HUB_DESC_TYPE_HUB 0x29
++
+ typedef struct TU_ATTR_PACKED{
+   uint8_t  bLength           ; ///< Size of descriptor
+   uint8_t  bDescriptorType   ; ///< Other_speed_Configuration Type
+-- 
+2.47.3
+

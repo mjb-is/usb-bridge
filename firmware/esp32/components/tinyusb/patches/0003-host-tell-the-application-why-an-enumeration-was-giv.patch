@@ -1,0 +1,74 @@
+From 98afa3d9ade02be07842bc14eb07efc454d4a2da Mon Sep 17 00:00:00 2001
+From: mjb-is <94977417+mjb-is@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 20:22:11 +0000
+Subject: [PATCH 3/5] host: tell the application why an enumeration was given
+ up
+
+tuh_enum_failed_cb(rhport, hub_addr, hub_port, reason) is called at the
+two points where an enumeration is given up for lack of resources: no
+free address, and a configuration descriptor longer than
+CFG_TUH_ENUMERATION_BUFSIZE. The port is disabled as before; the
+application can now say which socket and why.
+---
+ src/host/usbh.c |  9 +++++++++
+ src/host/usbh.h | 10 ++++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/src/host/usbh.c b/src/host/usbh.c
+index 2a3ce96..39595b4 100644
+--- a/src/host/usbh.c
++++ b/src/host/usbh.c
+@@ -95,6 +95,13 @@ TU_ATTR_WEAK void tuh_mount_cb(uint8_t daddr) {
+   (void) daddr;
+ }
+ 
++TU_ATTR_WEAK void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint8_t reason) {
++  (void) rhport;
++  (void) hub_addr;
++  (void) hub_port;
++  (void) reason;
++}
++
+ TU_ATTR_WEAK void tuh_umount_cb(uint8_t daddr) {
+   (void) daddr;
+ }
+@@ -2330,6 +2337,7 @@ static void process_enumeration(tuh_xfer_t *xfer) {
+       const uint8_t new_addr = enum_get_new_address(desc_device->bDeviceClass == TUSB_CLASS_HUB);
+       if (new_addr == 0) {
+         TU_LOG_USBH("No free device address\r\n");
++        tuh_enum_failed_cb(dev0_bus->rhport, dev0_bus->hub_addr, dev0_bus->hub_port, TUH_ENUM_FAIL_NO_ADDRESS);
+         is_enum_failed = true;
+         break;
+       }
+@@ -2463,6 +2471,7 @@ static void process_enumeration(tuh_xfer_t *xfer) {
+ 
+       if (total_len > CFG_TUH_ENUMERATION_BUFSIZE) {
+         TU_LOG_USBH("Configuration wTotalLength %u exceeds CFG_TUH_ENUMERATION_BUFSIZE\r\n", total_len);
++        tuh_enum_failed_cb(dev0_bus->rhport, dev0_bus->hub_addr, dev0_bus->hub_port, TUH_ENUM_FAIL_CONFIG_TOO_LONG);
+         is_enum_failed = true;
+         break;
+       }
+diff --git a/src/host/usbh.h b/src/host/usbh.h
+index bbf9714..02ceccd 100644
+--- a/src/host/usbh.h
++++ b/src/host/usbh.h
+@@ -128,6 +128,16 @@ void tuh_mount_cb (uint8_t daddr);
+ // Invoked when a device failed to mount during enumeration process
+ // void tuh_mount_failed_cb (uint8_t daddr);
+ 
++// Reasons for tuh_enum_failed_cb()
++enum {
++  TUH_ENUM_FAIL_NO_ADDRESS = 1,  // no free address: raise CFG_TUH_DEVICE_MAX or CFG_TUH_HUB
++  TUH_ENUM_FAIL_CONFIG_TOO_LONG, // configuration descriptor longer than CFG_TUH_ENUMERATION_BUFSIZE
++};
++
++// Invoked when an enumeration is given up for lack of resources (see TUH_ENUM_FAIL_*). hub_addr and hub_port tell
++// where the device is attached (hub_addr 0: the root port). Its port is disabled and enumeration goes on.
++void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint8_t reason);
++
+ // Invoked when a device is unmounted (detached)
+ void tuh_umount_cb(uint8_t daddr);
+ 
+-- 
+2.47.3
+

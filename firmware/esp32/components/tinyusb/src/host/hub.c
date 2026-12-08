@@ -326,7 +326,8 @@ static void config_get_hub_descriptor(tuh_xfer_t* xfer) {
     get_hub_itf(daddr)->mtt = false;
   }
 
-  // Get Hub Descriptor
+  // Get Hub Descriptor: the descriptor type goes in the high byte of wValue (USB 2.0 11.24.2.5). Some hubs, e.g. the
+  // VIA VL817 (2109:2817), STALL a request with type 0, and then none of their ports would be served
   tusb_control_request_t const request = {
     .bmRequestType_bit = {
       .recipient = TUSB_REQ_RCPT_DEVICE,
@@ -334,7 +335,7 @@ static void config_get_hub_descriptor(tuh_xfer_t* xfer) {
       .direction = TUSB_DIR_IN
     },
     .bRequest = HUB_REQUEST_GET_DESCRIPTOR,
-    .wValue   = 0x29 << 8, // descriptor type: hub (USB 2.0 11.24.2.5); some hubs STALL a request with type 0
+    .wValue   = HUB_DESC_TYPE_HUB << 8,
     .wIndex   = 0,
     .wLength  = sizeof(hub_desc_cs_t)
   };
@@ -359,7 +360,8 @@ static void config_power_next_port(uint8_t daddr, uint8_t prev_port) {
 
 static void config_set_port_power (tuh_xfer_t* xfer) {
   uint8_t const daddr = xfer->daddr;
-  if (XFER_RESULT_SUCCESS != xfer->result) {
+  // a short reply leaves stale ctrl_buf bytes where bNbrPorts and bPwrOn2PwrGood are read
+  if (XFER_RESULT_SUCCESS != xfer->result || xfer->actual_len <= offsetof(hub_desc_cs_t, bPwrOn2PwrGood)) {
     TU_LOG_DRV("HUB Get Hub Descriptor failed, addr = %u: no port is served\r\n", daddr);
     config_complete(daddr, false);
     return;
@@ -513,7 +515,7 @@ static void process_new_status(tuh_xfer_t* xfer) {
       } else if (port_status->change.over_current) {
         TU_LOG_DRV("HUB Port %u Over Current %u\r\n", port_num, port_status->status.over_current);
         tuh_hub_over_current_cb(daddr, port_num, port_status->status.over_current);
-        processed =hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_OVER_CURRENT_CHANGE,
+        processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_OVER_CURRENT_CHANGE,
                                            process_new_status, STATE_COMPLETE);
       } else if (port_status->change.reset) {
         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_RESET_CHANGE,

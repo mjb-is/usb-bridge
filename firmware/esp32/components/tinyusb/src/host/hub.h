@@ -80,6 +80,9 @@ typedef enum {
   HUB_PROTOCOL_HIGH_SPEED_MTT = 2, // Hi-speed hub with multiple TTs
 } hub_protocol_t;
 
+// Hub descriptor type (USB 2.0 Table 11-13), for the high byte of wValue in GetHubDescriptor
+#define HUB_DESC_TYPE_HUB 0x29
+
 typedef struct TU_ATTR_PACKED{
   uint8_t  bLength           ; ///< Size of descriptor
   uint8_t  bDescriptorType   ; ///< Other_speed_Configuration Type
@@ -170,7 +173,7 @@ bool hub_port_get_status_local(uint8_t hub_addr, uint8_t hub_port, hub_port_stat
 bool hub_edpt_status_xfer(uint8_t daddr);
 
 // Invoked when a hub reports an over-current change: hub_port 0 is the hub itself, active is the current state.
-// The hub turns the port's power off on over-current; this lets the application tell the user.
+// The hub switches the port's power off on over-current; this lets the application tell the user.
 void tuh_hub_over_current_cb(uint8_t hub_addr, uint8_t hub_port, bool active);
 
 // Reset a port

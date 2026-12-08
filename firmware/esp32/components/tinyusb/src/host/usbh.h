@@ -134,12 +134,12 @@ bool tuh_enum_busy(uint8_t *hub_addr, uint8_t *hub_port);
 
 // Reasons for tuh_enum_failed_cb()
 enum {
-  TUH_ENUM_FAIL_NO_ADDRESS = 1, // no free address: raise CFG_TUH_DEVICE_MAX or CFG_TUH_HUB
+  TUH_ENUM_FAIL_NO_ADDRESS = 1,  // no free address: raise CFG_TUH_DEVICE_MAX or CFG_TUH_HUB
   TUH_ENUM_FAIL_CONFIG_TOO_LONG, // configuration descriptor longer than CFG_TUH_ENUMERATION_BUFSIZE
 };
 
-// Invoked when a device is left unconfigured for lack of resources (see TUH_ENUM_FAIL_*). hub_addr and hub_port tell
-// where it is attached (hub_addr 0: the root port). Its hub port is disabled and enumeration goes on with other ports.
+// Invoked when an enumeration is given up for lack of resources (see TUH_ENUM_FAIL_*). hub_addr and hub_port tell
+// where the device is attached (hub_addr 0: the root port). Its port is disabled and enumeration goes on.
 void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint8_t reason);
 
 // Invoked when a device is unmounted (detached)
@@ -201,7 +201,7 @@ TU_ATTR_ALWAYS_INLINE static inline bool tuh_task(void) {
 // returns false (no OS, RT-Thread, RTX4, Mynewt...): retry. Also returns false if not initialized
 bool tuh_task_stop(void);
 
-// Check if there is pending events need processing by tuh_task()
+// Check if there is pending events need processing by tuh_task(); false while tuh_deinit() removes its devices
 bool tuh_task_event_ready(void);
 
 #ifndef TUSB_HCD_H_

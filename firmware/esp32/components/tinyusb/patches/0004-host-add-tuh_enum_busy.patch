@@ -1,0 +1,56 @@
+From 8a0dfb09e9b2b769e5b88b70858bfcb7f5e9aad3 Mon Sep 17 00:00:00 2001
+From: mjb-is <94977417+mjb-is@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 20:22:11 +0000
+Subject: [PATCH 4/5] host: add tuh_enum_busy()
+
+Says whether an enumeration is in progress and on which hub port, so an
+application's own port recovery never power cycles a port in the middle
+of a setup.
+---
+ src/host/usbh.c | 14 ++++++++++++++
+ src/host/usbh.h |  4 ++++
+ 2 files changed, 18 insertions(+)
+
+diff --git a/src/host/usbh.c b/src/host/usbh.c
+index 39595b4..02e1bd4 100644
+--- a/src/host/usbh.c
++++ b/src/host/usbh.c
+@@ -2210,6 +2210,20 @@ static void enum_new_device(hcd_event_t *event) {
+   usbh_defer_func_ms_async(ENUM_DEBOUNCING_DELAY_MS, enum_delay_async, ENUM_AFTER_DEBOUNCING_DELAY);
+ }
+ 
++// Whether an enumeration is in progress, and on which hub port (hub_addr 0: the root port).
++bool tuh_enum_busy(uint8_t *hub_addr, uint8_t *hub_port) {
++  if (_usbh_data.enumerating_daddr == TUSB_INDEX_INVALID_8) {
++    return false;
++  }
++  if (hub_addr != NULL) {
++    *hub_addr = _usbh_data.dev0_bus.hub_addr;
++  }
++  if (hub_port != NULL) {
++    *hub_port = _usbh_data.dev0_bus.hub_port;
++  }
++  return true;
++}
++
+ // process device enumeration
+ static void process_enumeration(tuh_xfer_t *xfer) {
+   // usbh_device_close() ends an attempt without bumping enum_gen. A request still in flight then, e.g. the parent hub's
+diff --git a/src/host/usbh.h b/src/host/usbh.h
+index 02ceccd..935b419 100644
+--- a/src/host/usbh.h
++++ b/src/host/usbh.h
+@@ -128,6 +128,10 @@ void tuh_mount_cb (uint8_t daddr);
+ // Invoked when a device failed to mount during enumeration process
+ // void tuh_mount_failed_cb (uint8_t daddr);
+ 
++// Whether an enumeration is in progress, and on which hub port (hub_addr 0: the root port). Only one device is
++// enumerated at a time; others wait for it.
++bool tuh_enum_busy(uint8_t *hub_addr, uint8_t *hub_port);
++
+ // Reasons for tuh_enum_failed_cb()
+ enum {
+   TUH_ENUM_FAIL_NO_ADDRESS = 1,  // no free address: raise CFG_TUH_DEVICE_MAX or CFG_TUH_HUB
+-- 
+2.47.3
+

@@ -1,0 +1,69 @@
+From 12166b6f8bed0e030a91db5e4eef0babca8061e8 Mon Sep 17 00:00:00 2001
+From: mjb-is <94977417+mjb-is@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:17:03 +0000
+Subject: [PATCH 2/5] hub: report over-current changes to the application
+
+The hub driver clears an over-current change on the hub or on a port
+without telling anyone, so a device that draws too much just disappears.
+Add a weak callback, tuh_hub_over_current_cb(hub_addr, hub_port, active),
+called where the change is cleared (hub_port 0 for the hub itself), so an
+application can tell the user to use a powered hub.
+
+(cherry picked from commit 1ad104308a52d3fd4ba18b4faa946fc5c7ee41cf)
+---
+ src/host/hub.c | 9 +++++++++
+ src/host/hub.h | 4 ++++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/src/host/hub.c b/src/host/hub.c
+index bb7d8c9..bed821a 100644
+--- a/src/host/hub.c
++++ b/src/host/hub.c
+@@ -88,6 +88,12 @@ static char const* const _hub_feature_str[] = {
+ //--------------------------------------------------------------------+
+ // HUB
+ //--------------------------------------------------------------------+
++TU_ATTR_WEAK void tuh_hub_over_current_cb(uint8_t hub_addr, uint8_t hub_port, bool active) {
++  (void) hub_addr;
++  (void) hub_port;
++  (void) active;
++}
++
+ bool hub_port_clear_feature(uint8_t hub_addr, uint8_t hub_port, uint8_t feature,
+                             tuh_xfer_cb_t complete_cb, uintptr_t user_data) {
+   tusb_control_request_t const request = {
+@@ -483,6 +489,7 @@ static void process_new_status(tuh_xfer_t* xfer) {
+                                       process_new_status, STATE_COMPLETE);
+       } else if (hub_status.change.over_current) {
+         TU_LOG_DRV("  Over Current\r\n");
++        tuh_hub_over_current_cb(daddr, 0, hub_status.status.over_current);
+         processed = hub_clear_feature(daddr, HUB_FEATURE_HUB_OVER_CURRENT_CHANGE,
+                                       process_new_status, STATE_COMPLETE);
+       }
+@@ -506,6 +513,8 @@ static void process_new_status(tuh_xfer_t* xfer) {
+         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_SUSPEND_CHANGE,
+                                            process_new_status, STATE_COMPLETE);
+       } else if (port_status->change.over_current) {
++        TU_LOG_DRV("HUB Port %u Over Current %u\r\n", port_num, port_status->status.over_current);
++        tuh_hub_over_current_cb(daddr, port_num, port_status->status.over_current);
+         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_OVER_CURRENT_CHANGE,
+                                            process_new_status, STATE_COMPLETE);
+       } else if (port_status->change.reset) {
+diff --git a/src/host/hub.h b/src/host/hub.h
+index 01fdb44..448478f 100644
+--- a/src/host/hub.h
++++ b/src/host/hub.h
+@@ -172,6 +172,10 @@ bool hub_port_get_status_local(uint8_t hub_addr, uint8_t hub_port, hub_port_stat
+ // Get status from Interrupt endpoint
+ bool hub_edpt_status_xfer(uint8_t daddr);
+ 
++// Invoked when a hub reports an over-current change: hub_port 0 is the hub itself, active is the current state.
++// The hub switches the port's power off on over-current; this lets the application tell the user.
++void tuh_hub_over_current_cb(uint8_t hub_addr, uint8_t hub_port, bool active);
++
+ // Reset a port
+ TU_ATTR_ALWAYS_INLINE static inline
+ bool hub_port_reset(uint8_t hub_addr, uint8_t hub_port, tuh_xfer_cb_t complete_cb, uintptr_t user_data) {
+-- 
+2.47.3
+

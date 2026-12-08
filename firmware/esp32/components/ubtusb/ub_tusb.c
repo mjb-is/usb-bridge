@@ -974,16 +974,25 @@ static void note_oc(uint8_t hub, uint8_t port, int active)
     }
 }
 
-// TinyUSB (patch 3, see components/tinyusb/VENDORED.md).
+// TinyUSB (patch 2, see components/tinyusb/VENDORED.md).
 void tuh_hub_over_current_cb(uint8_t hub_addr, uint8_t hub_port, bool active) { note_oc(hub_addr, hub_port, active); }
 
-// TinyUSB (patch 2): a device left unconfigured for lack of room; TinyUSB
-// switched its hub port off and goes on with the other ports.
+// TinyUSB (patch 3, see VENDORED.md): a device left unconfigured for lack of
+// room; TinyUSB disables its hub port and goes on with the other ports. The
+// watchdog leaves a port with such a reason alone (never power cycles it).
+// Some devices come back after the port is disabled and fail the same way
+// every few seconds (a Yealink CP700 with a too long descriptor did): the
+// reason is logged once until the port is empty.
 void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint8_t reason)
 {
     (void)rhport;
     char n[48];
     port_name(hub_addr, hub_port, n, sizeof(n));
+    int limit = reason == TUH_ENUM_FAIL_NO_ADDRESS ? UB_TUSB_PORT_LIMIT_ADDR : UB_TUSB_PORT_LIMIT_CONFIG;
+    if (hub_addr < NADDR && hub_port <= WD_PORTS && wd.p[hub_addr][hub_port].limit == limit) {
+        wd.p[hub_addr][hub_port].since = 0;
+        return; // said already
+    }
     if (reason == TUH_ENUM_FAIL_NO_ADDRESS) {
         UB_LOGW("usb: the device on %s was not set up: too many devices or hubs (at most %d devices and %d hubs); "
                 "that port is off until it is unplugged",
@@ -995,7 +1004,7 @@ void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint
     }
     if (hub_addr < NADDR && hub_port <= WD_PORTS) {
         wport_t *w = &wd.p[hub_addr][hub_port];
-        w->limit = reason == TUH_ENUM_FAIL_NO_ADDRESS ? UB_TUSB_PORT_LIMIT_ADDR : UB_TUSB_PORT_LIMIT_CONFIG;
+        w->limit = (uint8_t)limit;
         w->since = 0;
     }
 }
@@ -1012,7 +1021,7 @@ const char *ub_tusb_port_state_name(int s)
     }
 }
 
-// In the DWC2 driver (patch 6, components/tinyusb/VENDORED.md).
+// In the DWC2 driver (patch 5, components/tinyusb/VENDORED.md).
 void hcd_dwc2_usage(uint8_t rhport, uint16_t *edpt_used, uint16_t *edpt_max, uint8_t *ch_used, uint8_t *ch_max);
 
 void ub_tusb_usage(ub_tusb_usage_t *u)

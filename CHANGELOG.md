@@ -70,6 +70,14 @@ All notable changes are recorded here. The format follows
   (1.5M, 12M, 480M) as a small pill, hubs too, and a hub's detail shows
   what the hub reports for each port (`usb.hubs[].speed` and
   `portStatus`).
+- ESP32-P4: the vendored TinyUSB is now upstream master e163495 with the
+  maintainers' pull request 4608 (a device that cannot be set up no
+  longer stops later enumerations), replacing our own fix, plus five
+  small patches kept in `components/tinyusb/patches` (hub descriptor
+  type, over-current callback, the reason an enumeration was given up,
+  `tuh_enum_busy`, DWC2 pool counts). A port refused for too many
+  devices or hubs, or a too long descriptor, shows that reason and is
+  never power cycled.
 - ESP32-P4: up to 14 sessions at once (devices in use plus lists), was
   6, and one eventfd per session: a 6th device attached at the same time
   was refused with status 5 because the default eventfd pool holds 5.
