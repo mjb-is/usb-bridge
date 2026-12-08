@@ -401,6 +401,138 @@ static void add_mode(cJSON *o, const char *key, int kind)
     cJSON_AddStringToObject(o, "line", lt);
 }
 
+// The names of devices seen since the start, so an unplugged one keeps its
+// name on the page (RAM only; after a restart it shows by its key).
+#define SEEN_N 16
+static struct {
+    char key[128];
+    char desc[96];
+} seen[SEEN_N];
+static int seen_next;
+static pthread_mutex_t seen_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// Devices with a stored share (the node's known list, kept in NVS) also keep
+// their name in NVS ("dev_names": "key<TAB>name" lines), so it survives a
+// restart. Written only when a name changes; names capped at 63 characters.
+#define KEY_DEV_NAMES "dev_names"
+#define PNAME_MAX 64
+static struct {
+    char key[128];
+    char name[PNAME_MAX];
+} pnames[UB_MAX_KNOWN];
+static int npnames, pnames_loaded;
+
+static int is_known(const char *key)
+{
+    const ub_node_t *n = cfg.node;
+    for (int i = 0; n && i < n->nknown; i++) {
+        if (strcmp(n->known[i], key) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void pnames_load(void) // with seen_lock held
+{
+    if (pnames_loaded) {
+        return;
+    }
+    pnames_loaded = 1;
+    size_t len = 0;
+    char *b = (char *)nvs_blob(KEY_DEV_NAMES, &len);
+    if (b == NULL) {
+        return;
+    }
+    char *save = NULL;
+    for (char *line = strtok_r(b, "\n", &save); line && npnames < UB_MAX_KNOWN; line = strtok_r(NULL, "\n", &save)) {
+        char *tab = strchr(line, '\t');
+        if (tab) {
+            *tab = 0;
+            snprintf(pnames[npnames].key, sizeof(pnames[0].key), "%s", line);
+            snprintf(pnames[npnames].name, sizeof(pnames[0].name), "%s", tab + 1);
+            npnames++;
+        }
+    }
+    free(b);
+}
+
+// A known device's name: kept, and written to NVS if it changed (seen_lock held).
+static void pname_set(const char *key, const char *name)
+{
+    pnames_load();
+    for (int i = 0; i < npnames; i++) {
+        if (strcmp(pnames[i].key, key) == 0 && strncmp(pnames[i].name, name, PNAME_MAX - 1) == 0) {
+            return; // unchanged: nothing to write
+        }
+    }
+    // Keep only the names of devices still known, then this one.
+    int k = 0;
+    for (int i = 0; i < npnames; i++) {
+        if (strcmp(pnames[i].key, key) != 0 && is_known(pnames[i].key)) {
+            pnames[k++] = pnames[i];
+        }
+    }
+    npnames = k;
+    if (npnames == UB_MAX_KNOWN) {
+        memmove(&pnames[0], &pnames[1], sizeof(pnames[0]) * (UB_MAX_KNOWN - 1));
+        npnames--;
+    }
+    snprintf(pnames[npnames].key, sizeof(pnames[0].key), "%s", key);
+    snprintf(pnames[npnames].name, sizeof(pnames[0].name), "%s", name);
+    for (char *c = pnames[npnames].name; *c; c++) {
+        if (*c == '\t' || *c == '\n') {
+            *c = ' ';
+        }
+    }
+    npnames++;
+    static char buf[UB_MAX_KNOWN * (128 + PNAME_MAX + 2) + 1];
+    size_t o = 0;
+    for (int i = 0; i < npnames; i++) {
+        o += (size_t)snprintf(buf + o, sizeof(buf) - o, "%s\t%s\n", pnames[i].key, pnames[i].name);
+    }
+    nvs_put_blob(KEY_DEV_NAMES, buf, o);
+}
+
+static void seen_note(const char *key, const char *desc)
+{
+    pthread_mutex_lock(&seen_lock);
+    if (is_known(key)) {
+        pname_set(key, desc);
+    }
+    int slot = -1;
+    for (int i = 0; i < SEEN_N && slot < 0; i++) {
+        if (strcmp(seen[i].key, key) == 0) {
+            slot = i;
+        }
+    }
+    if (slot < 0) {
+        slot = seen_next;
+        seen_next = (seen_next + 1) % SEEN_N;
+    }
+    snprintf(seen[slot].key, sizeof(seen[slot].key), "%s", key);
+    snprintf(seen[slot].desc, sizeof(seen[slot].desc), "%s", desc);
+    pthread_mutex_unlock(&seen_lock);
+}
+
+static void seen_name(const char *key, char *out, size_t cap)
+{
+    pthread_mutex_lock(&seen_lock);
+    snprintf(out, cap, "unplugged");
+    pnames_load();
+    for (int i = 0; i < npnames; i++) {
+        if (strcmp(pnames[i].key, key) == 0) {
+            snprintf(out, cap, "%s", pnames[i].name);
+        }
+    }
+    for (int i = 0; i < SEEN_N; i++) {
+        if (seen[i].key[0] && strcmp(seen[i].key, key) == 0) {
+            snprintf(out, cap, "%s", seen[i].desc);
+        }
+    }
+    pthread_mutex_unlock(&seen_lock);
+}
+
 // The devices as Go DeviceRows: those plugged in (state "free", "in use by
 // NAME" or "unavailable: REASON"), then those seen before but unplugged.
 // With present_only, only the plugged in ones (GetLocal).
@@ -424,6 +556,7 @@ static cJSON *device_rows(const ub_node_status_t *st, int present_only)
         char key[128], desc[160], state[112];
         ub_device_key(&devs[i], key, sizeof(key));
         describe(&devs[i], desc, sizeof(desc));
+        seen_note(key, desc);
         const char *cls = ub_class_text(&devs[i].dev);
         const char *by = ub_node_in_use(st, devs[i].dev.busid);
         if (by) {
@@ -455,7 +588,9 @@ static cJSON *device_rows(const ub_node_status_t *st, int present_only)
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "busid", "");
         cJSON_AddStringToObject(o, "key", gone[i]);
-        cJSON_AddStringToObject(o, "description", "unplugged");
+        char gname[96];
+        seen_name(gone[i], gname, sizeof(gname));
+        cJSON_AddStringToObject(o, "description", gname);
         cJSON_AddStringToObject(o, "class", "-");
         cJSON_AddStringToObject(o, "speed", "-");
         cJSON_AddBoolToObject(o, "shared", 1);

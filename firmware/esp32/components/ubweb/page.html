@@ -674,8 +674,13 @@ function devOwnName(d) {
   const own = (d.description || "").trim();
   return own && own !== "unplugged" && !/^[0-9a-f]{4}:[0-9a-f]{4}$/.test(own) ? own : "";
 }
+// Product strings that only name the chip or the interface, not the thing.
+const GENERIC = [/billboard/i, /USB to UART Bridge/i, /^(\S+ )?USB[- ]?(2\.0[- ])?Serial( Controller)?$/i, /^USB Single Serial$/i,
+  /^FT232R USB UART$/i, /^(\S+ )?USB 10\/100(\/1000)? LAN$/i, /^(USB Device|Generic|USB)$/i];
 function devName(d) {
   const k = KNOWN[vidpid(d)], own = devOwnName(d);
+  // The device's own name when it says what the thing is; else what it is known as.
+  if (own && !GENERIC.some((g) => g.test(own))) return own;
   if (k) return k[0];
   if (own) return own;
   const cls = { storage: "Storage", hid: "Keyboard or mouse", audio: "Audio device", wireless: "Wireless adapter", comms: "Network adapter" }[d.class];

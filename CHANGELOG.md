@@ -59,7 +59,9 @@ All notable changes are recorded here. The format follows
   with connector lines, an icon and a plain name per row, a status chip on
   the right, and the ids, sharing and controls behind a tap. It replaces
   the flat device list and the separate text tree; unplugged devices are
-  listed below it.
+  listed below it. A device's own product name is shown unless it is
+  missing or generic; devices with a stored share keep their name in NVS,
+  so an unplugged one still shows it after a restart.
 - ESP32 firmware: after a start from power on or a power dip, the log and
   the Status card ("Started") say a USB device may have drawn too much
   power.
