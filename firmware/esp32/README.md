@@ -479,6 +479,33 @@ password)`, which restarts the connection with both.
 The device backend interface is `components/ubproto/include/ub_backend.h`
 (list, open, submit, unlink, close).
 
+## Flashing a release
+
+Each [release](https://github.com/mjb-is/usb-bridge/releases) has two files
+per chip:
+
+| Board | First flash, over USB | Update from the page |
+|---|---|---|
+| ESP32-S3 | `usb-bridge-esp32-VERSION-full.bin` | `usb-bridge-esp32-VERSION-ota.bin` |
+| ESP32-P4 (Waveshare ESP32-P4-WIFI6-DEV-KIT) | `usb-bridge-esp32p4-VERSION-full.bin` | `usb-bridge-esp32p4-VERSION-ota.bin` |
+
+The full image holds the bootloader, partition table and firmware, and is
+written at address 0x0 on both chips. Connect the board's serial (UART) USB
+port to a computer with Python and run, for example on the P4:
+
+```
+pip install esptool
+python -m esptool --chip esp32p4 write_flash 0x0 usb-bridge-esp32p4-0.3.0-full.bin
+```
+
+Use `--chip esp32s3` and the `usb-bridge-esp32-...` file for the S3. If
+esptool cannot connect, hold BOOT, press and release RST, then release BOOT,
+and run it again. A browser flasher such as
+[ESP Tool](https://espressif.github.io/esptool-js/) (Chrome or Edge) works
+too: add the full image at address 0x0. Then set the board up as below.
+Later versions go on from the page (Firmware tab) with the `-ota.bin` file;
+settings and pairings are kept.
+
 ## Building for the board
 
 ```

@@ -6,7 +6,12 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 ### Added
+- Docs: "Flashing a release" in the firmware README (the full image at
+  0x0 with esptool or a browser flasher), the ESP32-P4 in the main README's
+  tables, and the Add to Home Assistant button there too.
 - ESP32 firmware for the ESP32-P4, on the Waveshare ESP32-P4-WIFI6-DEV-KIT
   (chip revision 3.x): the board's USB hub with three USB-A sockets, Wi-Fi
   from its ESP32-C6 (esp_hosted), and its own Ethernet port (IP101), chosen

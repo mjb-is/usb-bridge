@@ -26,14 +26,14 @@ network share, but for USB.
 * Small sites on mobile broadband, where the machine with the device cannot
   accept incoming connections.
 
-It is early software (0.2.x, a pre-release). It works and is tested (see
+It is early software (0.3, a pre-release). It works and is tested (see
 [docs/TESTING.md](docs/TESTING.md)), but the command line and configuration
 may still change before 1.0.
 
 ## What can share and what can use
 
-A USB device can be plugged into a Raspberry Pi, an ESP32-S3 board, a Linux or
-Windows PC, or Home Assistant (the sharers). It can be used from Linux,
+A USB device can be plugged into a Raspberry Pi, an ESP32-S3 or ESP32-P4
+board, a Linux or Windows PC, or Home Assistant (the sharers). It can be used from Linux,
 Windows, a Raspberry Pi or Home Assistant (the users), over the same
 encrypted, paired link. Any sharer works with any user. Only the ESP32 board
 is one way: it shares and cannot use.
@@ -41,7 +41,7 @@ is one way: it shares and cannot use.
 | Plugged in here | Used by Linux | Used by Windows | Used by Raspberry Pi | Used by Home Assistant |
 |---|---|---|---|---|
 | Raspberry Pi | yes | yes | yes | yes |
-| ESP32-S3 board | yes | yes | yes | yes |
+| ESP32-S3 or ESP32-P4 board | yes | yes | yes | yes |
 | Linux or Windows PC | yes | yes | yes | yes |
 | Home Assistant | yes | yes | yes | yes |
 
@@ -84,7 +84,7 @@ that Linux and Windows already have, and adds what they lack.
 | Windows on ARM64 | built, but not yet run on ARM64 hardware |
 | Home Assistant OS | an app that uses and shares devices ([usb-bridge-ha](docs/manual/home-assistant.md)) |
 | ESP32-S3 board | shares small devices over Wi-Fi; a wired W5500 module is built but untested. See [firmware/esp32](firmware/esp32/README.md) |
-| ESP32-P4 board (Waveshare ESP32-P4-WIFI6-DEV-KIT) | shares the sticks on its 3 port hub over Ethernet or Wi-Fi. See [firmware/esp32](firmware/esp32/README.md#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit) |
+| ESP32-P4 board (Waveshare ESP32-P4-WIFI6-DEV-KIT) | shares devices on its 3 USB-A sockets, and on hubs and docks plugged into them, over Ethernet or Wi-Fi (up to 5 hubs and 8 devices in use advised). See [firmware/esp32](firmware/esp32/README.md#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit) |
 | macOS, Android | not supported |
 
 There is a command line, a terminal UI (`usbbridge tui`), a desktop app for
@@ -148,7 +148,12 @@ use `scripts/release.sh` and `scripts/packages.sh`.
 | Other Linux | release archive, then `sudo ./install.sh` |
 | Windows | `usb-bridge-setup-<version>-x64.exe`: installs the usbip-win2 driver, optionally usbipd-win for sharing, and usb-bridge |
 | Machine with no screen | add the web page: `sudo ./install.sh --web`, or set it in `/etc/default/usb-bridge` for a package |
-| Home Assistant OS | the usb-bridge app, added as a repository, see [Home Assistant](docs/manual/home-assistant.md) |
+| Home Assistant OS | the usb-bridge app, added as a repository (button below), see [Home Assistant](docs/manual/home-assistant.md) |
+| ESP32-S3 or ESP32-P4 board | flash `usb-bridge-esp32-<version>-full.bin` (S3) or `usb-bridge-esp32p4-<version>-full.bin` (P4), see [Flashing a release](firmware/esp32/README.md#flashing-a-release) |
+
+To add the Home Assistant app repository in one step:
+
+[![Add the usb-bridge repository to my Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmjb-is%2Fusb-bridge-ha)
 
 Guides: [Linux](docs/manual/install-linux.md), [Windows](docs/manual/install-windows.md),
 [headless](docs/manual/headless.md).
