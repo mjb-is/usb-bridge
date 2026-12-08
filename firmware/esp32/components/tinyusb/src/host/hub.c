@@ -88,6 +88,12 @@ static char const* const _hub_feature_str[] = {
 //--------------------------------------------------------------------+
 // HUB
 //--------------------------------------------------------------------+
+TU_ATTR_WEAK void tuh_hub_over_current_cb(uint8_t hub_addr, uint8_t hub_port, bool active) {
+  (void) hub_addr;
+  (void) hub_port;
+  (void) active;
+}
+
 bool hub_port_clear_feature(uint8_t hub_addr, uint8_t hub_port, uint8_t feature,
                             tuh_xfer_cb_t complete_cb, uintptr_t user_data) {
   tusb_control_request_t const request = {
@@ -328,7 +334,7 @@ static void config_get_hub_descriptor(tuh_xfer_t* xfer) {
       .direction = TUSB_DIR_IN
     },
     .bRequest = HUB_REQUEST_GET_DESCRIPTOR,
-    .wValue   = 0,
+    .wValue   = 0x29 << 8, // descriptor type: hub (USB 2.0 11.24.2.5); some hubs STALL a request with type 0
     .wIndex   = 0,
     .wLength  = sizeof(hub_desc_cs_t)
   };
@@ -481,6 +487,7 @@ static void process_new_status(tuh_xfer_t* xfer) {
                                       process_new_status, STATE_COMPLETE);
       } else if (hub_status.change.over_current) {
         TU_LOG_DRV("  Over Current\r\n");
+        tuh_hub_over_current_cb(daddr, 0, hub_status.status.over_current);
         processed = hub_clear_feature(daddr, HUB_FEATURE_HUB_OVER_CURRENT_CHANGE,
                                       process_new_status, STATE_COMPLETE);
       }
@@ -504,7 +511,9 @@ static void process_new_status(tuh_xfer_t* xfer) {
         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_SUSPEND_CHANGE,
                                            process_new_status, STATE_COMPLETE);
       } else if (port_status->change.over_current) {
-        processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_OVER_CURRENT_CHANGE,
+        TU_LOG_DRV("HUB Port %u Over Current %u\r\n", port_num, port_status->status.over_current);
+        tuh_hub_over_current_cb(daddr, port_num, port_status->status.over_current);
+        processed =hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_OVER_CURRENT_CHANGE,
                                            process_new_status, STATE_COMPLETE);
       } else if (port_status->change.reset) {
         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_RESET_CHANGE,

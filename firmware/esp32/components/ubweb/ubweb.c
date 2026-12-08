@@ -721,6 +721,31 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
         cJSON_AddBoolToObject(ub, "mixed", cfg.usb_mixed);
         cJSON_AddNumberToObject(ub, "ttRefused", cfg.usb_tt_refused ? cfg.usb_tt_refused() : 0);
     }
+    if (cfg.usb_hubs) {
+        // The hubs, for the tree on Status: each port that is not fine says why.
+        ubweb_hub_t hubs[8]; // about 1 KB of the server task's stack
+        int nh = cfg.usb_hubs(hubs, 8);
+        cJSON *ha = cJSON_AddArrayToObject(ub, "hubs");
+        for (int i = 0; i < nh; i++) {
+            cJSON *h = cJSON_CreateObject();
+            char id[10];
+            snprintf(id, sizeof(id), "%04x:%04x", hubs[i].vid, hubs[i].pid);
+            cJSON_AddStringToObject(h, "busid", hubs[i].busid);
+            cJSON_AddStringToObject(h, "id", id);
+            cJSON_AddNumberToObject(h, "ports", hubs[i].ports);
+            cJSON_AddStringToObject(h, "power", hubs[i].power ? hubs[i].power : "");
+            cJSON *pr = cJSON_AddArrayToObject(h, "problems");
+            for (int p = 1; p <= UBWEB_HUB_PORTS && p <= hubs[i].ports; p++) {
+                if (hubs[i].problem[p] && hubs[i].problem[p][0]) {
+                    cJSON *x = cJSON_CreateObject();
+                    cJSON_AddNumberToObject(x, "port", p);
+                    cJSON_AddStringToObject(x, "what", hubs[i].problem[p]);
+                    cJSON_AddItemToArray(pr, x);
+                }
+            }
+            cJSON_AddItemToArray(ha, h);
+        }
+    }
     return o;
 #undef st
 }

@@ -34,6 +34,27 @@
 
 static const char *TAG = "usb-bridge";
 
+#if CONFIG_UB_USB_TINYUSB
+// The TinyUSB backend's hubs for the page's tree.
+static int web_hubs(ubweb_hub_t *out, int max)
+{
+    ub_tusb_hub_t h[8];
+    int n = ub_tusb_hubs(h, max < 8 ? max : 8);
+    for (int i = 0; i < n; i++) {
+        memset(&out[i], 0, sizeof(out[i]));
+        snprintf(out[i].busid, sizeof(out[i].busid), "%s", h[i].busid);
+        out[i].vid = h[i].vid;
+        out[i].pid = h[i].pid;
+        out[i].ports = h[i].ports;
+        out[i].power = h[i].power;
+        for (int p = 1; p <= UBWEB_HUB_PORTS && p <= UB_TUSB_HUB_PORTS; p++) {
+            out[i].problem[p] = ub_tusb_port_state_name(h[i].state[p]);
+        }
+    }
+    return n;
+}
+#endif
+
 #define NVS_NODE "ubridge" // node key, peer, last shared device
 #define NVS_CFG UBWEB_NVS  // settings (Wi-Fi, name, page password, first pairing)
 
@@ -359,6 +380,16 @@ void app_main(void)
     esp_vfs_eventfd_config_t efd = ESP_VFS_EVENTD_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_vfs_eventfd_register(&efd));
 
+    // A start from power loss or a dip: say what may have caused it.
+    esp_reset_reason_t start_why = esp_reset_reason();
+    if (start_why == ESP_RST_BROWNOUT) {
+        ESP_LOGW(TAG, "started after a power dip (brownout): a USB device may have drawn too much power; "
+                      "use a powered hub or dock for docks, drives and hubs");
+    } else if (start_why == ESP_RST_POWERON) {
+        ESP_LOGW(TAG, "started from power on (or the RST button): if nobody unplugged or reset the board, its power "
+                      "dropped out, possibly a USB device drawing too much (use a powered hub or dock)");
+    }
+
     const esp_partition_t *run = esp_ota_get_running_partition();
     esp_ota_img_states_t ost;
     if (run && esp_ota_get_state_partition(run, &ost) == ESP_OK && ost == ESP_OTA_IMG_PENDING_VERIFY) {
@@ -544,6 +575,9 @@ void app_main(void)
 #if CONFIG_IDF_TARGET_ESP32P4
                           .usb_speed = usb_speed_s, .usb_tt_refused = tusb ? NULL : ub_usbhost_tt_refused,
                           .usb_mixed = mixed_ok,
+#if CONFIG_UB_USB_TINYUSB
+                          .usb_hubs = tusb ? web_hubs : NULL,
+#endif
                           .coproc_version = coproc_ver, .coproc_ota_begin = coproc_ota_begin,
                           .coproc_ota_write = coproc_ota_write, .coproc_ota_end = coproc_ota_end,
                           .coproc_chip = 0x0D, // ESP32-C6

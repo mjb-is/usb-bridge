@@ -93,6 +93,13 @@ TU_ATTR_WEAK void tuh_mount_cb(uint8_t daddr) {
   (void) daddr;
 }
 
+TU_ATTR_WEAK void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint8_t reason) {
+  (void) rhport;
+  (void) hub_addr;
+  (void) hub_port;
+  (void) reason;
+}
+
 TU_ATTR_WEAK void tuh_umount_cb(uint8_t daddr) {
   (void) daddr;
 }
@@ -2123,6 +2130,28 @@ static void enum_new_device(hcd_event_t *event) {
   usbh_defer_func_ms_async(ENUM_DEBOUNCING_DELAY_MS, enum_delay_async, ENUM_AFTER_DEBOUNCING_DELAY);
 }
 
+#if CFG_TUH_HUB
+static void enum_fail_port_disabled(tuh_xfer_t *xfer) {
+  (void) xfer;
+}
+#endif
+
+// A device that cannot be enumerated for lack of resources (no free address, configuration descriptor too long) is
+// left unconfigured. Its hub port is disabled so it neither keeps answering at address 0 or at an address given to the
+// next device, and the enumeration ends normally so the next port is served (#2177, #2212).
+static void enum_fail_port(uint8_t reason) {
+  const tuh_bus_info_t *dev0_bus = &_usbh_data.dev0_bus;
+  TU_LOG_USBH("Leave device on hub %u port %u unconfigured, reason %u\r\n", dev0_bus->hub_addr, dev0_bus->hub_port,
+              reason);
+#if CFG_TUH_HUB
+  if (dev0_bus->hub_addr != 0) {
+    (void) hub_port_clear_feature(dev0_bus->hub_addr, dev0_bus->hub_port, HUB_FEATURE_PORT_ENABLE,
+                                  enum_fail_port_disabled, 0);
+  }
+#endif
+  tuh_enum_failed_cb(dev0_bus->rhport, dev0_bus->hub_addr, dev0_bus->hub_port, reason);
+}
+
 // process device enumeration
 static void process_enumeration(tuh_xfer_t *xfer) {
   // usbh_device_close() ends an attempt without bumping enum_gen. A request still in flight then, e.g. the parent hub's
@@ -2248,7 +2277,12 @@ static void process_enumeration(tuh_xfer_t *xfer) {
       }
 
       const uint8_t new_addr = enum_get_new_address(desc_device->bDeviceClass == TUSB_CLASS_HUB);
-      TU_ASSERT(new_addr != 0,);
+      if (new_addr == 0) {
+        TU_LOG_USBH("No free device address\r\n");
+        enum_fail_port(TUH_ENUM_FAIL_NO_ADDRESS);
+        is_enum_failed = true;
+        break;
+      }
 
       usbh_device_t* new_dev = get_device(new_addr);
       new_dev->bus_info = *dev0_bus;
@@ -2377,8 +2411,12 @@ static void process_enumeration(tuh_xfer_t *xfer) {
       // Use offsetof to avoid pointer to the odd/misaligned address
       uint16_t const total_len = tu_le16toh(tu_unaligned_read16(desc_config + offsetof(tusb_desc_configuration_t, wTotalLength)));
 
-      // TODO not enough buffer to hold configuration descriptor
-      TU_ASSERT(total_len <= CFG_TUH_ENUMERATION_BUFSIZE,);
+      if (total_len > CFG_TUH_ENUMERATION_BUFSIZE) {
+        TU_LOG_USBH("Configuration wTotalLength %u exceeds CFG_TUH_ENUMERATION_BUFSIZE\r\n", total_len);
+        enum_fail_port(TUH_ENUM_FAIL_CONFIG_TOO_LONG);
+        is_enum_failed = true;
+        break;
+      }
 
       // Get full configuration descriptor
       // Assumption: xfer was a GET_DESCRIPTOR request, so the index is in wValue and not wIndex.

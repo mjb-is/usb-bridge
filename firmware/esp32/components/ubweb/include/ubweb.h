@@ -49,6 +49,16 @@ typedef struct {
     char eth_ip[16];
 } ubweb_wifi_t;
 
+// A USB hub and its ports, for the page's tree.
+#define UBWEB_HUB_PORTS 7
+typedef struct {
+    char busid[32];       // "1-1", "1-1.3", ...
+    uint16_t vid, pid;
+    uint8_t ports;
+    const char *power;    // how its ports are switched, "" when not known
+    const char *problem[UBWEB_HUB_PORTS + 1]; // [1..ports]: what is wrong there, "" or NULL when nothing
+} ubweb_hub_t;
+
 typedef struct {
     ub_node_t *node;
     const char *device_note;               // shown under the device, or NULL
@@ -82,6 +92,8 @@ typedef struct {
     const char *usb_speed;
     int usb_mixed; // "mixed" (TinyUSB: high speed hub with splits) can be chosen
     int (*usb_tt_refused)(void);
+    // The hubs and their ports, for the page's tree (TinyUSB backend), or NULL.
+    int (*usb_hubs)(ubweb_hub_t *out, int max);
     // The Wi-Fi co-processor (the ESP32-C6 on the ESP32-P4 board), or NULL:
     // its firmware version (shown on the page) and its firmware update
     // (POST api/coproc-ota with the image; the device restarts after it).

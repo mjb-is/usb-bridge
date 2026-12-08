@@ -81,6 +81,20 @@ menu "usb-bridge"
             work too. Chosen with Settings, USB speed, "Mixed" (NVS
             usb_speed "mixed"); the ESP-IDF backend stays the other choice.
 
+    config UB_USB_TEST_REFUSE_ID
+        string "Test only: refuse the first setups of this device (vvvv:pppp)"
+        depends on UB_USB_TINYUSB
+        default ""
+        help
+            For testing the stuck setup recovery: the TinyUSB backend turns
+            down the first UB_USB_TEST_REFUSE_TIMES setups of this device, so
+            its port looks stuck and is switched off and on. Leave empty.
+
+    config UB_USB_TEST_REFUSE_TIMES
+        int "Test only: how many setups to refuse"
+        depends on UB_USB_TINYUSB
+        default 1
+
     config UB_USB_MIXED_DEFAULT
         bool "Use the TinyUSB backend (USB speed: mixed) by default"
         depends on UB_USB_TINYUSB

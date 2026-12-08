@@ -48,8 +48,23 @@ All notable changes are recorded here. The format follows
   its fingerprint (before, every start made a new one and the browser
   warned again). Logins last across a restart (session token hashes in
   NVS).
+- ESP32-P4 (Mixed): up to 6 hubs and 16 devices, configuration
+  descriptors up to 2 KB, 64 open endpoints; a USB-C dock on a hub works.
+  The Status card shows the hubs as a tree with each port that is not set
+  up and why (`usb.hubs` in `GetOverview`). A port that does not answer
+  during setup is switched off and on before the whole USB stack is
+  restarted, and only if other ports wait too. USB-C billboard devices are
+  listed greyed out and never shared. Over-current on a hub port is logged.
+- ESP32 firmware: after a start from power on or a power dip, the log and
+  the Status card ("Started") say a USB device may have drawn too much
+  power.
 
 ### Fixed
+- ESP32-P4 (Mixed): a hub or device past TinyUSB's limits no longer stops
+  every later device from being set up, and hubs that refuse a hub
+  descriptor request without its type (the VIA hub in a USB-C dock) now
+  serve their ports. Both are patches to the vendored TinyUSB, listed in
+  `components/tinyusb/VENDORED.md`.
 - ESP32 firmware page: the restart overlay never noticed a restarted device
   in a browser that had accepted the old certificate; it now counts any
   answer after a gap, and after 30 seconds offers a real reload.

@@ -103,6 +103,13 @@ h3 { font-size: 14px; margin: 0 0 6px; }
 .devs .st.free { color: var(--ok); } .devs .st.busy { color: var(--accent); }
 .devs .st.unav { color: var(--warn); } .devs .st.gone { color: var(--muted); }
 .devs .st.bad { color: var(--bad); }
+.treeh { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin: 14px 0 6px; }
+.tree { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.tree li { padding: 2px 0; overflow-wrap: anywhere; }
+.tree .bid { color: var(--muted); margin-right: 6px; }
+.tree .hub { font-weight: 600; }
+.tree .prob { color: var(--warn); }
+.tree .gone { color: var(--muted); }
 .devs .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .devs .acts button { min-height: 32px; padding: 0 10px; font-size: 13px; }
 .access { margin-top: 8px; padding: 10px; border-radius: 8px; background: var(--chip); }
@@ -231,6 +238,7 @@ button.danger.solid { background: var(--bad); color: #fff; }
       <dt class="hidden" id="dEthL">Wired</dt><dd class="hidden" id="dEth"></dd>
       <dt>Network</dt><dd id="dNet"></dd>
       <dt>Firmware</dt><dd><span id="dVer"></span> <span class="muted" id="dSlot"></span></dd>
+      <dt>Started</dt><dd id="dStart"></dd>
       <dt>Key</dt><dd class="mono" id="dKey"></dd>
       <dt>Certificate</dt><dd><span class="mono" id="dCert"></span> <span class="muted">SHA-256, compare with the browser's</span></dd>
       <dt>Setup net</dt><dd><span id="dAp"></span> <span class="muted" id="dApMore"></span></dd>
@@ -240,6 +248,10 @@ button.danger.solid { background: var(--bad); color: #fff; }
     <h2>Shared USB devices</h2>
     <ul class="devs" id="uList"></ul>
     <p class="hint" id="uNote"></p>
+    <div class="hidden" id="uTreeBox">
+      <h3 class="treeh">How they are connected</h3>
+      <ul class="tree" id="uTree"></ul>
+    </div>
     <div class="msg" id="uMsg"></div>
   </section>
 </div>
@@ -680,7 +692,12 @@ function render() {
   $("apName2").textContent = w.apSSID + (w.apOpen ? " (open now)" : "");
   if (!e.setupPassword) { $("apPass").textContent = "hidden"; $("apShow").textContent = "Show"; }
   $("dVer").textContent = ov.version;
-  $("dSlot").textContent = e.partition ? (e.firmwareState === "checking" ? e.partition + ", new: checking it works" : e.partition) : "";
+  // Why the device last started, and what an unplanned power loss may mean.
+  const up = Math.floor(e.uptime || 0), ago = up < 3600 ? Math.floor(up / 60) + " min ago" : up < 86400 ? Math.floor(up / 3600) + " h ago" : Math.floor(up / 86400) + " days ago";
+  const why = { "power on": "power on", brownout: "power dip", restart: "restart", crash: "after a crash", "task watchdog": "after a hang", "interrupt watchdog": "after a hang", watchdog: "after a hang" }[e.resetReason] || e.resetReason || "";
+  $("dStart").textContent = ago + (why ? ", " + why : "") +
+    (e.resetReason === "power on" || e.resetReason === "brownout" ? " (if nobody unplugged it or pressed RST, a USB device may have drawn too much power: use a powered hub or dock)" : "");
+  $("dSlot").textContent =e.partition ? (e.firmwareState === "checking" ? e.partition + ", new: checking it works" : e.partition) : "";
   $("dWifi").textContent = !w.configured ? "not set up" : w.connected ? w.ssid
     : w.standby ? "standby (cable in use), " + w.ssid : "connecting to " + (w.ssid || "the stored network");
   $("dSig").textContent = w.connected ? w.rssi + " dBm, " + signal(w.rssi) : "";
@@ -751,15 +768,19 @@ function render() {
       const add = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; x.textContent = text; li.appendChild(x); return x; };
       add("div", "", d.description + (d.class && d.class !== "-" ? " (" + d.class + ", " + d.speed + ")" : ""));
       add("div", "mono muted", (d.busid ? d.busid + "  " : "") + d.key);
+      // A USB-C billboard (a dock without its display mode here): greyed out, never shared.
+      const bb = !!d.unavailable && d.unavailable.includes("billboard");
       const st = !d.present ? ["gone", "unplugged"] : d.inUse ? ["busy", "in use by " + (d.inUseBy || "a paired node") + (d.how ? " (" + d.how + ")" : "")]
+        : bb ? ["gone", "not shared: " + d.unavailable]
         : d.unavailable ? ["unav", "unavailable: " + d.unavailable] : ["free", "free"];
+      if (bb) li.classList.add("muted");
       add("div", "st " + st[0], st[1]);
       if (d.mode === "serial") add("div", "muted", "Shared as a serial port" + (d.serialKind ? " (" + d.serialKind + ")" : "") + ", plain data at " + d.line);
       else if (d.serialKind) add("div", "muted", "Shared over USB/IP (can also be shared as a serial port)");
-      if (ov.peers.length > 1 || !d.allowAll) add("div", "muted", "May use it: " + (d.allowAll ? "every paired node" : d.allow.length ? d.allow.join(", ") : "nobody"));
+      if (!bb && (ov.peers.length > 1 || !d.allowAll)) add("div", "muted", "May use it: " + (d.allowAll ? "every paired node" : d.allow.length ? d.allow.join(", ") : "nobody"));
       if (e.authed && modeOpen === d.key) li.appendChild(modeForm(d));
       else if (e.authed && ov.peers.length && accessOpen === d.key) li.appendChild(accessForm(d));
-      else if (e.authed && (ov.peers.length || d.serialKind || d.mode === "serial")) {
+      else if (e.authed && !bb && (ov.peers.length || d.serialKind || d.mode === "serial")) {
         const acts = add("div", "acts", "");
         if (ov.peers.length) {
           const b = document.createElement("button");
@@ -779,11 +800,46 @@ function render() {
     if (!e.devices.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = "Nothing plugged in."; ul.appendChild(li); }
   }
   const chip = e.target === "esp32p4" ? "ESP32-P4" : "ESP32-S3";
+  const hubs = usb.hubs || [];
   $("uNote").textContent = e.deviceNote || (e.lostDevices
     ? "Some plugged in devices are missing: not enough USB channels to set them up. The " + chip + " has " + (usb.channels || 8) + "; each hub takes 2, each device 1, and 1 more per endpoint while attached. Use fewer hubs or devices." + (usb.speed ? "" : " Devices that need high speed USB (Wi-Fi dongles, cameras) need a PC node.")
     : usb.ttRefused
     ? "Some plugged in devices are missing: they are full or low speed devices behind a high speed hub, which the USB port cannot reach at high speed. Settings, USB speed: Full speed makes them work."
+    : hubs.some((h) => h.problems.some((p) => p.what.startsWith("not set up") || p.what.startsWith("off")))
+    ? "Some ports have a device that is not set up: see How they are connected below."
     : "");
+
+  // The tree: hubs, devices and the ports that are not fine, indented by depth.
+  show("uTreeBox", hubs.length > 0);
+  if (hubs.length) {
+    const rows = [];
+    for (const h of hubs) {
+      rows.push({ b: h.busid, t: "Hub " + h.id + ", " + h.ports + " ports" + (h.power ? ", power switched " + h.power : ""), c: "hub" });
+      for (const p of h.problems) rows.push({ b: h.busid + "." + p.port, t: p.what, c: "prob" });
+    }
+    for (const d of e.devices) {
+      if (d.present && d.busid) rows.push({ b: d.busid, t: d.description, c: d.unavailable ? "gone" : "" });
+    }
+    const key = (b) => b.split(/[-.]/).map((x) => x.padStart(3, "0")).join(".");
+    rows.sort((x, y) => (key(x.b) < key(y.b) ? -1 : key(x.b) > key(y.b) ? 1 : 0));
+    const tree = $("uTree"), tsig = JSON.stringify(rows);
+    if (tree.dataset.sig !== tsig) {
+      tree.dataset.sig = tsig;
+      tree.textContent = "";
+      for (const r of rows) {
+        const li = document.createElement("li");
+        li.style.paddingLeft = 16 * (r.b.split(".").length - 1) + "px";
+        const b = document.createElement("span");
+        b.className = "bid mono";
+        b.textContent = r.b;
+        const t = document.createElement("span");
+        if (r.c) t.className = r.c;
+        t.textContent = r.t;
+        li.append(b, t);
+        tree.appendChild(li);
+      }
+    }
+  }
 
   renderPeers("pList", "pNone", "pMsg");
   renderPeers("ppList", "ppNone", "ppMsg");

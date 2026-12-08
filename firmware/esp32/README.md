@@ -176,7 +176,27 @@ What differs from the S3 boards:
   port with a device but nothing set up for 6 seconds and starts the USB
   port again; the log says "did not answer during setup". On the test
   board a USB 2 drive did this on about half of all starts, and the restart
-  brought everything up within 15 seconds of boot.
+  brought everything up within 15 seconds of boot. That is the ESP-IDF
+  backend (Full and High speed). In Mixed (TinyUSB) the watchdog asks every
+  hub for its ports' status every 2 seconds. A port with a device that is
+  not set up after 10 seconds is switched off and on (that port only, also
+  on hubs that switch all ports together), at most twice; only if other
+  ports wait too is the USB stack started again (at most 4 times), and a
+  port that still fails on its own is given up ("giving up on the device on
+  1-1.3 port 2"). The Status card shows the hubs as a tree under the
+  devices, with each port that is not set up and why.
+* Hubs and docks (Mixed): up to 6 hubs and 16 devices at once (a dock
+  often holds two hubs), configuration descriptors up to 2 KB. A device
+  past those limits is not set up: its port is switched off, the log and
+  the tree say which limit, and the other ports carry on. Over-current on a
+  hub port is logged. A USB-C dock on a USB-A port shows a "billboard"
+  device (its display mode is not available there): it is listed greyed
+  out and never shared. Tested with a FITFORT USB-C dock (two VIA hubs and
+  a Realtek RTL8153 LAN inside) on a 4 port hub with four devices on the
+  board's hub: every device came up, 5 hubs and 8 devices. A bus powered
+  dock pulled the board down (a restart from power on): give docks, drives
+  and hubs their own power. After a start from power on or a power dip the
+  log and the Status card say that a USB device may have drawn too much.
 * Firmware files: `usb-bridge-esp32p4-VERSION-full.bin` (serial flash at
   0x0; the bootloader sits at 0x2000 on the P4, the full image takes care
   of that) and `-ota.bin` (update from the page). The P4 build runs only on

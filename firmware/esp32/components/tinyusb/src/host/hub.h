@@ -169,6 +169,10 @@ bool hub_port_get_status_local(uint8_t hub_addr, uint8_t hub_port, hub_port_stat
 // Get status from Interrupt endpoint
 bool hub_edpt_status_xfer(uint8_t daddr);
 
+// Invoked when a hub reports an over-current change: hub_port 0 is the hub itself, active is the current state.
+// The hub turns the port's power off on over-current; this lets the application tell the user.
+void tuh_hub_over_current_cb(uint8_t hub_addr, uint8_t hub_port, bool active);
+
 // Reset a port
 TU_ATTR_ALWAYS_INLINE static inline
 bool hub_port_reset(uint8_t hub_addr, uint8_t hub_port, tuh_xfer_cb_t complete_cb, uintptr_t user_data) {

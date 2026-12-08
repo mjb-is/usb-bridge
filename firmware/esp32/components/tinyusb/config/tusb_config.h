@@ -16,13 +16,21 @@
 
 // Raw transfers on any endpoint, with callbacks.
 #define CFG_TUH_API_EDPT_XFER 1
-// The whole configuration descriptor is kept at enumeration.
-#define CFG_TUH_ENUMERATION_BUFSIZE 1024
+// The whole configuration descriptor is kept at enumeration (webcams and
+// audio devices go past 1 KB).
+#define CFG_TUH_ENUMERATION_BUFSIZE 2048
 
-// Hubs: the board's own hub plus one more level.
-#define CFG_TUH_HUB 3
-#define CFG_TUH_DEVICE_MAX 12
+// Hubs: the board's own hub, a hub on it, and a dock on that (docks often
+// hold two hubs inside), with room to spare.
+#define CFG_TUH_HUB 6
+#define CFG_TUH_DEVICE_MAX 16
 #define CFG_TUH_ENDPOINT_MAX 16
+// Endpoints the DWC2 driver keeps open at once, for all devices together:
+// each device and hub has its control endpoint, each hub its status
+// endpoint, and each attached device all of its endpoints. The default 16
+// ran out with five hubs and six devices (a dock on a hub), and the next
+// device then failed at address 0. Hardware channels are separate.
+#define CFG_TUH_DWC2_ENDPOINT_MAX 64
 
 // Control transfers waiting while another is on the bus (TinyUSB runs one
 // at a time for all devices): room for the hub driver's own requests; the

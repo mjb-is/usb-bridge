@@ -22,14 +22,16 @@
 #include "tusb.h"
 // After tusb.h, which it needs: usbh_defer_func, usbh_edpt_clear_stall.
 #include "host/usbh_pvt.h"
+// Hub requests: switching one port off and on.
+#include "host/hub.h"
 #include "ub_log.h"
 
 #define RHPORT 1          // the high speed OTG port
-#define MAX_DEVS 12       // devices TinyUSB may mount (hubs are not ours)
+#define MAX_DEVS CFG_TUH_DEVICE_MAX // devices TinyUSB may mount (hubs are not ours)
 #define MAX_EPS 32
 #define MAX_IFACES 16
 #define NQ 32             // queues: control (0), OUT 1..15, IN 16..31
-#define CFG_MAX 1024
+#define CFG_MAX CFG_TUH_ENUMERATION_BUFSIZE
 #define CLOSE_WAIT_MS 3000
 // TinyUSB moves at most 65535 bytes per transfer (16 bit length), and
 // usb-storage sends 120 KiB and more per command: longer URBs go in chunks
@@ -242,6 +244,21 @@ static void next_string(tdev_t *d)
 bool tuh_enum_descriptor_configuration_cb(uint8_t daddr, uint8_t cfg_index, const tusb_desc_configuration_t *cfg)
 {
     (void)cfg_index;
+#ifdef CONFIG_UB_USB_TEST_REFUSE_ID
+    if (CONFIG_UB_USB_TEST_REFUSE_ID[0]) {
+        // Test only (menuconfig): this device's first setups are turned down.
+        static int refused;
+        uint16_t vid = 0, pid = 0;
+        char id[10];
+        tuh_vid_pid_get(daddr, &vid, &pid);
+        snprintf(id, sizeof(id), "%04x:%04x", vid, pid);
+        if (strcmp(id, CONFIG_UB_USB_TEST_REFUSE_ID) == 0 && refused < CONFIG_UB_USB_TEST_REFUSE_TIMES) {
+            refused++;
+            UB_LOGW("usb: test: turning down setup %d of %d of %s", refused, CONFIG_UB_USB_TEST_REFUSE_TIMES, id);
+            return false;
+        }
+    }
+#endif
     lock();
     tdev_t *d = by_addr(daddr);
     if (d == NULL) {
@@ -303,8 +320,13 @@ void tuh_mount_cb(uint8_t daddr)
     unlock();
 }
 
+static void wd_hub_gone(uint8_t daddr);
+
 void tuh_umount_cb(uint8_t daddr)
 {
+    if (daddr > CFG_TUH_DEVICE_MAX) {
+        wd_hub_gone(daddr); // TinyUSB task: the watchdog's own tables
+    }
     lock();
     tdev_t *d = by_addr(daddr);
     if (d == NULL) {
@@ -564,6 +586,24 @@ static void kick(tdev_t *d) { defer(pump_cb, d); }
 
 // ---- backend operations (sessions' threads) ----
 
+// A USB-C billboard device (class 0x11): a dock or adapter tells with it
+// that its display (alternate) mode is not in use, as on a USB-A port.
+// Nothing to share.
+#define BILLBOARD_WHY "USB-C display mode not available here (billboard)"
+static int is_billboard(const tdev_t *d)
+{
+    const ub_usb_device_t *r = &d->info.dev;
+    if (r->dev_class == 0x11) {
+        return 1;
+    }
+    for (int k = 0; k < r->num_interfaces; k++) {
+        if (r->interfaces[k].cls != 0x11) {
+            return 0;
+        }
+    }
+    return r->num_interfaces > 0;
+}
+
 static int t_list(ub_backend_t *b, ub_devinfo_t *out, int max)
 {
     (void)b;
@@ -573,7 +613,7 @@ static int t_list(ub_backend_t *b, ub_devinfo_t *out, int max)
         tdev_t *d = &devs[i];
         if (d->used && d->ready && !d->gone) {
             out[n] = d->info;
-            out[n].unavailable[0] = 0;
+            snprintf(out[n].unavailable, sizeof(out[n].unavailable), "%s", is_billboard(d) ? BILLBOARD_WHY : "");
             n++;
         }
     }
@@ -594,6 +634,10 @@ static int t_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_com
     if (d == NULL) {
         unlock();
         return UB_ST_NODEV;
+    }
+    if (is_billboard(d)) {
+        unlock();
+        return UB_ST_NODEV; // never shared
     }
     if (d->open) {
         unlock();
@@ -797,33 +841,73 @@ static const ub_backend_ops_t ops = {
     .close = t_close,
 };
 
-// ---- stuck setup watchdog (TinyUSB task) ----
+// ---- hubs: their ports, limits and the stuck setup watchdog (TinyUSB task) ----
 //
+// Every 2 s each hub is asked for its descriptor (once) and its ports'
+// status (GET_STATUS). That gives the page its tree, notes over-current,
+// and finds ports where a device is connected but not set up after 10 s.
 // The USB 2 drive on the test board sometimes never answers its first
-// request after a port reset; TinyUSB gives up on it after two tries, and
-// from then on even the other ports' new devices fail at address 0. So every
-// 2 s the hubs are asked for their ports' status; a port with a device
-// connected for 10 s and nothing mounted behind it restarts TinyUSB (as a
-// replug of everything: open sessions end and the peers attach again). At
-// most 4 tries in a row; a scan without a stuck port starts the count again.
+// request after a port reset, and TinyUSB then gives up on it. Such a port
+// is switched off and on (PORT_POWER, which also works logically on a hub
+// that switches all ports together), at most twice. If that does not help
+// and other ports wait too (setup itself stuck), TinyUSB starts again (as a
+// replug of everything: open sessions end and the peers attach again), at
+// most 4 times in a row; if only that port waits, it alone is given up. A port that
+// TinyUSB left unconfigured for lack of room (tuh_enum_failed_cb) is never
+// counted: neither would give it room.
 
-#define WD_PORTS 7
+#define WD_PORTS UB_TUSB_HUB_PORTS
+#define NADDR (CFG_TUH_DEVICE_MAX + CFG_TUH_HUB + 1)
+#define STUCK_MS 10000
+#define CYCLE_OFF_MS 1000
+#define CYCLES_MAX 2
+typedef struct {
+    TickType_t since;     // connected without a device since (0: not waiting)
+    uint16_t status;      // last wPortStatus
+    uint8_t limit;        // UB_TUSB_PORT_LIMIT_* while TinyUSB left it unconfigured
+    uint8_t cycles;       // power cycles in a row
+    uint8_t no_answer;    // given up on it
+    uint8_t oc;           // over-current now
+} wport_t;
 static struct {
     uint8_t hub;          // hub address being asked, 0 when idle
     uint8_t port;
-    TickType_t since[CFG_TUH_DEVICE_MAX + CFG_TUH_HUB + 1][WD_PORTS + 1];
-    int stuck;            // a port stuck long enough in this scan
+    wport_t p[NADDR][WD_PORTS + 1];
+    int stuck;            // a port still stuck after its power cycles, in this scan
+    uint8_t stuck_hub, stuck_port;
     int tries;
     tusb_control_request_t setup;
+    // the port being switched off and on: 1 off asked, 2 off (on at cyc_on_at), 3 on asked
+    int cyc;
+    uint8_t cyc_hub, cyc_port;
+    TickType_t cyc_on_at;
+    tusb_control_request_t hsetup;
 } wd;
+// Hub descriptors, read once per hub.
+static struct {
+    uint8_t read;
+    uint8_t nports;
+    uint8_t power;        // 0 all ports together, 1 per port, 2 not switched
+} hubd[NADDR];
 CFG_TUH_MEM_SECTION static struct {
     TUH_EPBUF_DEF(buf, 64);
 } wdx;
 static TickType_t last_scan;
+static TickType_t restarted_at; // the last restart of TinyUSB by the watchdog
+// The tree for the page: made at the end of each scan, read under the lock.
+static ub_tusb_hub_t hubsnap[CFG_TUH_HUB];
+static int nhubsnap;
+
+static int is_hub(uint8_t a)
+{
+    tusb_desc_device_t dd;
+    return a > CFG_TUH_DEVICE_MAX && tuh_mounted(a) && tuh_descriptor_get_device_local(a, &dd) &&
+           dd.bDeviceClass == TUSB_CLASS_HUB;
+}
 
 static int port_has_device(uint8_t hub, uint8_t port)
 {
-    for (uint8_t a = 1; a <= CFG_TUH_DEVICE_MAX + CFG_TUH_HUB; a++) {
+    for (uint8_t a = 1; a < NADDR; a++) {
         tuh_bus_info_t bi;
         if (tuh_mounted(a) && tuh_bus_info_get(a, &bi) && bi.hub_addr == hub && bi.hub_port == port) {
             return 1;
@@ -832,36 +916,251 @@ static int port_has_device(uint8_t hub, uint8_t port)
     return 0;
 }
 
+// "1-1.3 port 2", or "the port" for the root.
+static void port_name(uint8_t hub, uint8_t port, char *out, size_t cap)
+{
+    if (hub == 0) {
+        snprintf(out, cap, "the port");
+        return;
+    }
+    char b[32];
+    make_busid(hub, b, sizeof(b));
+    snprintf(out, cap, "%s port %u", b, port);
+}
+
+static void note_oc(uint8_t hub, uint8_t port, int active)
+{
+    if (hub >= NADDR || port > WD_PORTS) {
+        return;
+    }
+    wport_t *w = &wd.p[hub][port];
+    if (w->oc == (active != 0)) {
+        return;
+    }
+    w->oc = active != 0;
+    char n[48];
+    port_name(hub, port, n, sizeof(n));
+    if (port == 0) {
+        if (active) {
+            UB_LOGW("usb: over-current on hub %s: a device draws more than it can give (use a powered hub)", n);
+        } else {
+            UB_LOGI("usb: over-current on hub %s is over", n);
+        }
+    } else if (active) {
+        UB_LOGW("usb: over-current on %s: the hub switched it off (a device draws too much: use a powered hub)", n);
+    } else {
+        UB_LOGI("usb: over-current on %s is over", n);
+    }
+}
+
+// TinyUSB (patch 3, see components/tinyusb/VENDORED.md).
+void tuh_hub_over_current_cb(uint8_t hub_addr, uint8_t hub_port, bool active) { note_oc(hub_addr, hub_port, active); }
+
+// TinyUSB (patch 2): a device left unconfigured for lack of room; TinyUSB
+// switched its hub port off and goes on with the other ports.
+void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint8_t reason)
+{
+    (void)rhport;
+    char n[48];
+    port_name(hub_addr, hub_port, n, sizeof(n));
+    if (reason == TUH_ENUM_FAIL_NO_ADDRESS) {
+        UB_LOGW("usb: the device on %s was not set up: too many devices or hubs (at most %d devices and %d hubs); "
+                "that port is off until it is unplugged",
+                n, CFG_TUH_DEVICE_MAX, CFG_TUH_HUB);
+    } else {
+        UB_LOGW("usb: the device on %s was not set up: its configuration descriptor is longer than %d bytes; "
+                "that port is off until it is unplugged",
+                n, CFG_TUH_ENUMERATION_BUFSIZE);
+    }
+    if (hub_addr < NADDR && hub_port <= WD_PORTS) {
+        wport_t *w = &wd.p[hub_addr][hub_port];
+        w->limit = reason == TUH_ENUM_FAIL_NO_ADDRESS ? UB_TUSB_PORT_LIMIT_ADDR : UB_TUSB_PORT_LIMIT_CONFIG;
+        w->since = 0;
+    }
+}
+
+const char *ub_tusb_port_state_name(int s)
+{
+    switch (s) {
+    case UB_TUSB_PORT_SETTING_UP: return "setting up";
+    case UB_TUSB_PORT_LIMIT_ADDR: return "not set up: too many devices or hubs";
+    case UB_TUSB_PORT_LIMIT_CONFIG: return "not set up: descriptor too long";
+    case UB_TUSB_PORT_NO_ANSWER: return "not set up: did not answer";
+    case UB_TUSB_PORT_OVER_CURRENT: return "off: over-current";
+    default: return "";
+    }
+}
+
+int ub_tusb_hubs(ub_tusb_hub_t *out, int max)
+{
+    lock();
+    int n = nhubsnap < max ? nhubsnap : max;
+    memcpy(out, hubsnap, (size_t)n * sizeof(*out));
+    unlock();
+    return n;
+}
+
+// The tree from the last scan (TinyUSB task).
+static void snapshot(void)
+{
+    static const char *const power[] = {"all ports together", "per port", "not switched"};
+    ub_tusb_hub_t t[CFG_TUH_HUB];
+    int n = 0;
+    for (uint8_t a = CFG_TUH_DEVICE_MAX + 1; a < NADDR && n < CFG_TUH_HUB; a++) {
+        if (!is_hub(a)) {
+            continue;
+        }
+        ub_tusb_hub_t *h = &t[n++];
+        memset(h, 0, sizeof(*h));
+        make_busid(a, h->busid, sizeof(h->busid));
+        tuh_vid_pid_get(a, &h->vid, &h->pid);
+        h->ports = hubd[a].nports;
+        h->power = hubd[a].read ? power[hubd[a].power] : "";
+        for (uint8_t p = 1; p <= WD_PORTS && p <= hubd[a].nports; p++) {
+            const wport_t *w = &wd.p[a][p];
+            h->state[p] = w->limit                ? w->limit
+                          : w->no_answer          ? UB_TUSB_PORT_NO_ANSWER
+                          : w->oc                 ? UB_TUSB_PORT_OVER_CURRENT
+                          : port_has_device(a, p) ? UB_TUSB_PORT_DEVICE
+                          : (w->status & 1)       ? UB_TUSB_PORT_SETTING_UP
+                                                  : UB_TUSB_PORT_EMPTY;
+        }
+    }
+    lock();
+    memcpy(hubsnap, t, (size_t)n * sizeof(t[0]));
+    nhubsnap = n;
+    unlock();
+}
+
+// ---- switching one port off and on ----
+
+static void cyc_cb(tuh_xfer_t *x)
+{
+    if (wd.cyc == 1) {
+        if (x->result != XFER_RESULT_SUCCESS) {
+            UB_LOGW("usb: the hub did not switch the port off");
+        }
+        wd.cyc = 2;
+        wd.cyc_on_at = xTaskGetTickCount() + pdMS_TO_TICKS(CYCLE_OFF_MS);
+    } else {
+        wd.cyc = 0;
+    }
+}
+
+static void cyc_start(uint8_t hub, uint8_t port, int n)
+{
+    char nm[48];
+    port_name(hub, port, nm, sizeof(nm));
+    UB_LOGW("usb: the device on %s did not answer during setup: switching that port off and on (try %d of %d)", nm, n,
+            CYCLES_MAX);
+    wd.cyc_hub = hub;
+    wd.cyc_port = port;
+    wd.cyc = 1;
+    if (!hub_port_clear_feature(hub, port, HUB_FEATURE_PORT_POWER, cyc_cb, 0)) {
+        wd.cyc = 0;
+    }
+}
+
+// From the task loop: switch the port on again once it has been off long enough.
+static void cyc_tick(void)
+{
+    if (wd.cyc == 2 && (int32_t)(xTaskGetTickCount() - wd.cyc_on_at) >= 0) {
+        wd.cyc = 3;
+        if (!hub_port_set_feature(wd.cyc_hub, wd.cyc_port, HUB_FEATURE_PORT_POWER, cyc_cb, 0)) {
+            wd.cyc = 2; // try again next time round
+        }
+    }
+}
+
+// ---- the scan ----
+
 static void wd_next(void);
+
+static void hd_cb(tuh_xfer_t *x)
+{
+    uint8_t a = wd.hub;
+    hubd[a].read = 1;
+    if (x->result == XFER_RESULT_SUCCESS && x->actual_len >= 5) {
+        uint16_t ch = (uint16_t)(wdx.buf[3] | wdx.buf[4] << 8);
+        hubd[a].nports = wdx.buf[2];
+        hubd[a].power = (ch & 3) == 0 ? 0 : (ch & 3) == 1 ? 1 : 2;
+        char b[32];
+        make_busid(a, b, sizeof(b));
+        uint16_t vid = 0, pid = 0;
+        tuh_vid_pid_get(a, &vid, &pid);
+        static const char *const power[] = {"all ports together", "per port", "not switched"};
+        static const char *const oc[] = {"for all ports", "per port", "none", "none"};
+        UB_LOGI("usb: hub %s %04x:%04x, %u ports, port power %s, over-current protection %s", b, vid, pid,
+                hubd[a].nports, power[hubd[a].power], oc[(ch >> 3) & 3]);
+    } else {
+        hubd[a].nports = WD_PORTS; // unknown: ask them all
+        hubd[a].power = 0;
+    }
+    wd_next();
+}
 
 static void wd_cb(tuh_xfer_t *x)
 {
+    uint8_t h = wd.hub, p = wd.port;
     if (x->result == XFER_RESULT_SUCCESS && x->actual_len >= 2) {
         uint16_t st = (uint16_t)(wdx.buf[0] | wdx.buf[1] << 8);
-        TickType_t *s = &wd.since[wd.hub][wd.port];
-        if ((st & 1) && !port_has_device(wd.hub, wd.port)) {
-            if (*s == 0) {
-                *s = xTaskGetTickCount();
-            } else if (xTaskGetTickCount() - *s >= pdMS_TO_TICKS(10000)) {
-                wd.stuck = 1;
+        wport_t *w = &wd.p[h][p];
+        w->status = st;
+        note_oc(h, p, (st >> 3) & 1);
+        TickType_t now = xTaskGetTickCount();
+        int cycling = wd.cyc && wd.cyc_hub == h && wd.cyc_port == p;
+        if (!(st & 1)) {
+            if (!cycling) {
+                // nothing there (unplugged): forget what this port went through
+                w->since = 0;
+                w->limit = 0;
+                w->cycles = 0;
+                w->no_answer = 0;
             }
-        } else {
-            *s = 0;
+        } else if (port_has_device(h, p)) {
+            w->since = 0;
+            w->cycles = 0;
+            w->no_answer = 0;
+        } else if (w->limit || w->no_answer || cycling || wd.cyc) {
+            w->since = 0; // not counted, or wait until the other port is back on
+        } else if (w->since == 0) {
+            w->since = now;
+        } else if (now - w->since >= pdMS_TO_TICKS(STUCK_MS)) {
+            w->since = 0;
+            if (w->cycles < CYCLES_MAX) {
+                w->cycles++;
+                cyc_start(h, p, w->cycles);
+            } else {
+                wd.stuck = 1;
+                wd.stuck_hub = h;
+                wd.stuck_port = p;
+            }
         }
     }
     wd.port++;
     wd_next();
 }
 
-// Asks the next port (GET_STATUS, hub class); at the end of a scan decides.
+// Asks the next hub for its descriptor (once) and its ports' status; at the
+// end of a scan decides.
 static void wd_next(void)
 {
-    for (; wd.hub <= CFG_TUH_DEVICE_MAX + CFG_TUH_HUB; wd.hub++, wd.port = 1) {
-        tusb_desc_device_t dd;
-        if (!tuh_mounted(wd.hub) || !tuh_descriptor_get_device_local(wd.hub, &dd) || dd.bDeviceClass != TUSB_CLASS_HUB) {
+    for (; wd.hub < NADDR; wd.hub++, wd.port = 1) {
+        if (!is_hub(wd.hub)) {
             continue;
         }
-        if (wd.port <= WD_PORTS) {
+        if (!hubd[wd.hub].read) {
+            wd.hsetup = (tusb_control_request_t){.bmRequestType = 0xA0, .bRequest = TUSB_REQ_GET_DESCRIPTOR,
+                                                 .wValue = 0x2900, .wIndex = 0, .wLength = 9};
+            tuh_xfer_t x = {.daddr = wd.hub, .ep_addr = 0, .setup = &wd.hsetup, .buffer = wdx.buf,
+                            .complete_cb = hd_cb, .user_data = 0};
+            if (tuh_control_xfer(&x)) {
+                return; // hd_cb goes on
+            }
+            hubd[wd.hub].read = 1;
+            hubd[wd.hub].nports = WD_PORTS;
+        }
+        if (wd.port <= WD_PORTS && wd.port <= hubd[wd.hub].nports) {
             wd.setup = (tusb_control_request_t){.bmRequestType = 0xA3, .bRequest = 0, .wValue = 0,
                                                 .wIndex = wd.port, .wLength = 4};
             tuh_xfer_t x = {.daddr = wd.hub, .ep_addr = 0, .setup = &wd.setup, .buffer = wdx.buf,
@@ -871,23 +1170,42 @@ static void wd_next(void)
             }
         }
     }
-    // Scan done. The count of tries starts again only when no port waits.
-    int pending = 0;
-    for (size_t h = 0; h < sizeof(wd.since) / sizeof(wd.since[0]); h++) {
+    // Scan done. Other ports waiting too: setup itself may be stuck, which
+    // only a restart of TinyUSB clears; else only this port is given up.
+    // The count of tries starts again a minute after a restart with no port
+    // waiting.
+    int pending = 0, others = 0;
+    for (int h = 0; h < NADDR; h++) {
         for (int p = 0; p <= WD_PORTS; p++) {
-            pending |= wd.since[h][p] != 0;
+            int w = wd.p[h][p].since != 0 || wd.p[h][p].cycles != 0;
+            pending |= w;
+            others |= w && wd.p[h][p].since != 0 && !(wd.stuck && h == wd.stuck_hub && p == wd.stuck_port);
         }
     }
     if (!wd.stuck) {
-        if (!pending) {
+        if (!pending && xTaskGetTickCount() - restarted_at >= pdMS_TO_TICKS(60000)) {
             wd.tries = 0;
         }
+    } else if (!others) {
+        char n[48];
+        port_name(wd.stuck_hub, wd.stuck_port, n, sizeof(n));
+        UB_LOGW("usb: giving up on the device on %s: it does not answer during setup, the other ports are fine "
+                "(unplug it and plug it in again)",
+                n);
+        wd.p[wd.stuck_hub][wd.stuck_port].no_answer = 1;
     } else if (wd.tries < 4) {
         wd.tries++;
-        UB_LOGW("usb: a device behind the hub did not answer during setup: starting TinyUSB again (try %d of 4)",
+        UB_LOGW("usb: a device behind the hub still did not answer during setup: starting TinyUSB again (try %d of 4)",
                 wd.tries);
         restarting = 1;
+    } else {
+        char n[48];
+        port_name(wd.stuck_hub, wd.stuck_port, n, sizeof(n));
+        UB_LOGW("usb: giving up on the device on %s: it does not answer during setup (unplug it and plug it in again)",
+                n);
+        wd.p[wd.stuck_hub][wd.stuck_port].no_answer = 1;
     }
+    snapshot();
     wd.hub = 0;
 }
 
@@ -900,6 +1218,18 @@ static void wd_scan(void)
     wd.hub = 1;
     wd.port = 1;
     wd_next();
+}
+
+// A hub gone: what was known about it and its ports goes too.
+static void wd_hub_gone(uint8_t daddr)
+{
+    if (daddr < NADDR) {
+        memset(&hubd[daddr], 0, sizeof(hubd[daddr]));
+        memset(wd.p[daddr], 0, sizeof(wd.p[daddr]));
+        if (wd.cyc && wd.cyc_hub == daddr) {
+            wd.cyc = 0;
+        }
+    }
 }
 
 // ---- start ----
@@ -924,13 +1254,17 @@ static void restart_stack(void)
     }
     tuh_deinit(RHPORT);
     ctrl_owner = NULL;
-    memset(wd.since, 0, sizeof(wd.since));
+    memset(wd.p, 0, sizeof(wd.p));
+    memset(hubd, 0, sizeof(hubd));
     wd.hub = 0;
+    wd.cyc = 0;
+    nhubsnap = 0;
     vTaskDelay(pdMS_TO_TICKS(500));
     if (!tusb_init(RHPORT, &rinit)) {
         UB_LOGE("usb: TinyUSB did not start again");
     }
     last_scan = xTaskGetTickCount();
+    restarted_at = last_scan;
     restarting = 0;
     unlock();
 }
@@ -940,6 +1274,7 @@ static void tusb_task(void *arg)
     (void)arg;
     for (;;) {
         tuh_task_ext(100, false);
+        cyc_tick();
         if (restarting) {
             restart_stack();
         } else if (xTaskGetTickCount() - last_scan >= pdMS_TO_TICKS(2000)) {
