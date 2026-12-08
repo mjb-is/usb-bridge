@@ -1,15 +1,19 @@
-From 8a0dfb09e9b2b769e5b88b70858bfcb7f5e9aad3 Mon Sep 17 00:00:00 2001
+From 3e8dc8b1e55d57fb5f01b71b873aec95b8a34823 Mon Sep 17 00:00:00 2001
 From: mjb-is <94977417+mjb-is@users.noreply.github.com>
-Date: Tue, 8 Dec 2026 20:22:11 +0000
-Subject: [PATCH 4/5] host: add tuh_enum_busy()
+Date: Tue, 8 Dec 2026 21:04:01 +0000
+Subject: [PATCH 4/7] host: add tuh_enum_busy()
 
-Says whether an enumeration is in progress and on which hub port, so an
-application's own port recovery never power cycles a port in the middle
-of a setup.
+tuh_enum_busy(&hub_addr, &hub_port) says whether an enumeration is in
+progress and on which hub port. An application that watches hub ports
+itself (for example to power cycle a port whose device never answers)
+can then leave alone the port that is being set up.
+
+(cherry picked from commit a3e0420de23db70a8e627ceebd654a622551ad8c)
 ---
- src/host/usbh.c | 14 ++++++++++++++
- src/host/usbh.h |  4 ++++
- 2 files changed, 18 insertions(+)
+ src/host/usbh.c                               | 14 +++++++++++++
+ src/host/usbh.h                               |  4 ++++
+ .../host/usbh/test_usbh_config_complete.c     | 20 +++++++++++++++++++
+ 3 files changed, 38 insertions(+)
 
 diff --git a/src/host/usbh.c b/src/host/usbh.c
 index 39595b4..02e1bd4 100644
@@ -37,7 +41,7 @@ index 39595b4..02e1bd4 100644
  static void process_enumeration(tuh_xfer_t *xfer) {
    // usbh_device_close() ends an attempt without bumping enum_gen. A request still in flight then, e.g. the parent hub's
 diff --git a/src/host/usbh.h b/src/host/usbh.h
-index 02ceccd..935b419 100644
+index 3b6d2fb..8049cbd 100644
 --- a/src/host/usbh.h
 +++ b/src/host/usbh.h
 @@ -128,6 +128,10 @@ void tuh_mount_cb (uint8_t daddr);
@@ -45,12 +49,40 @@ index 02ceccd..935b419 100644
  // void tuh_mount_failed_cb (uint8_t daddr);
  
 +// Whether an enumeration is in progress, and on which hub port (hub_addr 0: the root port). Only one device is
-+// enumerated at a time; others wait for it.
++// enumerated at a time; others wait for it. hub_addr and hub_port may be NULL.
 +bool tuh_enum_busy(uint8_t *hub_addr, uint8_t *hub_port);
 +
  // Reasons for tuh_enum_failed_cb()
  enum {
    TUH_ENUM_FAIL_NO_ADDRESS = 1,  // no free address: raise CFG_TUH_DEVICE_MAX or CFG_TUH_HUB
+diff --git a/test/unit-test/test/host/usbh/test_usbh_config_complete.c b/test/unit-test/test/host/usbh/test_usbh_config_complete.c
+index 3692583..3b05cec 100644
+--- a/test/unit-test/test/host/usbh/test_usbh_config_complete.c
++++ b/test/unit-test/test/host/usbh/test_usbh_config_complete.c
+@@ -514,3 +514,23 @@ void test_enum_refused_binding_keeps_later_driver_of_new_attempt(void) {
+   TEST_ASSERT_TRUE(get_device(DADDR)->connected);
+   TEST_ASSERT_EQUAL(DADDR, _usbh_data.enumerating_daddr);
+ }
++
++// the port being enumerated is reported until the enumeration ends
++void test_enum_busy_reports_the_port_until_enumeration_ends(void) {
++  static const uint8_t desc_cfg9[9] = {
++    9, TUSB_DESC_CONFIGURATION, U16_TO_U8S_LE(CFG_TUH_ENUMERATION_BUFSIZE + 1), 1, 1, 0, 0x80, 50
++  };
++  uint8_t hub_addr = 0xff;
++  uint8_t hub_port = 0xff;
++  _usbh_data.dev0_bus.hub_addr = 0;
++  _usbh_data.dev0_bus.hub_port = 0;
++
++  TEST_ASSERT_TRUE(tuh_enum_busy(&hub_addr, &hub_port));
++  TEST_ASSERT_EQUAL(0, hub_addr);
++  TEST_ASSERT_EQUAL(0, hub_port);
++  TEST_ASSERT_TRUE(tuh_enum_busy(NULL, NULL));
++
++  run_enumeration(DADDR, ENUM_GET_FULL_CONFIG_DESC, desc_cfg9, sizeof(desc_cfg9));
++
++  TEST_ASSERT_FALSE(tuh_enum_busy(&hub_addr, &hub_port));
++}
 -- 
 2.47.3
 

@@ -1,18 +1,23 @@
-From 98afa3d9ade02be07842bc14eb07efc454d4a2da Mon Sep 17 00:00:00 2001
+From 2ade4f9994d0e3ea9d94c175493412d4f57c2420 Mon Sep 17 00:00:00 2001
 From: mjb-is <94977417+mjb-is@users.noreply.github.com>
-Date: Tue, 8 Dec 2026 20:22:11 +0000
-Subject: [PATCH 3/5] host: tell the application why an enumeration was given
+Date: Tue, 8 Dec 2026 21:04:01 +0000
+Subject: [PATCH 3/7] host: tell the application why an enumeration was given
  up
 
-tuh_enum_failed_cb(rhport, hub_addr, hub_port, reason) is called at the
-two points where an enumeration is given up for lack of resources: no
-free address, and a configuration descriptor longer than
-CFG_TUH_ENUMERATION_BUFSIZE. The port is disabled as before; the
-application can now say which socket and why.
+Add a weak tuh_enum_failed_cb(rhport, hub_addr, hub_port, reason), called
+where an enumeration is given up for lack of resources: no free address
+(TUH_ENUM_FAIL_NO_ADDRESS) and a configuration descriptor longer than
+CFG_TUH_ENUMERATION_BUFSIZE (TUH_ENUM_FAIL_CONFIG_TOO_LONG). The
+application can then tell the user which socket has a device that could
+not be set up, and why. The default does nothing.
+
+(cherry picked from commit 6a0f04d0f5c85dfb5a4647252e9d4f1e2312c011)
 ---
- src/host/usbh.c |  9 +++++++++
- src/host/usbh.h | 10 ++++++++++
- 2 files changed, 19 insertions(+)
+ src/host/usbh.c                               |  9 +++++++++
+ src/host/usbh.h                               | 10 ++++++++++
+ .../host/usbh/test_usbh_config_complete.c     | 20 +++++++++++++++++++
+ .../usbh/usbh_config_complete_callbacks.c     | 12 +++++++++++
+ 4 files changed, 51 insertions(+)
 
 diff --git a/src/host/usbh.c b/src/host/usbh.c
 index 2a3ce96..39595b4 100644
@@ -49,7 +54,7 @@ index 2a3ce96..39595b4 100644
          break;
        }
 diff --git a/src/host/usbh.h b/src/host/usbh.h
-index bbf9714..02ceccd 100644
+index bbf9714..3b6d2fb 100644
 --- a/src/host/usbh.h
 +++ b/src/host/usbh.h
 @@ -128,6 +128,16 @@ void tuh_mount_cb (uint8_t daddr);
@@ -63,12 +68,98 @@ index bbf9714..02ceccd 100644
 +};
 +
 +// Invoked when an enumeration is given up for lack of resources (see TUH_ENUM_FAIL_*). hub_addr and hub_port tell
-+// where the device is attached (hub_addr 0: the root port). Its port is disabled and enumeration goes on.
++// where the device is attached (hub_addr 0: the root port), so the application can say which socket and why.
 +void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint8_t reason);
 +
  // Invoked when a device is unmounted (detached)
  void tuh_umount_cb(uint8_t daddr);
  
+diff --git a/test/unit-test/test/host/usbh/test_usbh_config_complete.c b/test/unit-test/test/host/usbh/test_usbh_config_complete.c
+index bd648cd..3692583 100644
+--- a/test/unit-test/test/host/usbh/test_usbh_config_complete.c
++++ b/test/unit-test/test/host/usbh/test_usbh_config_complete.c
+@@ -22,6 +22,10 @@ enum {
+ 
+ uint8_t mount_cb_count;
+ uint8_t umount_cb_count;
++uint8_t enum_failed_count;
++uint8_t enum_failed_reason;
++uint8_t enum_failed_hub_addr;
++uint8_t enum_failed_hub_port;
+ 
+ static uint8_t set_config_count;
+ static uint8_t close_count;
+@@ -164,6 +168,10 @@ void setUp(void) {
+ 
+   mount_cb_count   = 0;
+   umount_cb_count  = 0;
++  enum_failed_count    = 0;
++  enum_failed_reason   = 0;
++  enum_failed_hub_addr = 0xff;
++  enum_failed_hub_port = 0xff;
+   set_config_count = 0;
+   close_count      = 0;
+   open_count       = 0;
+@@ -410,6 +418,9 @@ void test_enum_no_free_address_ends_enumeration(void) {
+   run_enumeration(0, ENUM_SET_ADDR, desc_dev8, sizeof(desc_dev8));
+ 
+   assert_enumeration_ended();
++  TEST_ASSERT_EQUAL(1, enum_failed_count);
++  TEST_ASSERT_EQUAL(TUH_ENUM_FAIL_NO_ADDRESS, enum_failed_reason);
++  TEST_ASSERT_EQUAL(0, enum_failed_hub_addr);
+ }
+ 
+ // a configuration larger than the enumeration buffer is not read, and fails the device
+@@ -422,6 +433,8 @@ void test_enum_config_larger_than_buffer_ends_enumeration(void) {
+ 
+   assert_enumeration_ended();
+   TEST_ASSERT_FALSE(get_device(DADDR)->connected);
++  TEST_ASSERT_EQUAL(1, enum_failed_count);
++  TEST_ASSERT_EQUAL(TUH_ENUM_FAIL_CONFIG_TOO_LONG, enum_failed_reason);
+ }
+ 
+ // a vendor interface whose endpoint is beyond ep_status: the driver opens it but the binding is refused
+@@ -441,6 +454,13 @@ void test_enum_refused_binding_closes_driver_and_ends_enumeration(void) {
+   TEST_ASSERT_FALSE(get_device(DADDR)->connected);
+ }
+ 
++// a binding refused by the driver is not a lack of resources: the application is not told
++void test_enum_refused_binding_is_not_reported_as_failed(void) {
++  run_enumeration(DADDR, ENUM_CONFIG_DRIVER, desc_cfg_refused_binding, sizeof(desc_cfg_refused_binding));
++
++  TEST_ASSERT_EQUAL(0, enum_failed_count);
++}
++
+ // a close callback that drives the usbh task (a sync transfer on OS_NONE) handles the unplug and the next attach: the
+ // failed attempt must not then tear down the new one
+ void test_enum_refused_binding_keeps_enumeration_started_by_close_callback(void) {
+diff --git a/test/unit-test/test/host/usbh/usbh_config_complete_callbacks.c b/test/unit-test/test/host/usbh/usbh_config_complete_callbacks.c
+index 1364fe6..435a1e3 100644
+--- a/test/unit-test/test/host/usbh/usbh_config_complete_callbacks.c
++++ b/test/unit-test/test/host/usbh/usbh_config_complete_callbacks.c
+@@ -8,6 +8,10 @@
+ // Kept in a separate translation unit to override usbh.c's weak callbacks, which test_usbh_config_complete.c includes.
+ extern uint8_t mount_cb_count;
+ extern uint8_t umount_cb_count;
++extern uint8_t enum_failed_count;
++extern uint8_t enum_failed_reason;
++extern uint8_t enum_failed_hub_addr;
++extern uint8_t enum_failed_hub_port;
+ 
+ void tuh_mount_cb(uint8_t daddr) {
+   (void) daddr;
+@@ -18,3 +22,11 @@ void tuh_umount_cb(uint8_t daddr) {
+   (void) daddr;
+   umount_cb_count++;
+ }
++
++void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint8_t reason) {
++  (void) rhport;
++  enum_failed_count++;
++  enum_failed_reason   = reason;
++  enum_failed_hub_addr = hub_addr;
++  enum_failed_hub_port = hub_port;
++}
 -- 
 2.47.3
 

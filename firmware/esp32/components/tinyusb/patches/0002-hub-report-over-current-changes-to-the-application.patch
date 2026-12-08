@@ -1,7 +1,7 @@
-From 12166b6f8bed0e030a91db5e4eef0babca8061e8 Mon Sep 17 00:00:00 2001
+From b9d7e2464da7778b7c3db8dbd6b96f82069547b8 Mon Sep 17 00:00:00 2001
 From: mjb-is <94977417+mjb-is@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 18:17:03 +0000
-Subject: [PATCH 2/5] hub: report over-current changes to the application
+Subject: [PATCH 2/7] hub: report over-current changes to the application
 
 The hub driver clears an over-current change on the hub or on a port
 without telling anyone, so a device that draws too much just disappears.

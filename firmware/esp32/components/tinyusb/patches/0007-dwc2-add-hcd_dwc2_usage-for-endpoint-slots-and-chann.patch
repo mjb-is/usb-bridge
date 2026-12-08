@@ -1,12 +1,14 @@
-From ffec9f5cdd719f342e00e9ae7e67304f1350e82a Mon Sep 17 00:00:00 2001
+From f63f5451c48c19280a0204afecdf004dbf32c1eb Mon Sep 17 00:00:00 2001
 From: mjb-is <94977417+mjb-is@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 20:22:11 +0000
-Subject: [PATCH 5/5] dwc2: add hcd_dwc2_usage() for endpoint slots and
+Subject: [PATCH 7/7] dwc2: add hcd_dwc2_usage() for endpoint slots and
  channels in use
 
 Reports how many of the CFG_TUH_DWC2_ENDPOINT_MAX endpoint slots and of
 the host channels are in use, so an application can show how full the
 pools are.
+
+(cherry picked from commit ffec9f5cdd719f342e00e9ae7e67304f1350e82a)
 ---
  src/portable/synopsys/dwc2/hcd_dwc2.c | 18 ++++++++++++++++++
  1 file changed, 18 insertions(+)

@@ -8,7 +8,7 @@ as `e39bcf5`. The only conflict was a comment in a unit test stub
 (`test/unit-test/test/host/usbh/usbh_test_hcd_stubs.c`), which is not
 vendored. License: MIT, see `LICENSE`.
 
-The files under `src/` are copies, with the five patches below on top,
+The files under `src/` are copies, with the seven patches below on top,
 each in `patches/` as made by `git format-patch` (apply in order with
 `git am` on `e39bcf5`). `CMakeLists.txt`, `config/tusb_config.h`, this file
 and everything outside this folder (`components/ubtusb`: the backend, the
@@ -21,8 +21,8 @@ port watchdog, the page's tree) are ours.
    USB 2.0 11.24.2.5, as Linux sends). Upstream sends 0, which both VIA
    VL817 hubs (2109:2817) in our setup STALL, and TinyUSB then serves none
    of their ports; WCH 1a86:8091, Genesys 05e3:0610, Super Top 14cd:8601
-   and CSR 0a12:4010 accept both. Upstream: pull request drafted, ready to
-   send.
+   and CSR 0a12:4010 accept both. Upstream: pull request 4653 (with a unit
+   test commit that is not vendored).
 2. `0002` hub: report over-current changes to the application
    (`hub.c`, `hub.h`): weak `tuh_hub_over_current_cb(hub_addr, hub_port,
    active)`, called where the hub driver clears an over-current change
@@ -33,14 +33,19 @@ port watchdog, the page's tree) are ours.
    hub_port, reason)` with `TUH_ENUM_FAIL_NO_ADDRESS` and
    `TUH_ENUM_FAIL_CONFIG_TOO_LONG`, called at the two failure points of
    pull request 4608. Our watchdog marks that port with the reason (shown on
-   the page) and never power cycles it. Upstream: offered as a follow up to
-   4608.
+   the page) and never power cycles it. Upstream: pull request 4654
+   (follow up to 4608), with 4, 5 and 6.
 4. `0004` host: add `tuh_enum_busy(&hub_addr, &hub_port)` (`usbh.c`,
    `usbh.h`): whether an enumeration is in progress and on which port, so
    our watchdog never switches a port off in the middle of its setup, and
-   restarts the stack if one setup runs for 30 s. Upstream: offered as a
-   follow up to 4608.
-5. `0005` dwc2: add `hcd_dwc2_usage()`
+   restarts the stack if one setup runs for 30 s.
+5. `0005` host: report a given-up enumeration once it has ended (review of
+   4654): the callback runs after the attempt is torn down (location saved
+   first), and on the root port only for the last retry, so once per
+   attachment.
+6. `0006` host: `tuh_enum_busy()` is false before the host is started
+   (review of 4654).
+7. `0007` dwc2: add `hcd_dwc2_usage()`
    (`src/portable/synopsys/dwc2/hcd_dwc2.c`): DWC2 endpoint slots open and
    host channels in use, for the page's pool counters. Upstream: on the
    "possible further pull requests" list.

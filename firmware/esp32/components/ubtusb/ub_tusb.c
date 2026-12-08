@@ -980,7 +980,7 @@ static void note_oc(uint8_t hub, uint8_t port, int active)
 // TinyUSB (patch 2, see components/tinyusb/VENDORED.md).
 void tuh_hub_over_current_cb(uint8_t hub_addr, uint8_t hub_port, bool active) { note_oc(hub_addr, hub_port, active); }
 
-// TinyUSB (patch 3, see VENDORED.md): a device left unconfigured for lack of
+// TinyUSB (patches 3 and 5, see VENDORED.md): a device left unconfigured for lack of
 // room; TinyUSB disables its hub port and goes on with the other ports. Some
 // devices then reconnect by themselves (a Yealink CP700 with a too long
 // descriptor did, 2.3 s after the port was disabled: C_PORT_CONNECTION with
@@ -1109,7 +1109,7 @@ const char *ub_tusb_port_state_name(int s)
     }
 }
 
-// In the DWC2 driver (patch 5, components/tinyusb/VENDORED.md).
+// In the DWC2 driver (patch 7, components/tinyusb/VENDORED.md).
 void hcd_dwc2_usage(uint8_t rhport, uint16_t *edpt_used, uint16_t *edpt_max, uint8_t *ch_used, uint8_t *ch_max);
 
 void ub_tusb_usage(ub_tusb_usage_t *u)

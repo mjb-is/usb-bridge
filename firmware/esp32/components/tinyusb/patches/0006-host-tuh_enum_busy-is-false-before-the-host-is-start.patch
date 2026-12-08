@@ -1,0 +1,86 @@
+From 1314d61d2ce21639e256ddb65af78e69542cd756 Mon Sep 17 00:00:00 2001
+From: mjb-is <94977417+mjb-is@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 21:25:17 +0000
+Subject: [PATCH 6/7] host: tuh_enum_busy() is false before the host is started
+
+Before the host is started _usbh_data is all zero, so the enumerating
+address read as 0 and tuh_enum_busy() said the root port was being set
+up. It now returns false unless tuh_inited().
+
+(cherry picked from commit e9bfa4e72ff5b5a23972bba387b71deed69c5323)
+---
+ src/host/usbh.c                               |  3 ++-
+ src/host/usbh.h                               |  2 +-
+ .../host/usbh/test_usbh_config_complete.c     | 24 +++++++++++++++----
+ 3 files changed, 23 insertions(+), 6 deletions(-)
+
+diff --git a/src/host/usbh.c b/src/host/usbh.c
+index e134ffb..6d49fd1 100644
+--- a/src/host/usbh.c
++++ b/src/host/usbh.c
+@@ -2212,7 +2212,8 @@ static void enum_new_device(hcd_event_t *event) {
+ 
+ // Whether an enumeration is in progress, and on which hub port (hub_addr 0: the root port).
+ bool tuh_enum_busy(uint8_t *hub_addr, uint8_t *hub_port) {
+-  if (_usbh_data.enumerating_daddr == TUSB_INDEX_INVALID_8) {
++  // before the host is started _usbh_data is all zero, which would read as address 0 being enumerated
++  if (!tuh_inited() || _usbh_data.enumerating_daddr == TUSB_INDEX_INVALID_8) {
+     return false;
+   }
+   if (hub_addr != NULL) {
+diff --git a/src/host/usbh.h b/src/host/usbh.h
+index a7b4aa6..2382cd7 100644
+--- a/src/host/usbh.h
++++ b/src/host/usbh.h
+@@ -129,7 +129,7 @@ void tuh_mount_cb (uint8_t daddr);
+ // void tuh_mount_failed_cb (uint8_t daddr);
+ 
+ // Whether an enumeration is in progress, and on which hub port (hub_addr 0: the root port). Only one device is
+-// enumerated at a time; others wait for it. hub_addr and hub_port may be NULL.
++// enumerated at a time; others wait for it. hub_addr and hub_port may be NULL. False before the host is started.
+ bool tuh_enum_busy(uint8_t *hub_addr, uint8_t *hub_port);
+ 
+ // Reasons for tuh_enum_failed_cb()
+diff --git a/test/unit-test/test/host/usbh/test_usbh_config_complete.c b/test/unit-test/test/host/usbh/test_usbh_config_complete.c
+index 885e7d1..4f2718d 100644
+--- a/test/unit-test/test/host/usbh/test_usbh_config_complete.c
++++ b/test/unit-test/test/host/usbh/test_usbh_config_complete.c
+@@ -558,15 +558,31 @@ void test_enum_busy_reports_the_port_until_enumeration_ends(void) {
+   };
+   uint8_t hub_addr = 0xff;
+   uint8_t hub_port = 0xff;
+-  _usbh_data.dev0_bus.hub_addr = 0;
+-  _usbh_data.dev0_bus.hub_port = 0;
++  _usbh_controller_id          = RHPORT; // tuh_inited()
++  _usbh_data.dev0_bus.hub_addr = CFG_TUH_DEVICE_MAX + 1;
++  _usbh_data.dev0_bus.hub_port = 3;
+ 
+   TEST_ASSERT_TRUE(tuh_enum_busy(&hub_addr, &hub_port));
+-  TEST_ASSERT_EQUAL(0, hub_addr);
+-  TEST_ASSERT_EQUAL(0, hub_port);
++  TEST_ASSERT_EQUAL(CFG_TUH_DEVICE_MAX + 1, hub_addr);
++  TEST_ASSERT_EQUAL(3, hub_port);
+   TEST_ASSERT_TRUE(tuh_enum_busy(NULL, NULL));
++  _usbh_data.dev0_bus.hub_addr = 0; // the device fails on the root port, so no hub port is disabled
++  _usbh_data.dev0_bus.hub_port = 0;
+ 
+   run_enumeration(DADDR, ENUM_GET_FULL_CONFIG_DESC, desc_cfg9, sizeof(desc_cfg9));
+ 
+   TEST_ASSERT_FALSE(tuh_enum_busy(&hub_addr, &hub_port));
+ }
++
++// before the host is started _usbh_data is all zero: not read as an enumeration at address 0
++void test_enum_busy_false_before_host_started(void) {
++  uint8_t hub_addr = 0xff;
++  uint8_t hub_port = 0xff;
++  tu_memclr(&_usbh_data, sizeof(_usbh_data));
++  _usbh_controller_id = TUSB_INDEX_INVALID_8;
++
++  TEST_ASSERT_FALSE(tuh_enum_busy(&hub_addr, &hub_port));
++  TEST_ASSERT_FALSE(tuh_enum_busy(NULL, NULL));
++  TEST_ASSERT_EQUAL(0xff, hub_addr);
++  TEST_ASSERT_EQUAL(0xff, hub_port);
++}
+-- 
+2.47.3
+
