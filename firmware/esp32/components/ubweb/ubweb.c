@@ -360,7 +360,7 @@ static void describe(const ub_devinfo_t *d, char *out, size_t cap)
     } else if (d->product[0]) {
         snprintf(out, cap, "%s", d->product);
     } else {
-        ub_device_key(d, out, cap);
+        ub_device_base_key(d, out, cap);
     }
 }
 
@@ -560,16 +560,14 @@ static cJSON *device_rows(const ub_node_status_t *st, int present_only)
         free(gone);
         return a;
     }
-    int c = n->backend ? n->backend->ops->list(n->backend, devs, UB_BACKEND_MAX_DEVICES) : 0;
-    if (c < 0) {
-        c = 0;
-    }
+    int c = ub_node_list(n, devs, UB_BACKEND_MAX_DEVICES);
     for (int i = 0; i < c; i++) {
         cJSON *o = cJSON_CreateObject();
-        char key[128], desc[160], state[112];
+        char key[128], base[128], desc[160], state[112];
         ub_device_key(&devs[i], key, sizeof(key));
+        ub_device_base_key(&devs[i], base, sizeof(base));
         describe(&devs[i], desc, sizeof(desc));
-        seen_note(key, desc);
+        seen_note(base, desc);
         const char *cls = ub_class_text(&devs[i].dev);
         const char *by = ub_node_in_use(st, devs[i].dev.busid);
         if (by) {
@@ -581,6 +579,11 @@ static cJSON *device_rows(const ub_node_status_t *st, int present_only)
         }
         cJSON_AddStringToObject(o, "busid", devs[i].dev.busid);
         cJSON_AddStringToObject(o, "key", key);
+        if (devs[i].twin) {
+            char sk[128];
+            ub_node_settings_key(n, key, sk, sizeof(sk));
+            cJSON_AddBoolToObject(o, "twinFirst", strcmp(sk, key) != 0);
+        }
         cJSON_AddStringToObject(o, "description", desc);
         cJSON_AddStringToObject(o, "class", cls && cls[0] ? cls : "-");
         cJSON_AddStringToObject(o, "speed", speed_text((int)devs[i].dev.speed));
@@ -895,10 +898,10 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
             cJSON_AddNumberToObject(x, "max", mx[i]);
         }
     }
-    if (cfg.usb_hubs) {
+    ubweb_hub_t *hubs = cfg.usb_hubs ? ub_list_calloc(UBWEB_MAX_HUBS, sizeof(ubweb_hub_t)) : NULL;
+    if (hubs) {
         // The hubs, for the tree on Status: each port that is not fine says why.
-        ubweb_hub_t hubs[8]; // about 1 KB of the server task's stack
-        int nh = cfg.usb_hubs(hubs, 8);
+        int nh = cfg.usb_hubs(hubs, UBWEB_MAX_HUBS);
         cJSON *ha = cJSON_AddArrayToObject(ub, "hubs");
         for (int i = 0; i < nh; i++) {
             cJSON *h = cJSON_CreateObject();
@@ -925,6 +928,7 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
             }
             cJSON_AddItemToArray(ha, h);
         }
+        free(hubs);
     }
     return o;
 #undef st

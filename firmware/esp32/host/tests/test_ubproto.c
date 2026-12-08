@@ -802,6 +802,22 @@ static void test_reply_lines(void)
         snprintf(w, sizeof(w), "%s\n", want);
         CHECK_STR(out, w);
     }
+    // Keys: a twin without a serial number carries its bus id; one with a
+    // serial number never does.
+    char k[128];
+    ub_device_key(&d, k, sizeof(k));
+    CHECK_STR(k, "1209:0001:FAKE0001");
+    d.twin = 1;
+    ub_device_key(&d, k, sizeof(k));
+    CHECK_STR(k, "1209:0001:FAKE0001");
+    d.serial[0] = 0;
+    strcpy(d.dev.busid, "1-1.3");
+    ub_device_key(&d, k, sizeof(k));
+    CHECK_STR(k, "1209:0001@1-1.3");
+    ub_device_base_key(&d, k, sizeof(k));
+    CHECK_STR(k, "1209:0001");
+    d.twin = 0;
+    strcpy(d.serial, "FAKE0001");
     CHECK(ub_reply_list_encode(out, 50, "espfake", &e, 1) == -1);
     CHECK(ub_reply_encode(out, sizeof(out), 1, NULL, "espfake") > 0);
     CHECK_STR(out, "{\"ok\":true,\"name\":\"espfake\"}\n");

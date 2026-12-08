@@ -25,6 +25,21 @@ suit storage, webcams, audio, Wi-Fi adapters or USB-C docks. See
 [the ESP32 guide](../../firmware/esp32/README.md#what-works-on-the-esp32). The
 board only shares: it cannot use a device shared by another machine.
 
+## Sharing from an ESP32-P4 board
+
+The ESP32-P4 board has a high speed (480 Mbit/s) USB host and its own hub
+with three sockets, so you can add hubs and docks. We advise at most 5 hubs
+in total, counting the board's own hub and hubs built into devices (some
+headsets and docks contain hubs), and at most 8 devices in use at once. The
+firmware supports up to 10 hubs and 24 devices plugged in, and the board's
+page shows how many hubs are in use and how many devices are plugged in and
+in use. A device plugged in but not in use costs almost nothing; with many
+hubs and busy devices the USB controller's 16 channels are shared between
+more polling, so devices can respond more slowly and setups are less
+reliable, and each device in use takes some of the board's internal memory. USB also allows at most 5 hubs in a chain;
+deeper chains are listed with a warning. See
+[the ESP32 guide](../../firmware/esp32/README.md#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit).
+
 ## Things to know
 
 * **One user at a time.** A shared device is used by one node at a time
@@ -36,6 +51,11 @@ board only shares: it cannot use a device shared by another machine.
   device would need if plugged in directly (for example the CP210x driver on
   Windows for Sonoff Zigbee dongles).
 * **Hubs** cannot be shared, only devices.
+* **Two of the same model.** A device without a serial number is known by
+  `vid:pid`. When two of the same model are plugged in, each is known by
+  its socket instead, `vid:pid@busid` (for example `0a12:0001@1-1.3`), so
+  either can be attached on its own. Settings made while only one was there
+  stay with that one on an ESP32 board.
 * **Link timeout.** On mobile or unreliable links keep the default 120 s or
   raise it, so short outages are a pause rather than an unplug. See
   [Configuration](configuration.md#choosing-the-link-timeout).

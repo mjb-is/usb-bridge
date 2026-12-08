@@ -38,8 +38,11 @@ static const char *TAG = "usb-bridge";
 // The TinyUSB backend's hubs for the page's tree.
 static int web_hubs(ubweb_hub_t *out, int max)
 {
-    ub_tusb_hub_t h[8];
-    int n = ub_tusb_hubs(h, max < 8 ? max : 8);
+    ub_tusb_hub_t *h = ub_list_calloc(UBWEB_MAX_HUBS, sizeof(ub_tusb_hub_t)); // off the server task's stack
+    if (h == NULL) {
+        return 0;
+    }
+    int n = ub_tusb_hubs(h, max < UBWEB_MAX_HUBS ? max : UBWEB_MAX_HUBS);
     for (int i = 0; i < n; i++) {
         memset(&out[i], 0, sizeof(out[i]));
         snprintf(out[i].busid, sizeof(out[i].busid), "%s", h[i].busid);
@@ -53,6 +56,7 @@ static int web_hubs(ubweb_hub_t *out, int max)
             out[i].status[p] = h[i].status[p];
         }
     }
+    free(h);
     return n;
 }
 
@@ -61,11 +65,13 @@ static int web_pools(const char **name, int *used, int *max, int n)
 {
     ub_tusb_usage_t u;
     ub_tusb_usage(&u);
-    const char *nm[] = {"deviceTable", "endpoints", "channels", "setupBusy"};
-    int us[] = {u.dev_slots_used, u.ep_used, u.ch_used, u.setup_busy};
-    int mx[] = {u.dev_slots, u.ep_max, u.ch_max, 1};
+    // hubs and devices: the build's limits, for the page's counts (devices
+    // "used" counts setups too; the page counts the plugged in ones).
+    const char *nm[] = {"deviceTable", "endpoints", "channels", "setupBusy", "hubs", "devices"};
+    int us[] = {u.dev_slots_used, u.ep_used, u.ch_used, u.setup_busy, u.hubs, u.dev_slots_used};
+    int mx[] = {u.dev_slots, u.ep_max, u.ch_max, 1, u.hub_max, u.dev_max};
     int c = 0;
-    for (; c < 4 && c < n; c++) {
+    for (; c < 6 && c < n; c++) {
         name[c] = nm[c];
         used[c] = us[c];
         max[c] = mx[c];
@@ -396,7 +402,10 @@ void app_main(void)
     ub_log_set_level(UB_LOG_DEBUG);
     esp_log_level_set(TAG, ESP_LOG_DEBUG);
 #endif
+    // One eventfd per device session (the default 5 refused a 6th attached
+    // device with status 5), and a little spare.
     esp_vfs_eventfd_config_t efd = ESP_VFS_EVENTD_CONFIG_DEFAULT();
+    efd.max_fds = UB_MAX_SERVING + 2;
     ESP_ERROR_CHECK(esp_vfs_eventfd_register(&efd));
 
     // A start from power loss or a dip: say what may have caused it.

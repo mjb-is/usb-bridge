@@ -1025,6 +1025,7 @@ void ub_tusb_usage(ub_tusb_usage_t *u)
     u->dev_slots = MAX_DEVS;
     u->dev_max = CFG_TUH_DEVICE_MAX;
     u->hub_max = CFG_TUH_HUB;
+    u->hubs = nhubsnap;
     u->ep_used = usage_snap.ep_used;
     u->ep_max = usage_snap.ep_max;
     u->ch_used = usage_snap.ch_used;
@@ -1046,7 +1047,7 @@ int ub_tusb_hubs(ub_tusb_hub_t *out, int max)
 static void snapshot(void)
 {
     static const char *const power[] = {"all ports together", "per port", "not switched"};
-    ub_tusb_hub_t t[CFG_TUH_HUB];
+    static ub_tusb_hub_t t[CFG_TUH_HUB]; // only the TinyUSB task runs this; off its stack
     int n = 0;
     for (uint8_t a = CFG_TUH_DEVICE_MAX + 1; a < NADDR && n < CFG_TUH_HUB; a++) {
         if (!is_hub(a)) {

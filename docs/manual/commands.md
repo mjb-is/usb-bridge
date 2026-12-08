@@ -20,7 +20,10 @@ Wherever a command takes `DEVICE`, you can write:
 
 * a **busid** such as `3-1` (this exact port),
 * `vid:pid` such as `10c4:ea60` (must match exactly one device),
-* the full **key** `vid:pid:serial`, as shown by `local` and `remote`.
+* the full **key** `vid:pid:serial`, as shown by `local` and `remote`,
+* `vid:pid@busid` for one of two or more devices of the same model without
+  a serial number (shown that way by `local` and `remote` while both are
+  plugged in).
 
 ## Running the node
 

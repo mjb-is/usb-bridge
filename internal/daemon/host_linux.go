@@ -46,6 +46,7 @@ func (h *linuxHost) Devices() ([]HostDevice, error) {
 		}
 		out = append(out, toHostDevice(&devs[i]))
 	}
+	MarkTwins(out)
 	return out, nil
 }
 

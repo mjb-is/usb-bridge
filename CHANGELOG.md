@@ -70,18 +70,37 @@ All notable changes are recorded here. The format follows
   (1.5M, 12M, 480M) as a small pill, hubs too, and a hub's detail shows
   what the hub reports for each port (`usb.hubs[].speed` and
   `portStatus`).
-- ESP32-P4 (Mixed): room for 20 devices (and 6 hubs). `usb.pools` in
-  `GetOverview` counts the device table, DWC2 endpoints and host channels
-  in use.
+- ESP32-P4: up to 14 sessions at once (devices in use plus lists), was
+  6, and one eventfd per session: a 6th device attached at the same time
+  was refused with status 5 because the default eventfd pool holds 5.
+- ESP32-P4 (Mixed): room for 24 devices and 10 hubs (hubs inside devices,
+  such as the one in a Poly BT700 headset dongle, count too); at most 5
+  hubs and 8 devices in use at once are advised (measured, see the
+  firmware README). A session's reply buffer is kept in PSRAM, and a new
+  device session is refused with a reason when internal RAM runs low.
+  `usb.pools` in `GetOverview` counts the device table, DWC2 endpoints,
+  host channels, hubs and devices, with the build's limits. Under the USB
+  tree the page shows "X of 10 hubs in use" and "Y of 24 devices plugged
+  in, Z in use", amber above the advised number, and notes a hub or
+  device deeper than USB allows (more than 5 hubs in a chain), which is
+  still set up.
 - ESP32-P4 (Mixed): one device setup that never ends (it holds every
   other setup and every plug and unplug) restarts the USB stack after
   30 s, and the watchdog no longer switches off a port in the middle of
   its setup.
 - ESP32 firmware page: an open page reloads itself when the device runs
   another firmware build (`esp.build`), so a tab left open over an update
-  never shows the old page. Two plugged in devices of the same model
-  without a serial number get a note that they are told apart by socket
-  and attached by bus id.
+  never shows the old page.
+- Twin devices (0.3.0): two or more plugged in devices of the same model
+  without a serial number (two CSR Bluetooth dongles) each get their own
+  key, `vid:pid@busid`, on the ESP32 and on Linux and Windows nodes, so
+  each can be attached, limited to some peers or put in serial mode on its
+  own. A device alone of its model keeps `vid:pid`. When a twin is plugged
+  in, the settings stored under `vid:pid` stay with the one that was there
+  first (on the ESP32; on a computer a share by `vid:pid` covers every
+  such device, as before), and they apply again under `vid:pid` once it is
+  alone. Older nodes still attach a twin by bus id or by the plain
+  `vid:pid` (which picks one of them), but do not understand the new key.
 - ESP32 firmware: after a start from power on or a power dip, the log and
   the Status card ("Started") say a USB device may have drawn too much
   power.

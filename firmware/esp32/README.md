@@ -190,8 +190,31 @@ What differs from the S3 boards:
   port that still fails on its own is given up ("giving up on the device on
   1-1.3 port 2"). The USB devices card on Status shows the hubs and what
   is on them as a tree, with each port that is not set up and why.
-* Hubs and docks (Mixed): up to 6 hubs and 20 devices at once (a dock
-  often holds two hubs), configuration descriptors up to 2 KB. A device
+* Hubs and docks (Mixed): we advise at most 5 hubs in total, counting the
+  board's own hub and hubs built into devices (some headsets and docks
+  contain hubs), and at most 8 devices in use at once (attached by a
+  peer). The firmware supports up to 10 hubs and 24 devices plugged in,
+  and the USB card shows how many hubs are in use and how many devices are
+  plugged in and in use (amber above the advised number). Hubs are always
+  polled; a device only costs bus time and memory while it is in use. With
+  many hubs and busy devices the USB controller's 16 channels are shared
+  between more polling, so devices can respond more slowly and setups are
+  less reliable. USB also allows at most 5 hubs in a chain; deeper chains
+  are listed with a warning.
+* How the advice was measured (8 Dec 2026, firmware on Ethernet, 940 as
+  the peer, 7 hubs including one inside a Poly BT700 and 16 devices
+  plugged in): a Sonoff Zigbee 3.0 Dongle Plus attached over USB/IP
+  answered 300 Z-Stack SYS_PING requests per step. Sonoff alone: median
+  6.1 ms, p95 7.0 ms, worst 7.6 ms. With 3 HID receivers in use too: 6.1,
+  7.1 and 8.5 ms. With 8 in use (HID receivers, BT700, CSR Bluetooth, Poly
+  Savi, Yealink CP700): 6.1, 7.7 and 9.8 ms, no errors. With 4 in use and
+  a flash drive being read (100 MB at 1.8 MB/s): 9.1, 13.5 and 55 ms, no
+  errors. Host channels in use never passed 3 of 16. Latency hardly moves
+  with plugged in or idle devices; bulk traffic and internal RAM set the
+  limit: each device in use takes about 12 KB of internal RAM (156 KB free
+  with none, 55 KB with 8), so a new device session is refused, with a
+  reason, when less than 48 KB is free.
+* Configuration descriptors up to 2 KB. A device
   past those limits is not set up: its port is switched off, the log and
   the tree say which limit, and the other ports carry on. Over-current on a
   hub port is logged. A USB-C dock on a USB-A port shows a "billboard"

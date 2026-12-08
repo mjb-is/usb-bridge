@@ -19,8 +19,8 @@ extern "C" {
 #define UB_EP_INT 3
 
 // Most devices a backend lists (hubs are never listed): as many as the
-// largest backend can hold (the ESP32-P4's TinyUSB backend, 20).
-#define UB_BACKEND_MAX_DEVICES 20
+// largest backend can hold (the ESP32-P4's TinyUSB backend, 24).
+#define UB_BACKEND_MAX_DEVICES 24
 
 // Device lists are a few KB: on the ESP32 they go to PSRAM when there is
 // some, so internal RAM stays for DMA and the network.
@@ -31,9 +31,17 @@ static inline void *ub_list_calloc(size_t n, size_t size)
     void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     return p ? p : calloc(n, size);
 }
+// The same for a buffer that grows (a session's replies): internal RAM is
+// too small for one such buffer per device in use.
+static inline void *ub_list_realloc(void *p, size_t size)
+{
+    void *q = heap_caps_realloc(p, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return q ? q : realloc(p, size);
+}
 #else
 #include <stdlib.h>
 static inline void *ub_list_calloc(size_t n, size_t size) { return calloc(n, size); }
+static inline void *ub_list_realloc(void *p, size_t size) { return realloc(p, size); }
 #endif
 
 // A device the backend can share: the USB/IP record plus the strings the
@@ -46,6 +54,10 @@ typedef struct {
     // Empty when the device can be used; else why not (shown on the page,
     // and an import is refused with DEV_ERR).
     char unavailable[96];
+    // Set by the node, not the backend: another device of the same model
+    // without a serial number is plugged in too, so the key carries the bus
+    // id ("vid:pid@busid", ub_device_key).
+    uint8_t twin;
 } ub_devinfo_t;
 
 // One URB in flight. The session allocates it and owns it; the backend may

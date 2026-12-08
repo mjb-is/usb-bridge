@@ -128,9 +128,36 @@ static ub_peer_slot_t *free_slot(ub_node_t *n)
     return NULL;
 }
 
-// May the peer with fp use the device with key? Lock held.
-static int allowed_locked(ub_node_t *n, const char *key, const char *fp)
+// The settings key for key (ub_node_settings_key). Lock held.
+static void skey_locked(ub_node_t *n, const char *key, char *out, size_t cap)
 {
+    const char *at = strchr(key, '@');
+    unsigned vid, pid;
+    if (at != NULL && sscanf(key, "%4x:%4x@", &vid, &pid) == 2) {
+        for (int i = 0; i < n->nfirst; i++) {
+            if (n->first[i].vid == vid && n->first[i].pid == pid && strcmp(n->first[i].busid, at + 1) == 0) {
+                snprintf(out, cap, "%.*s", (int)(at - key), key);
+                return;
+            }
+        }
+    }
+    if (out != key) {
+        snprintf(out, cap, "%s", key);
+    }
+}
+
+void ub_node_settings_key(ub_node_t *n, const char *key, char *out, size_t cap)
+{
+    pthread_mutex_lock(&n->lock);
+    skey_locked(n, key, out, cap);
+    pthread_mutex_unlock(&n->lock);
+}
+
+// May the peer with fp use the device with key? Lock held.
+static int allowed_locked(ub_node_t *n, const char *dkey, const char *fp)
+{
+    char key[128];
+    skey_locked(n, dkey, key, sizeof(key));
     for (int i = 0; i < n->naccess; i++) {
         if (strcmp(n->access[i].key, key) == 0) {
             for (int j = 0; j < n->access[i].n; j++) {
@@ -414,8 +441,10 @@ static void load_serial(ub_node_t *n)
 }
 
 // The serial mode entry for key, or NULL. Lock held.
-static ub_sermode_t *serial_locked(ub_node_t *n, const char *key)
+static ub_sermode_t *serial_locked(ub_node_t *n, const char *dkey)
 {
+    char key[128];
+    skey_locked(n, dkey, key, sizeof(key));
     for (int i = 0; i < n->nserial; i++) {
         if (strcmp(n->serial[i].key, key) == 0) {
             return &n->serial[i];
@@ -435,12 +464,14 @@ int ub_node_get_serial(ub_node_t *n, const char *key, ub_line_t *line)
     return m != NULL;
 }
 
-int ub_node_set_serial(ub_node_t *n, const char *key, int on, const ub_line_t *line, char *err, size_t errcap)
+int ub_node_set_serial(ub_node_t *n, const char *dkey, int on, const ub_line_t *line, char *err, size_t errcap)
 {
-    if (key == NULL || !key[0] || strlen(key) >= sizeof(n->serial[0].key)) {
+    if (dkey == NULL || !dkey[0] || strlen(dkey) >= sizeof(n->serial[0].key)) {
         snprintf(err, errcap, "no such device");
         return -1;
     }
+    char key[128];
+    ub_node_settings_key(n, dkey, key, sizeof(key));
     ub_line_t l = UB_LINE_DEFAULT;
     if (line) {
         l = *line;
@@ -473,7 +504,9 @@ int ub_node_set_serial(ub_node_t *n, const char *key, int on, const ub_line_t *l
     // (Changing only the line settings leaves a serial session alone.)
     if (was_on != on) {
         for (ub_active_t *a = n->active; a; a = a->next) {
-            if (strcmp(a->key, key) == 0) {
+            char ak[128];
+            skey_locked(n, a->key, ak, sizeof(ak));
+            if (strcmp(ak, key) == 0) {
                 ub_tls_shutdown(a->conn);
             }
         }
@@ -763,14 +796,16 @@ int ub_node_unpair(ub_node_t *n, const char *name)
     return r;
 }
 
-int ub_node_set_access(ub_node_t *n, const char *key, int all, const char *const *names, int nnames, char *err,
+int ub_node_set_access(ub_node_t *n, const char *dkey, int all, const char *const *names, int nnames, char *err,
                        size_t errcap)
 {
-    if (key == NULL || !key[0] || strlen(key) >= sizeof(n->access[0].key)) {
+    if (dkey == NULL || !dkey[0] || strlen(dkey) >= sizeof(n->access[0].key)) {
         snprintf(err, errcap, "no such device");
         return -1;
     }
     pthread_mutex_lock(&n->lock);
+    char key[128];
+    skey_locked(n, dkey, key, sizeof(key));
     ub_access_t a = {0};
     snprintf(a.key, sizeof(a.key), "%s", key);
     for (int i = 0; !all && i < nnames; i++) {
@@ -817,10 +852,12 @@ int ub_node_set_access(ub_node_t *n, const char *key, int all, const char *const
     return r;
 }
 
-int ub_node_get_access(ub_node_t *n, const char *key, char names[UB_MAX_PEERS][UB_NAME_MAX + 1], int *nnames)
+int ub_node_get_access(ub_node_t *n, const char *dkey, char names[UB_MAX_PEERS][UB_NAME_MAX + 1], int *nnames)
 {
     *nnames = 0;
     pthread_mutex_lock(&n->lock);
+    char key[128];
+    skey_locked(n, dkey, key, sizeof(key));
     int all = 1;
     for (int i = 0; i < n->naccess; i++) {
         if (strcmp(n->access[i].key, key) == 0) {
@@ -864,6 +901,69 @@ static int read_full(ub_tls_t *t, uint8_t *buf, size_t len)
     return 0;
 }
 
+// Marks devices without a serial number that share a model with another
+// one plugged in (out[i].twin), and keeps, per model, the socket of the one
+// that holds the plain key's settings: the one that was there alone last,
+// or else the lowest bus id. Lock held.
+static void mark_twins_locked(ub_node_t *n, ub_devinfo_t *out, int c)
+{
+    for (int i = 0; i < c; i++) {
+        out[i].twin = 0;
+    }
+    for (int i = 0; i < c; i++) {
+        const ub_usb_device_t *d = &out[i].dev;
+        if (out[i].serial[0]) {
+            continue;
+        }
+        int same = 0, seen_before = 0, low = i;
+        for (int j = 0; j < c; j++) {
+            if (!out[j].serial[0] && out[j].dev.id_vendor == d->id_vendor && out[j].dev.id_product == d->id_product) {
+                same++;
+                seen_before |= j < i;
+                if (strcmp(out[j].dev.busid, out[low].dev.busid) < 0) {
+                    low = j;
+                }
+            }
+        }
+        if (seen_before) {
+            continue; // this model is done
+        }
+        int f = -1;
+        for (int k = 0; k < n->nfirst; k++) {
+            if (n->first[k].vid == d->id_vendor && n->first[k].pid == d->id_product) {
+                f = k;
+            }
+        }
+        if (f < 0) {
+            if (n->nfirst == UB_MAX_SETTINGS) {
+                memmove(&n->first[0], &n->first[1], sizeof(n->first[0]) * (UB_MAX_SETTINGS - 1));
+                n->nfirst--;
+            }
+            f = n->nfirst++;
+            n->first[f].vid = d->id_vendor;
+            n->first[f].pid = d->id_product;
+            n->first[f].busid[0] = 0;
+        }
+        if (same == 1) {
+            snprintf(n->first[f].busid, sizeof(n->first[f].busid), "%s", d->busid);
+            continue;
+        }
+        int keep = 0;
+        for (int j = 0; j < c; j++) {
+            if (!out[j].serial[0] && out[j].dev.id_vendor == d->id_vendor && out[j].dev.id_product == d->id_product) {
+                out[j].twin = 1;
+                keep |= strcmp(out[j].dev.busid, n->first[f].busid) == 0;
+            }
+        }
+        if (!keep) {
+            snprintf(n->first[f].busid, sizeof(n->first[f].busid), "%s", out[low].dev.busid);
+        }
+    }
+}
+
+static int list_devices(ub_node_t *n, ub_devinfo_t *out, int max);
+int ub_node_list(ub_node_t *n, ub_devinfo_t *out, int max) { return list_devices(n, out, max); }
+
 // Devices the backend has now (the ESP shares whatever is plugged in).
 static int list_devices(ub_node_t *n, ub_devinfo_t *out, int max)
 {
@@ -874,12 +974,13 @@ static int list_devices(ub_node_t *n, ub_devinfo_t *out, int max)
     if (c < 0) {
         return 0;
     }
+    pthread_mutex_lock(&n->lock);
+    mark_twins_locked(n, out, c);
     // Remember new keys (newest last, the oldest goes when full).
     int changed = 0;
-    pthread_mutex_lock(&n->lock);
     for (int i = 0; i < c; i++) {
         char key[128];
-        ub_device_key(&out[i], key, sizeof(key));
+        ub_device_base_key(&out[i], key, sizeof(key));
         int seen = 0;
         for (int k = 0; k < n->nknown; k++) {
             seen |= strcmp(n->known[k], key) == 0;
@@ -928,7 +1029,7 @@ int ub_node_unplugged(ub_node_t *n, const ub_devinfo_t *present, int npresent, c
         int here = 0;
         for (int i = 0; i < npresent; i++) {
             char key[128];
-            ub_device_key(&present[i], key, sizeof(key));
+            ub_device_base_key(&present[i], key, sizeof(key));
             here |= strcmp(key, n->known[k]) == 0;
         }
         if (!here) {
@@ -1183,6 +1284,13 @@ static void serve_import(ub_node_t *n, ub_tls_t *t)
     if (found && !why[0] && ub_node_get_serial(n, key, NULL)) {
         snprintf(why, sizeof(why), "it is in serial mode (switch it to USB/IP on the ESP's page)");
     }
+#ifdef ESP_PLATFORM
+    // Each device in use takes some internal RAM (network buffers, USB
+    // transfers); below this the board would start dropping sessions.
+    if (found && !why[0] && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < UB_SESSION_MIN_INTERNAL) {
+        snprintf(why, sizeof(why), "the board is short of memory: too many devices in use at once");
+    }
+#endif
     if (!found || why[0]) {
         // Same answer for "not shared" and "not there".
         if (found) {

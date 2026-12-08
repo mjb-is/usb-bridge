@@ -585,6 +585,36 @@ func TestMatchDevice(t *testing.T) {
 	}
 }
 
+func TestTwinKeys(t *testing.T) {
+	devs := []HostDevice{
+		{RemoteDevice: wire.RemoteDevice{BusID: "1-1", VID: "0a12", PID: "0001", Key: "0a12:0001"}},
+		{RemoteDevice: wire.RemoteDevice{BusID: "1-2", VID: "0a12", PID: "0001", Key: "0a12:0001"}},
+		{RemoteDevice: wire.RemoteDevice{BusID: "1-3", VID: "0a12", PID: "0001", Serial: "x", Key: "0a12:0001:x"}},
+		{RemoteDevice: wire.RemoteDevice{BusID: "1-4", VID: "046d", PID: "c548", Key: "046d:c548"}},
+	}
+	MarkTwins(devs)
+	for i, want := range []string{"0a12:0001@1-1", "0a12:0001@1-2", "0a12:0001:x", "046d:c548"} {
+		if devs[i].Key != want {
+			t.Errorf("device %d key %q, want %q", i, devs[i].Key, want)
+		}
+	}
+	// A twin key selects its own socket only; the plain key (from before the
+	// twin came) still selects both, and never one with a serial number.
+	for spec, want := range map[string][4]bool{
+		"0a12:0001@1-1": {true, false, false, false},
+		"0a12:0001@1-2": {false, true, false, false},
+		"0a12:0001@1-3": {false, false, false, false},
+		"0a12:0001":     {true, true, true, false},
+		"046d:c548@1-4": {false, false, false, true},
+	} {
+		for i := range devs {
+			if got := matchDevice(spec, &devs[i].RemoteDevice); got != want[i] {
+				t.Errorf("matchDevice(%q, %s) = %v, want %v", spec, devs[i].BusID, got, want[i])
+			}
+		}
+	}
+}
+
 func TestMain(m *testing.M) {
 	// Shorten reconnect backoff so the reconnect test runs quickly.
 	backoff = []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}

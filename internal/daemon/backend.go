@@ -102,7 +102,10 @@ func missingOf(b any) string {
 }
 
 // matchDevice reports whether a share or attachment spec selects a device.
-// A spec is a busid ("3-1") or a key "vid:pid" / "vid:pid:serial".
+// A spec is a busid ("3-1") or a key "vid:pid", "vid:pid:serial" or
+// "vid:pid@busid" (one of two or more devices of a model without a serial
+// number, see MarkTwins). A plain "vid:pid" still selects every such device,
+// so shares and attachments made before a twin was plugged in keep working.
 func matchDevice(spec string, d *wire.RemoteDevice) bool {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
@@ -110,6 +113,9 @@ func matchDevice(spec string, d *wire.RemoteDevice) bool {
 	}
 	if !strings.Contains(spec, ":") {
 		return d.BusID == spec
+	}
+	if model, busid, ok := strings.Cut(spec, "@"); ok {
+		return d.BusID == busid && d.Serial == "" && matchDevice(model, d)
 	}
 	parts := strings.SplitN(spec, ":", 3)
 	if len(parts) < 2 || !strings.EqualFold(parts[0], d.VID) || !strings.EqualFold(parts[1], d.PID) {
@@ -119,6 +125,24 @@ func matchDevice(spec string, d *wire.RemoteDevice) bool {
 		return parts[2] == d.Serial
 	}
 	return true
+}
+
+// MarkTwins gives each device without a serial number whose model (vid:pid)
+// is plugged in more than once the key "vid:pid@busid", so the two can be
+// told apart; a device alone of its model keeps "vid:pid". The ESP32
+// firmware does the same (ub_device_key).
+func MarkTwins(devs []HostDevice) {
+	count := map[string]int{}
+	for i := range devs {
+		if devs[i].Serial == "" {
+			count[devs[i].VID+":"+devs[i].PID]++
+		}
+	}
+	for i := range devs {
+		if m := devs[i].VID + ":" + devs[i].PID; devs[i].Serial == "" && count[m] > 1 {
+			devs[i].Key = m + "@" + devs[i].BusID
+		}
+	}
 }
 
 func hex4(v uint16) string { return fmt.Sprintf("%04x", v) }

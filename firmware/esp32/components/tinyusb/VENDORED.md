@@ -53,8 +53,8 @@ Each one stands alone and can be dropped by undoing just its lines.
 Offered upstream: 1 and 2 as a follow-up to pull request 4608, 3 and 4 each
 as a pull request of their own.
 
-Ours, in `config/tusb_config.h`: 20 devices and 6 hubs, and
-`CFG_TUH_DWC2_ENDPOINT_MAX` 112, room for 20 devices with about 4
+Ours, in `config/tusb_config.h`: 24 devices and 10 hubs, and
+`CFG_TUH_DWC2_ENDPOINT_MAX` 140, room for 24 devices with about 4
 endpoints each attached plus the hubs (the DWC2 driver's default 16 open
 endpoints ran out with five hubs and seven devices, and the next device
 failed at address 0).

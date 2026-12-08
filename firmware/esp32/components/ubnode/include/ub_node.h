@@ -52,13 +52,24 @@ typedef struct {
 // Idle connections kept open to each reverse peer (Go standbySlots).
 #define UB_STANDBY_SLOTS 2
 // Requests served at once: device sessions (one per device) plus lists.
-// Each runs on its own thread, so this also bounds stack memory.
+// Each runs on its own thread, so this also bounds stack memory (in PSRAM
+// on the ESP32-P4, whose hub takes many devices; each session also needs
+// an eventfd, see main.c).
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
+// A new device session is refused when less internal RAM than this is free.
+#define UB_SESSION_MIN_INTERNAL (48 * 1024)
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+#define UB_MAX_SERVING 14
+#else
 #define UB_MAX_SERVING 6
+#endif
 // Keys of devices seen, listed as unplugged while they are away (so the
 // peer can wait for one to come back).
 // At least as many as a backend lists, or the list would push its own
 // devices out and write NVS on every listing.
-#define UB_MAX_KNOWN 24
+#define UB_MAX_KNOWN 28
 // Devices with their own settings (who may use it, serial mode).
 #define UB_MAX_SETTINGS 8
 #ifndef UB_THREAD_STACK
@@ -112,7 +123,15 @@ typedef struct ub_node {
     int naccess;
     ub_sermode_t serial[UB_MAX_SETTINGS];
     int nserial;
-    char known[UB_MAX_KNOWN][128]; // keys of devices seen, newest last
+    // Per model without a serial number: the socket of the one that was
+    // plugged in alone last. When a twin joins it, settings stored under the
+    // plain "vid:pid" key stay with this one (see ub_node_settings_key).
+    struct {
+        uint16_t vid, pid;
+        char busid[32];
+    } first[UB_MAX_SETTINGS];
+    int nfirst;
+    char known[UB_MAX_KNOWN][128]; // keys of devices seen (no bus id), newest last
     int nknown;
     int known_dirty;     // known changed, not stored yet (ub_node_tick)
     int running;
@@ -207,6 +226,16 @@ const char *ub_node_in_use_how(const ub_node_status_t *st, const char *busid);
 // Keys of devices seen but not plugged in now (for the page). Returns how
 // many were written (up to max).
 int ub_node_unplugged(ub_node_t *n, const ub_devinfo_t *present, int npresent, char out[][128], int max);
+
+// The backend's devices now, with twins marked (two or more of one model
+// without a serial number: each gets "vid:pid@busid" from ub_device_key).
+// Returns how many (0 on error).
+int ub_node_list(ub_node_t *n, ub_devinfo_t *out, int max);
+
+// The key a device's settings (access, serial mode) are stored under: the
+// key itself, except for the twin that was plugged in first, which keeps
+// the plain "vid:pid" settings it had while it was alone.
+void ub_node_settings_key(ub_node_t *n, const char *key, char *out, size_t cap);
 
 // Splits "host[:port]" with a default port. Returns 0 or -1.
 int ub_split_host_port(const char *addr, int def_port, char *host, size_t hostcap, int *port);

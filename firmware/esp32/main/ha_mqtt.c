@@ -343,8 +343,7 @@ static char *build(int configs)
     char(*gone)[128] = ub_list_calloc(UB_MAX_KNOWN, sizeof(char[128]));
     int c = 0, ng = 0;
     if (list && gone && cfg.node->backend) {
-        c = cfg.node->backend->ops->list(cfg.node->backend, list, UB_BACKEND_MAX_DEVICES);
-        c = c < 0 ? 0 : c;
+        c = ub_node_list(cfg.node, list, UB_BACKEND_MAX_DEVICES);
         ng = ub_node_unplugged(cfg.node, list, c, gone, UB_MAX_KNOWN);
     }
     int nseen = 0;

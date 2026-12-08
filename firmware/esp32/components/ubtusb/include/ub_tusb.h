@@ -45,6 +45,7 @@ int ub_tusb_hubs(ub_tusb_hub_t *out, int max);
 typedef struct {
     int dev_slots_used, dev_slots; // the backend's device table (devices, and hubs while set up)
     int dev_max, hub_max;          // TinyUSB's address limits
+    int hubs;                      // hubs set up (the last scan)
     uint16_t ep_used, ep_max;      // DWC2 endpoint slots open
     uint8_t ch_used, ch_max;       // DWC2 host channels in use
     int setup_busy;                // a device is being set up

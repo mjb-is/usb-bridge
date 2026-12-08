@@ -140,12 +140,21 @@ int ub_reply_pair_encode(char *out, size_t cap, const char *name, const char *pr
 
 static void hex4(char *out, unsigned v) { snprintf(out, 5, "%04x", v & 0xffff); }
 
-void ub_device_key(const ub_devinfo_t *d, char *out, size_t cap)
+void ub_device_base_key(const ub_devinfo_t *d, char *out, size_t cap)
 {
     if (d->serial[0]) {
         snprintf(out, cap, "%04x:%04x:%s", d->dev.id_vendor, d->dev.id_product, d->serial);
     } else {
         snprintf(out, cap, "%04x:%04x", d->dev.id_vendor, d->dev.id_product);
+    }
+}
+
+void ub_device_key(const ub_devinfo_t *d, char *out, size_t cap)
+{
+    if (d->twin && !d->serial[0]) {
+        snprintf(out, cap, "%04x:%04x@%s", d->dev.id_vendor, d->dev.id_product, d->dev.busid);
+    } else {
+        ub_device_base_key(d, out, cap);
     }
 }
 

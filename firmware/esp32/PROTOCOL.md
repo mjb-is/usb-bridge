@@ -96,7 +96,7 @@ RemoteDevice (one shared device as the peer sees it):
 | field | type | notes |
 |---|---|---|
 | `busid` | string | `1-1` on the ESP |
-| `key` | string | `vid:pid` or `vid:pid:serial`, vid and pid as 4 lowercase hex digits |
+| `key` | string | `vid:pid` or `vid:pid:serial`, vid and pid as 4 lowercase hex digits; `vid:pid@busid` for a device without a serial number while another of the same model is plugged in |
 | `vid`, `pid` | string | 4 lowercase hex digits |
 | `manufacturer`, `product`, `serial` | string | omitted when empty |
 | `speed` | number | 1 low, 2 full, 3 high (kernel `enum usb_device_speed`) |

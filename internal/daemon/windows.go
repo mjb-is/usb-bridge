@@ -175,7 +175,9 @@ func (h *winHost) Devices() ([]HostDevice, error) {
 		return nil, err
 	}
 	h.recordGUIDs(out)
-	return ParseUsbipdState(out)
+	devs, err := ParseUsbipdState(out)
+	MarkTwins(devs)
+	return devs, err
 }
 
 func validWinBusID(b string) bool {

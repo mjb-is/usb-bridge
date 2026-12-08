@@ -15,9 +15,9 @@ extern "C" {
 #define UB_DEFAULT_PORT 3241
 // Longest line the firmware reads (Go allows 256 KiB; ours are tiny).
 #define UB_MAX_LINE 4096
-// The list reply only (written from the heap): up to 20 devices and the
+// The list reply only (written from the heap): up to 24 devices and the
 // unplugged ones. The Go reader takes lines up to 256 KB.
-#define UB_MAX_LIST_LINE 16384
+#define UB_MAX_LIST_LINE 20480
 
 #define UB_OP_LIST "list"
 #define UB_OP_USBIP "usbip"
@@ -72,8 +72,12 @@ int ub_reply_list_encode(char *out, size_t cap, const char *name, const ub_wire_
 // Node name rule: ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$
 int ub_valid_name(const char *s);
 
-// "vid:pid" or "vid:pid:serial", lowercase hex.
+// "vid:pid" or "vid:pid:serial", lowercase hex. A device without a serial
+// number while another of the same model is plugged in (d->twin) gets
+// "vid:pid@busid", so each of the two has its own key.
 void ub_device_key(const ub_devinfo_t *d, char *out, size_t cap);
+// The key without the bus id ("vid:pid" for both twins).
+void ub_device_base_key(const ub_devinfo_t *d, char *out, size_t cap);
 
 // Short class name for listings, or "" (Go classText).
 const char *ub_class_text(const ub_usb_device_t *d);

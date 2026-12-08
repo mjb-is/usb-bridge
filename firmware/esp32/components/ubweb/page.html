@@ -146,6 +146,9 @@ h3 { font-size: 14px; margin: 0 0 6px; }
 }
 .tdet { margin: 0 0 8px 26px; padding: 8px 10px; border-radius: 8px; background: var(--chip); font-size: 13px; overflow-wrap: anywhere; }
 .tdet div + div { margin-top: 3px; }
+.tdeep { margin: -4px 0 6px 26px; font-size: 12px; }
+#uList > li.tdeep { margin: 6px 0 0; list-style: none; }
+.warnText { color: var(--warn); }
 .tdet .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .tdet .acts button { min-height: 32px; padding: 0 10px; font-size: 13px; }
 .tdet .access { background: var(--card); }
@@ -680,7 +683,7 @@ const KNOWN = {
   "2109:0102": ["USB-C display (billboard)", "display"],
 };
 const CLASS_KIND = { storage: "storage", hid: "hid", audio: "audio", wireless: "bt", comms: "net", hub: "hub", video: "display", imaging: "display" };
-function vidpid(d) { return (d.key || "").split(":").slice(0, 2).join(":"); }
+function vidpid(d) { return (d.key || "").split("@")[0].split(":").slice(0, 2).join(":"); }
 const VENDOR_KIND = { "047f": "audio", "0d8c": "audio", "1395": "audio", "0b0e": "audio" }; // Poly, C-Media, Sennheiser, Jabra
 function devKind(d) {
   const k = KNOWN[vidpid(d)];
@@ -733,11 +736,10 @@ function devDetail(d, e) {
   box.appendChild(el("div", "", devOwnName(d) || devName(d)));
   box.appendChild(el("div", "mono muted", [d.busid, vidpid(d), d.class && d.class !== "-" ? d.class + ", " + d.speed : ""].filter(Boolean).join("  ")));
   box.appendChild(el("div", "mono muted", d.key));
-  // Two of the same model without a serial number share a key.
-  const twins = d.present ? e.devices.filter((x) => x.present && x.key === d.key).length : 0;
-  if (twins > 1) {
-    box.appendChild(el("div", "muted", "Same model as " + (twins - 1) + " other plugged in device" + (twins > 2 ? "s" : "") +
-      ", and no serial number: they are told apart by socket (bus id " + d.busid + "). Attach it by bus id; who may use it and the serial mode are shared between them."));
+  // Two of the same model without a serial number: each key carries its socket ("vid:pid@busid").
+  if (d.present && d.key.includes("@")) {
+    box.appendChild(el("div", "muted", "Another device of this model, with no serial number either, is plugged in, so this one is known by its socket (bus id " + d.busid + "). " +
+      (d.twinFirst ? "It was here first, so it keeps the settings it had on its own." : "Its settings are its own, for this socket.")));
   }
   if (d.inUse) box.appendChild(el("div", "", "In use by " + (d.inUseBy || "a paired node") + (d.how ? " (" + d.how + ")" : "")));
   if (d.unavailable) box.appendChild(el("div", "muted", (bb ? "Not shared: " : "Unavailable: ") + d.unavailable));
@@ -805,6 +807,8 @@ function treeRow(o) {
   row.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); } };
   return row;
 }
+// Advised most hubs and devices (README, "Hubs and docks"); the limits come from the build.
+const ADVISE_HUBS = 5, ADVISE_DEVICES = 8; // devices in use at once (README: measured)
 function renderUsb(e) {
   const usb = e.usb || {}, hubs = usb.hubs || [];
   const tree = $("uList"), gone = $("uGone");
@@ -826,6 +830,12 @@ function renderUsb(e) {
     const parent = i > 0 ? nodes.get(n.b.slice(0, i)) : null;
     (parent && parent.hub ? parent.kids : roots).push(n);
   }
+  // USB 2.0 allows 5 hubs between the host and a device. Each "." in a bus id is one hub above that node.
+  // The stack does not refuse a deeper one, so it is shown with a note.
+  const deepNote = (li, b, isHub) => {
+    const above = b.split(".").length - 1;
+    if (above + (isHub ? 1 : 0) > 5) li.appendChild(el("div", "tdeep muted", "Deeper than USB allows (more than 5 hubs in a chain): may be unreliable"));
+  };
   const rerender = () => { tree.dataset.sig = ""; render(); };
   const flip = (set, k) => { if (set.has(k)) set.delete(k); else set.add(k); rerender(); };
   const build = (list, ul) => {
@@ -839,6 +849,7 @@ function renderUsb(e) {
           kind: "hub", name: hubName(h, root), speed: h.speed, count: [h.ports + " ports, " + used + " used", used + "/" + h.ports],
           fold: n.kids.length ? fold : undefined, onFold: () => flip(treeShut, n.b), open: treeOpen.has(n.b), onOpen: () => flip(treeOpen, n.b),
         }));
+        deepNote(li, n.b, true);
         if (treeOpen.has(n.b)) {
           const det = el("div", "tdet");
           det.appendChild(el("div", "mono muted", n.b + "  " + h.id));
@@ -859,6 +870,7 @@ function renderUsb(e) {
       } else if (n.dev) {
         const d = n.dev;
         li.appendChild(treeRow({ kind: devKind(d), name: devName(d), speed: d.speed, chip: chipFor(d), open: treeOpen.has(n.b), onOpen: () => flip(treeOpen, n.b) }));
+        deepNote(li, n.b, false);
         if (treeOpen.has(n.b) || accessOpen === d.key || modeOpen === d.key) li.appendChild(devDetail(d, e));
       } else if (n.prob) {
         const what = n.prob.what, setting = what === "setting up";
@@ -887,6 +899,15 @@ function renderUsb(e) {
   tree.textContent = "";
   build(roots, tree);
   if (!roots.length) tree.appendChild(el("li", "muted", "Nothing plugged in."));
+  // How many hubs (the board's own and hubs inside devices count too) and devices, against the build's limits.
+  const pools = usb.pools || {};
+  // Hubs are always polled; a device only costs bus time while a peer uses it.
+  const note = (over, text) => tree.appendChild(el("li", "tdeep " + (over ? "warnText" : "muted"), text));
+  if (pools.hubs) note(hubs.length > ADVISE_HUBS, hubs.length + " of " + pools.hubs.max + " hubs in use: more than " + ADVISE_HUBS + " may impact performance");
+  if (pools.devices) {
+    const here = e.devices.filter((d) => d.present), used = here.filter((d) => d.inUse).length;
+    note(used > ADVISE_DEVICES, here.length + " of " + pools.devices.max + " devices plugged in, " + used + " in use: more than " + ADVISE_DEVICES + " in use may impact performance");
+  }
   // Devices seen before and unplugged now: below, with their settings.
   gone.textContent = "";
   const off = e.devices.filter((d) => !d.present);

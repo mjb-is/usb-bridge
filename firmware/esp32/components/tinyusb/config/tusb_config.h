@@ -21,18 +21,21 @@
 #define CFG_TUH_ENUMERATION_BUFSIZE 2048
 
 // Hubs: the board's own hub, a hub on it, and a dock on that (docks often
-// hold two hubs inside), with room to spare.
-#define CFG_TUH_HUB 6
-#define CFG_TUH_DEVICE_MAX 20
+// hold two hubs inside), with room to spare: up to 10 hubs (a stress test
+// had 7, one of them inside a headset) and 24 devices. Each address costs
+// about 350 bytes of internal RAM in TinyUSB's device table. More than 5
+// hubs works but is not advised (see the README).
+#define CFG_TUH_HUB 10
+#define CFG_TUH_DEVICE_MAX 24
 #define CFG_TUH_ENDPOINT_MAX 16
 // Endpoints the DWC2 driver keeps open at once, for all devices together:
 // each device and hub has its control endpoint, each hub its status
 // endpoint, and each attached device all of its endpoints. The default 16
 // ran out with five hubs and six devices (a dock on a hub), and the next
 // device then failed at address 0. Hardware channels are separate.
-// Room for 20 devices with about 4 endpoints each attached, plus 6 hubs'
-// control and status endpoints: 20 * 5 + 6 * 2 = 112.
-#define CFG_TUH_DWC2_ENDPOINT_MAX 112
+// Room for 24 devices with about 4 endpoints each attached, plus 10 hubs'
+// control and status endpoints: 24 * 5 + 10 * 2 = 140.
+#define CFG_TUH_DWC2_ENDPOINT_MAX 140
 
 // Control transfers waiting while another is on the bus (TinyUSB runs one
 // at a time for all devices): room for the hub driver's own requests; the

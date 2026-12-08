@@ -132,7 +132,7 @@ static uint8_t *out_reserve(ub_session_t *s, size_t n)
         while (cap < s->out_len + n) {
             cap *= 2;
         }
-        uint8_t *p = realloc(s->out, cap);
+        uint8_t *p = ub_list_realloc(s->out, cap); // PSRAM when there is some
         if (p == NULL) {
             return NULL;
         }

@@ -55,6 +55,7 @@ typedef struct {
 
 // A USB hub and its ports, for the page's tree.
 #define UBWEB_HUB_PORTS 7
+#define UBWEB_MAX_HUBS 10
 typedef struct {
     char busid[32];       // "1-1", "1-1.3", ...
     uint16_t vid, pid;
