@@ -48,7 +48,9 @@ header .sub { color: var(--band-muted); font-size: 13px; }
 header .actions { flex: none; display: flex; gap: 6px; }
 header .actions button { background: transparent; color: var(--band-text); border-color: var(--band-muted); min-height: 34px; padding: 0 10px; font-size: 13px; }
 #themeBtn .ico { display: inline-block; width: 1.1em; text-align: center; margin-right: 4px; }
-.pill { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 5px 12px 5px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; color: #fff; background: rgba(255, 255, 255, .1); border: 1px solid var(--s-unpaired); }
+.pills { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 10px; }
+.pill .pv { font-weight: 400; font-size: 13px; color: var(--band-muted); overflow-wrap: anywhere; }
+.pill { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; padding: 5px 12px 5px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; color: #fff; background: rgba(255, 255, 255, .1); border: 1px solid var(--s-unpaired); }
 .pill .dot { background: var(--s-unpaired); }
 .pill.ready { border-color: var(--s-ready); } .pill.ready .dot { background: var(--s-ready); }
 .pill.attached { border-color: var(--s-attached); } .pill.attached .dot { background: var(--s-attached); }
@@ -129,7 +131,7 @@ progress { width: 100%; }
         <button id="logout" class="hidden">Log out</button>
       </div>
     </div>
-    <div class="pill" id="state"><span class="dot"></span><span id="stateText">...</span></div>
+    <div class="pills" id="pills" role="status" aria-live="polite"><div class="pill"><span class="dot"></span><span>...</span></div></div>
   </div>
 </header>
 <div class="toast hidden" id="toast" role="status"></div>
@@ -505,7 +507,25 @@ $("pwBanner").onclick = (ev) => {
   setTimeout(() => { $("pwCard").scrollIntoView({ block: "start" }); $("cOld").focus(); }, 0);
 };
 
-function setState(cls, text) { $("state").className = "pill " + cls; $("stateText").textContent = text; }
+// The header pills: each {cls, text, sub, title}; a dot and words, so the
+// colour is never the only cue. cls: ready, attached, connecting, error,
+// setup, or "" (grey).
+function setPills(list) {
+  const box = $("pills"), sig = JSON.stringify(list);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.textContent = "";
+  for (const p of list) {
+    const d = document.createElement("div");
+    d.className = "pill" + (p.cls ? " " + p.cls : "");
+    if (p.title) d.title = p.title;
+    const dot = document.createElement("span"); dot.className = "dot"; d.appendChild(dot);
+    const t = document.createElement("span"); t.textContent = p.text; d.appendChild(t);
+    if (p.sub) { const s = document.createElement("span"); s.className = "pv"; s.textContent = p.sub; d.appendChild(s); }
+    box.appendChild(d);
+  }
+}
+function setState(cls, text) { setPills([{ cls, text }]); }
 
 // Paired nodes, one row each, with Forget when logged in.
 function renderPeers(ulId, noneId, msgId) {
@@ -737,16 +757,41 @@ function render() {
   const failing = ov.peers.filter((p) => p.failing), waiting = ov.peers.filter((p) => !p.connected && !p.failing);
   const users = ov.peers.filter((p) => p.using).map((p) => p.name);
   const names = ov.peers.length === 1 ? peer.name : ov.peers.length + " nodes";
-  // The active network decides (the cable or Wi-Fi); Wi-Fi's own state only
-  // shows here when nothing carries traffic.
   const online = !!net.active || w.connected;
-  if (!online && w.apActive) setState("setup", "Setup network on");
-  else if (!online) setState("connecting", net.mode === "wired" ? "Waiting for the cable" : w.configured ? "Connecting to Wi-Fi" : "No network");
-  else if (!peer) setState("unpaired", "Not paired");
-  else if (e.inUse) setState("attached", (e.inUse > 1 ? e.inUse + " devices in use by " : "In use by ") + users.join(", "));
-  else if (failing.length) setState("error", "Cannot reach " + failing.map((p) => p.name).join(", "));
-  else if (waiting.length) setState("connecting", "Connecting to " + waiting.map((p) => p.name).join(", "));
-  else setState("ready", "Paired with " + names + ", ready");
+  // One pill per thing that applies to this board: the cable, Wi-Fi, the
+  // setup network, then the paired nodes.
+  const pills = [];
+  if (net.board && net.board !== "none") {
+    const es = net.ethState || "off";
+    if (net.mode === "wifi") pills.push({ cls: "", text: "Wired: off", title: "Network is set to Wi-Fi" });
+    else if (net.ethUp) pills.push({ cls: "ready", text: "Wired", sub: net.ethIp, title: "Wired, address " + net.ethIp });
+    else if (net.ethPresent) pills.push({ cls: "connecting", text: "Wired: disconnected", title: es });
+    else if (es === "off" || es.startsWith("left off")) pills.push({ cls: "", text: "Wired: off", title: es });
+    else pills.push({ cls: "error", text: "Wired: not present", title: es });
+  }
+  if (w.configured || net.mode !== "wired") {
+    if (net.mode === "wired") pills.push({ cls: "", text: "Wi-Fi: off", title: "Network is set to Wired" });
+    else if (!w.configured) pills.push({ cls: "", text: "Wi-Fi: not set up", title: "No Wi-Fi network stored" });
+    else if (w.connected) pills.push({ cls: "ready", text: "Wi-Fi", sub: w.ssid, title: w.ssid + ", " + w.rssi + " dBm, address " + w.ip });
+    else if (w.standby) pills.push({ cls: "", text: "Wi-Fi: standby", title: "The cable is in use; Wi-Fi joins " + w.ssid + " when the cable goes" });
+    else if (w.failedJoins >= 3) pills.push({ cls: "error", text: "Wi-Fi: disconnected", title: "Cannot join " + w.ssid + ", still trying" });
+    else pills.push({ cls: "connecting", text: "Wi-Fi: connecting", title: "Joining " + w.ssid });
+  }
+  if (w.apActive) {
+    pills.push(w.apOpen
+      ? { cls: "error", text: "Setup network open", sub: w.apSSID, title: w.apSSID + " has no password for now" }
+      : { cls: "connecting", text: "Setup network", sub: w.apSSID, title: w.apSSID + " (WPA2)" });
+  }
+  // Paired nodes: the worst problem, and how many more there are.
+  const more = failing.length + waiting.length - 1;
+  const plus = more > 0 ? " +" + more : "";
+  const all = failing.map((p) => "Cannot reach " + p.name).concat(waiting.map((p) => "Connecting to " + p.name)).join("\n");
+  if (!peer) pills.push({ cls: "", text: "Not paired" });
+  else if (e.inUse) pills.push({ cls: "attached", text: (e.inUse > 1 ? e.inUse + " devices in use by " : "In use by ") + users.join(", ") });
+  else if (failing.length) pills.push({ cls: "error", text: "Cannot reach " + failing[0].name + plus, title: all });
+  else if (waiting.length) pills.push({ cls: "connecting", text: "Connecting to " + waiting[0].name + plus, title: all });
+  else pills.push({ cls: "ready", text: "Paired with " + names + ", ready" });
+  setPills(pills);
 
   // Joining a network: logged in while no network carries traffic.
   const needWifi = e.authed && !online;

@@ -295,6 +295,7 @@ void wifi_status(ubweb_wifi_t *o)
     o->sta_configured = sta_configured;
     o->sta_connected = sta_up;
     o->sta_standby = sta_paused && !sta_up;
+    o->sta_fails = sta_paused ? 0 : fails;
     snprintf(o->sta_ssid, sizeof(o->sta_ssid), "%s", sta_ssid);
     snprintf(o->ip, sizeof(o->ip), "%s", ip_str);
     snprintf(o->ap_ssid, sizeof(o->ap_ssid), "%s", ap_ssid);

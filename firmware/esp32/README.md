@@ -519,6 +519,14 @@ first pairing; the code is erased after one try) or in menuconfig.
 
 ## The web page
 
+Under the name, a row of pills shows only what applies to the board, each
+with a dot and words: Wired (connected with its address, disconnected, not
+present, or off), Wi-Fi (connected, connecting, standby while the cable is
+in use, disconnected after failed joins, not set up, or off), the setup
+network while it is up (open in red), and the paired nodes (ready, in use,
+or the worst problem with a count of the others, such as "Cannot reach
+lab940 +1").
+
 The page has tabs (the URL hash keeps the tab across refresh and back):
 **Status** (readable without logging in: name, address, Wi-Fi network and
 signal, firmware and slot, key and certificate, the setup network, the

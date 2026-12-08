@@ -35,6 +35,9 @@ All notable changes are recorded here. The format follows
 - ESP32 firmware: on Auto with the cable in use, Wi-Fi shows as "standby
   (cable in use)" (new `wifi.standby` in `GetOverview`) instead of
   "connecting", and the page's state badge follows the network in use.
+- ESP32 firmware: the page header's single state badge is now a row of
+  pills: Wired, Wi-Fi, the setup network and the paired nodes, each shown
+  only when it applies (new `wifi.failedJoins` in `GetOverview`).
 
 ### Security
 - ESP32 firmware: a pairing code is only ever shown behind a login, on any
