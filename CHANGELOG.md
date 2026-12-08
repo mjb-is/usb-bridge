@@ -38,6 +38,11 @@ All notable changes are recorded here. The format follows
 - ESP32 firmware: the page header's single state badge is now a row of
   pills: Wired, Wi-Fi, the setup network and the paired nodes, each shown
   only when it applies (new `wifi.failedJoins` in `GetOverview`).
+- ESP32 firmware page: a save that restarts the device shows a "Restarting"
+  overlay, waits for the device and reloads the page; it says when the
+  device comes back at another address and where to find it, and after 90
+  seconds what to try. Questions use the page's own dialog instead of the
+  browser's.
 
 ### Security
 - ESP32 firmware: a pairing code is only ever shown behind a login, on any

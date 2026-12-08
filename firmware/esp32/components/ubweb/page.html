@@ -115,6 +115,23 @@ label.check input { width: auto; flex: none; }
 .row2 label { display: block; margin: 0 0 4px; }
 .hidden, .offtab { display: none !important; }
 progress { width: 100%; }
+/* Our own dialogs: the confirm modal and the restart overlay. */
+.back { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(8, 12, 20, .55); }
+.dlg { width: 100%; max-width: 440px; max-height: calc(100vh - 32px); overflow-y: auto; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 20px; box-shadow: 0 10px 30px rgba(0, 0, 0, .3); }
+.dlg:focus { outline: none; }
+.dlg h2 { margin: 0 0 8px; font-size: 18px; font-weight: 650; }
+.dlg p { margin: 0 0 10px; overflow-wrap: anywhere; }
+.dlg .acts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 16px; }
+.dlg .acts button { flex: 0 1 auto; }
+button.danger.solid { background: var(--bad); color: #fff; }
+.spin { width: 28px; height: 28px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: spin 1s linear infinite; margin-bottom: 12px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+.dlg .bar { height: 4px; border-radius: 2px; background: var(--chip); overflow: hidden; margin: 6px 0 10px; }
+.dlg .bar > div { height: 100%; width: 0; background: var(--accent); transition: width 1s linear; }
+.dlg .where { padding: 9px 12px; border-radius: 8px; background: var(--warn-bg); border: 1px solid var(--warn); }
+.dlg .late { padding: 9px 12px; border-radius: 8px; background: var(--bad-bg); border: 1px solid var(--bad); }
+.dlg ul { margin: 0; padding-left: 20px; }
 </style>
 </head>
 <body>
@@ -135,6 +152,24 @@ progress { width: 100%; }
   </div>
 </header>
 <div class="toast hidden" id="toast" role="status"></div>
+<div class="back hidden" id="askBack">
+  <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="askTitle" aria-describedby="askText">
+    <h2 id="askTitle"></h2>
+    <p id="askText"></p>
+    <div class="acts"><button type="button" id="askNo">Cancel</button><button type="button" class="primary" id="askYes">OK</button></div>
+  </div>
+</div>
+<div class="back hidden" id="rsBack">
+  <div class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="rsTitle" aria-live="polite" tabindex="-1">
+    <div class="spin" id="rsSpin" aria-hidden="true"></div>
+    <h2 id="rsTitle"></h2>
+    <div class="bar" id="rsBar"><div id="rsFill"></div></div>
+    <p id="rsText"></p>
+    <p class="where hidden" id="rsWhere"></p>
+    <div class="late hidden" id="rsLate"></div>
+    <div class="acts hidden" id="rsActs"><button type="button" id="rsClose">Close</button><button type="button" class="primary" id="rsRetry">Keep waiting</button></div>
+  </div>
+</div>
 <nav>
   <div class="bar">
     <div class="tabs" role="tablist">
@@ -545,8 +580,8 @@ function renderPeers(ulId, noneId, msgId) {
       const acts = add("div", "acts", "");
       const b = document.createElement("button");
       b.className = "danger"; b.textContent = "Forget";
-      b.onclick = () => {
-        if (!confirm("Forget " + p.name + "? It can no longer use this device's USB devices until it pairs again.")) return;
+      b.onclick = async () => {
+        if (!(await ask({ title: "Forget " + p.name + "?", text: p.name + " can no longer use this device's USB devices until it pairs again.", ok: "Forget", danger: true }))) return;
         call("Unpair", p.name).then(() => { msg(msgId, "Forgot " + p.name + ".", "good"); refresh(); }).catch((err) => msg(msgId, err, "err"));
       };
       acts.appendChild(b);
@@ -865,9 +900,116 @@ function scan(sel, btn, out) {
   }).catch((e) => msg(out, e, "err")).finally(() => busy(btn, false));
 }
 
-function restarting(out, text) {
+// ---- our own confirm: ask({title, text, ok, danger}) resolves true or false ----
+let askDone = null;
+function ask(o) {
+  return new Promise((resolve) => {
+    const from = document.activeElement;
+    $("askTitle").textContent = o.title;
+    $("askText").textContent = o.text || "";
+    $("askYes").textContent = o.ok || "OK";
+    $("askYes").className = o.danger ? "danger solid" : "primary";
+    show("askBack", true);
+    askDone = (v) => {
+      show("askBack", false);
+      askDone = null;
+      if (from && from.focus) from.focus();
+      resolve(v);
+    };
+    $("askYes").focus();
+  });
+}
+$("askYes").onclick = () => askDone && askDone(true);
+$("askNo").onclick = () => askDone && askDone(false);
+$("askBack").onclick = (ev) => { if (ev.target === $("askBack") && askDone) askDone(false); };
+document.addEventListener("keydown", (ev) => {
+  if (!askDone) return;
+  if (ev.key === "Escape") { ev.preventDefault(); askDone(false); }
+  else if (ev.key === "Enter") { ev.preventDefault(); askDone(document.activeElement !== $("askNo")); }
+  else if (ev.key === "Tab") { ev.preventDefault(); (document.activeElement === $("askYes") ? $("askNo") : $("askYes")).focus(); }
+});
+
+// ---- restart overlay ----
+// restarting(out, text, opt): the board restarts, or with opt.restart false
+// only the page's server reloads. Asks every 2 s, each try cut off after
+// 2.5 s, until the board answers, then reloads the page; after 90 s it says
+// the board is not back yet and what to try. opt.where: the board comes back
+// somewhere else (another network or address), and where to look for it.
+const rs = { run: 0, t0: 0, limit: 90, restart: true };
+function mdnsHost() {
+  const m = ov && ov.esp && ov.esp.mdnsName;
+  return m ? (m.endsWith(".local") ? m : m + ".local") : "";
+}
+function lookFor() {
+  const h = mdnsHost(), name = (ov && ov.name) || "usb-bridge";
+  return (h ? "open https://" + h + "/ or " : "") + "look in your router's list of devices for " + name + ".";
+}
+function probe(ms) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+  return fetch("api/GetOverview", { method: "POST", cache: "no-store", signal: c.signal,
+    headers: { "Content-Type": "application/json", "X-Requested-With": "usbbridge" }, body: "[]" })
+    .then((r) => r.json()).then((j) => j.result).finally(() => clearTimeout(t));
+}
+function restarting(out, text, opt = {}) {
   msg(out, text, "info");
-  setTimeout(() => { const t = setInterval(() => refresh().then(() => { if (ov) clearInterval(t); }), 3000); }, 4000);
+  rs.restart = opt.restart !== false;
+  rs.t0 = Date.now(); rs.limit = 90;
+  $("rsTitle").textContent = rs.restart ? "Restarting " + ((ov && ov.name) || "the device") + "..." : "Reloading the page...";
+  $("rsText").textContent = text;
+  $("rsWhere").textContent = opt.where || "";
+  show("rsWhere", !!opt.where);
+  rsWaiting();
+  show("rsBack", true);
+  $("rsBack").firstElementChild.focus();
+  rsTick(++rs.run);
+}
+function rsWaiting() {
+  show("rsLate", false); show("rsActs", false); show("rsSpin", true); show("rsBar", true);
+}
+function rsTick(run) {
+  if (run !== rs.run) return;
+  const s = (Date.now() - rs.t0) / 1000;
+  $("rsFill").style.width = Math.min(100, (100 * s) / rs.limit) + "%";
+  if (s > rs.limit) return rsLate();
+  if (s < 4) return setTimeout(() => rsTick(run), 1000);
+  probe(2500).then((o) => {
+    if (run !== rs.run) return;
+    // Back: after a restart the board's uptime is shorter than the time since the save.
+    if (o && o.esp && (!rs.restart || o.esp.uptime < s + 2)) {
+      $("rsTitle").textContent = "Back. Reloading the page...";
+      show("rsSpin", false);
+      setTimeout(() => location.reload(), 800);
+    } else setTimeout(() => rsTick(run), 2000);
+  }).catch(() => setTimeout(() => rsTick(run), 2000));
+}
+function rsLate() {
+  show("rsSpin", false); show("rsBar", false);
+  $("rsTitle").textContent = "Not back yet";
+  const box = $("rsLate");
+  box.textContent = "";
+  const p = document.createElement("p");
+  p.textContent = "No answer here after " + Math.round((Date.now() - rs.t0) / 1000) + " seconds. Things to try:";
+  box.appendChild(p);
+  const ul = document.createElement("ul");
+  const tips = [
+    "Wait a little and press Keep waiting: a firmware update or a new network can take longer.",
+    "If it may be on another network or address now: " + lookFor(),
+    "Look at the light: blue blinking means its setup network is on; join it and the page opens.",
+    "If the light is off or stays red, unplug the power for a few seconds and plug it in again.",
+  ];
+  for (const t of tips) { const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); }
+  box.appendChild(ul);
+  show("rsLate", true); show("rsActs", true);
+  $("rsRetry").focus();
+}
+$("rsRetry").onclick = () => { rs.limit = (Date.now() - rs.t0) / 1000 + 90; rsWaiting(); rsTick(++rs.run); };
+$("rsClose").onclick = () => { rs.run++; show("rsBack", false); refresh(); };
+// Where the board will be after a network change, compared with now.
+function netAfter(mode, board) {
+  const net = (ov && ov.esp.net) || {};
+  if (mode === "wifi" || board === "none") return "wifi";
+  if (mode === "wired") return "wired";
+  return net.ethUp || net.ethLink ? "wired" : "wifi";
 }
 
 $("sScan").onclick = () => scan("sNet", "sScan", "sMsg");
@@ -878,7 +1020,8 @@ $("sSave").onclick = () => {
   busy("sSave", true); msg("sMsg", "Saving...");
   call("Setup", ssid, ssid ? $("sWpass").value : "", "", $("sName").value.trim()).then((r) => {
     $("sWpass").value = "";
-    if (r.restart) restarting("sMsg", ssid ? "Saved. The device restarts and joins " + ssid + ". Connect back to that network and open this device's address there (your router lists it as " + ($("sName").value.trim() || ov.name) + ")." : "Saved. Restarting...");
+    if (r.restart) restarting("sMsg", ssid ? "Saved. The device restarts and joins " + ssid + "." : "Saved. The device restarts.",
+      ssid ? { where: "It comes back on " + ssid + ", not on this setup network. Connect your phone or computer to " + ssid + ", then " + lookFor() } : {});
     else { msg("sMsg", "Saved.", "good"); refresh(); }
   }).catch((e) => msg("sMsg", e, "err")).finally(() => busy("sSave", false));
 };
@@ -914,14 +1057,20 @@ $("bGo").onclick = () => {
 
 $("nGo").onclick = () => {
   const n = $("nName").value.trim();
-  call("SetName", n).then(() => restarting("nMsg", "Renamed to " + n + ". Restarting...")).catch((e) => msg("nMsg", e, "err"));
+  call("SetName", n).then(() => restarting("nMsg", "Renamed to " + n + ". The device restarts with its new name.")).catch((e) => msg("nMsg", e, "err"));
 };
-$("wGo").onclick = () => {
+$("wGo").onclick = async () => {
   const ssid = netValue("wNet");
   if (!ssid) return msg("wMsg", "Pick a network.", "err");
-  if (!confirm("Switch to " + ssid + " and restart? If it cannot join, the device opens its setup network again.")) return;
-  call("SetWifi", ssid, $("wPass").value).then(() => { $("wPass").value = ""; restarting("wMsg", "Saved. Restarting on " + ssid + "..."); })
-    .catch((e) => msg("wMsg", e, "err"));
+  if (!(await ask({ title: "Switch Wi-Fi to " + ssid + "?", text: "The device restarts and joins " + ssid + ". If it cannot join, it opens its setup network again.", ok: "Switch and restart" }))) return;
+  const net = ov.esp.net || {}, w = ov.esp.wifi;
+  // On Wi-Fi now and moving to another network: it comes back elsewhere.
+  const moving = net.active !== "wired" && ssid !== w.ssid;
+  call("SetWifi", ssid, $("wPass").value).then(() => {
+    $("wPass").value = "";
+    restarting("wMsg", "Saved. The device restarts and joins " + ssid + ".",
+      moving ? { where: "It comes back on " + ssid + ", probably at another address. If that is another network, connect to it first, then " + lookFor() } : {});
+  }).catch((e) => msg("wMsg", e, "err"));
 };
 const BOARD_PINS = {
   "waveshare-s3-eth": "SCLK 13, MOSI 11, MISO 12, CS 14, INT 10, RST 9 (as Waveshare documents the board).",
@@ -952,19 +1101,24 @@ $("mqGo").onclick = () => {
     .then(() => { $("mqPass").value = ""; $("mqCa").value = ""; $("mqCard").dataset.filled = ""; msg("mqMsg", "Saved. The result shows under Now.", "good"); refresh(); })
     .catch((err) => msg("mqMsg", err, "err"));
 };
-$("nNetGo").onclick = () => {
+$("nNetGo").onclick = async () => {
   const m = document.querySelector("input[name=nMode]:checked");
   const mode = m ? m.value : "auto", board = $("nBoard").value;
-  if (!confirm("Save the network settings and restart?")) return;
+  const now = (ov.esp.net || {}).active, after = netAfter(mode, board);
+  const label = { wired: "the cable", wifi: "Wi-Fi" };
+  const moving = !!now && now !== after;
+  if (!(await ask({ title: "Save the network settings?", ok: "Save and restart",
+    text: "The device restarts to use them." + (moving ? " It then uses " + label[after] + " instead of " + label[now] + ", so it comes back at another address." : "") }))) return;
   call("SetNetwork", mode, board, board === "custom" ? $("nPins").value.replace(/\s/g, "") : "")
-    .then(() => restarting("nNetMsg", "Saved. Restarting..."))
+    .then(() => restarting("nNetMsg", "Saved. The device restarts with the new network settings.",
+      moving ? { where: "It comes back on " + label[after] + ", at another address, so this page cannot follow it. " + (after === "wired" ? "Check the cable is plugged in, then " : "") + lookFor() } : {}))
     .catch((e) => msg("nNetMsg", e, "err"));
 };
-$("usbGo").onclick = () => {
+$("usbGo").onclick = async () => {
   const s = document.querySelector("input[name=usbSpeed]:checked");
   if (!s) return msg("usbMsg", "Pick a speed.", "err");
-  if (!confirm("Save the USB speed and restart? Attached devices are let go.")) return;
-  call("SetUsbSpeed", s.value).then(() => restarting("usbMsg", "Saved. Restarting...")).catch((e) => msg("usbMsg", e, "err"));
+  if (!(await ask({ title: "Save the USB speed?", text: "The device restarts, and attached devices are let go for a few seconds.", ok: "Save and restart" }))) return;
+  call("SetUsbSpeed", s.value).then(() => restarting("usbMsg", "Saved. The device restarts at the new USB speed.")).catch((e) => msg("usbMsg", e, "err"));
 };
 $("cGo").onclick = () => {
   call("SetPassword", $("cOld").value, $("cNew").value).then(() => { $("cOld").value = $("cNew").value = ""; msg("cMsg", "Password changed.", "good"); refresh(); })
@@ -974,12 +1128,12 @@ $("wcGo").onclick = () => {
   busy("wcGo", true); msg("wcMsg", "Checking...");
   call("SetWebCert", $("wcCert").value.trim() + "\n", $("wcKey").value.trim() + "\n").then((c) => {
     $("wcKey").value = "";
-    restarting("wcMsg", "Certificate for " + c.subject + " from " + c.issuer + ", valid until " + c.expires + ". The page switches to it in a moment: reload it.");
+    restarting("wcMsg", "Certificate for " + c.subject + " from " + c.issuer + ", valid until " + c.expires + ". The page switches to it now; the device does not restart.", { restart: false });
   }).catch((err) => msg("wcMsg", err, "err")).finally(() => busy("wcGo", false));
 };
-$("wcClear").onclick = () => {
-  if (!confirm("Go back to the self-signed certificate? Browsers will warn again.")) return;
-  call("ClearWebCert").then(() => restarting("wcMsg", "Back to the self-signed certificate in a moment: reload the page.")).catch((err) => msg("wcMsg", err, "err"));
+$("wcClear").onclick = async () => {
+  if (!(await ask({ title: "Go back to the self-signed certificate?", text: "Browsers will warn about the page again.", ok: "Remove my certificate", danger: true }))) return;
+  call("ClearWebCert").then(() => restarting("wcMsg", "The page switches back to the self-signed certificate now; the device does not restart. Your browser may warn again.", { restart: false })).catch((err) => msg("wcMsg", err, "err"));
 };
 $("tGo").onclick = () => {
   const n = Number($("tCount").value);
@@ -994,9 +1148,9 @@ $("apShow").onclick = () => {
 $("apGo").onclick = () => {
   call("SetupMode").then(() => { msg("apMsg", "Setup network " + ov.esp.wifi.apSSID + " is on.", "good"); refresh(); }).catch((e) => msg("apMsg", e, "err"));
 };
-$("rGo").onclick = () => {
-  if (!confirm("Restart the device? The attached device drops for a few seconds.")) return;
-  call("Reboot").then(() => restarting("rMsg", "Restarting...")).catch((e) => msg("rMsg", e, "err"));
+$("rGo").onclick = async () => {
+  if (!(await ask({ title: "Restart the device?", text: "Attached devices drop for a few seconds.", ok: "Restart" }))) return;
+  call("Reboot").then(() => restarting("rMsg", "The device restarts. Attached devices come back by themselves.")).catch((e) => msg("rMsg", e, "err"));
 };
 $("fGo").onclick = () => {
   const f = $("fFile").files[0];
@@ -1012,15 +1166,15 @@ $("fGo").onclick = () => {
     let j = {};
     try { j = JSON.parse(x.responseText); } catch (e) { j = { error: "unexpected answer" }; }
     if ("error" in j) { show("fProg", false); msg("fMsg", j.error, "err"); }
-    else restarting("fMsg", "Written to " + j.result + ". Restarting into the new firmware...");
+    else restarting("fMsg", "Written to " + j.result + ". The device restarts into the new firmware.");
   };
   x.onerror = () => { busy("fGo", false); show("fProg", false); msg("fMsg", "The upload failed.", "err"); };
   x.send(f);
 };
-$("cpGo").onclick = () => {
+$("cpGo").onclick = async () => {
   const f = $("cpFile").files[0];
   if (!f) return msg("cpMsg", "Choose the co-processor firmware file first.", "err");
-  if (!confirm("Update the Wi-Fi co-processor and restart? Do not power off until the page is back.")) return;
+  if (!(await ask({ title: "Update the Wi-Fi co-processor?", text: "The device restarts afterwards. Do not power it off until this page is back.", ok: "Update and restart", danger: true }))) return;
   const x = new XMLHttpRequest();
   x.open("POST", "api/coproc-ota");
   x.setRequestHeader("X-Requested-With", "usbbridge");
@@ -1032,7 +1186,7 @@ $("cpGo").onclick = () => {
     let j = {};
     try { j = JSON.parse(x.responseText); } catch (e) { j = { error: "unexpected answer" }; }
     if ("error" in j) { show("cpProg", false); msg("cpMsg", j.error, "err"); }
-    else restarting("cpMsg", "Sent to the co-processor. Restarting...");
+    else restarting("cpMsg", "Sent to the co-processor. The device restarts.");
   };
   x.onerror = () => { busy("cpGo", false); show("cpProg", false); msg("cpMsg", "The upload failed.", "err"); };
   x.send(f);

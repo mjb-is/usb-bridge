@@ -527,6 +527,13 @@ network while it is up (open in red), and the paired nodes (ready, in use,
 or the worst problem with a count of the others, such as "Cannot reach
 lab940 +1").
 
+A save that restarts the device (network, Wi-Fi, name, USB speed, firmware,
+Restart) covers the page with "Restarting", asks the device every 2 seconds
+until it answers, then reloads the page. When the device comes back on
+another network or address, the overlay says so and points to its mDNS name
+or the router; after 90 seconds without an answer it lists what to try. A
+new web certificate reloads only the page, not the device.
+
 The page has tabs (the URL hash keeps the tab across refresh and back):
 **Status** (readable without logging in: name, address, Wi-Fi network and
 signal, firmware and slot, key and certificate, the setup network, the
