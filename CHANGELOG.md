@@ -60,6 +60,11 @@ All notable changes are recorded here. The format follows
   power.
 
 ### Fixed
+- ESP32 firmware: Wi-Fi that joined an access point which never handed
+  out an address stayed there for good (no disconnect, so no new join).
+  After 20 seconds without an address it now leaves and joins another
+  access point of the same network, avoiding the silent one for 10
+  minutes. Found on a mesh node that answered no DHCP.
 - ESP32-P4 (Mixed): a hub or device past TinyUSB's limits no longer stops
   every later device from being set up, and hubs that refuse a hub
   descriptor request without its type (the VIA hub in a USB-C dock) now

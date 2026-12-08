@@ -81,6 +81,15 @@ menu "usb-bridge"
             work too. Chosen with Settings, USB speed, "Mixed" (NVS
             usb_speed "mixed"); the ESP-IDF backend stays the other choice.
 
+    config UB_WIFI_TEST_IGNORE_IP_TIMES
+        int "Test only: ignore the first Wi-Fi addresses (DHCP)"
+        default 0
+        help
+            For testing the no-address watchdog: the first this many
+            addresses the station gets are ignored, as if DHCP never
+            answered, so the station leaves after 20 s and joins again,
+            preferring another access point. Leave 0.
+
     config UB_USB_TEST_REFUSE_ID
         string "Test only: refuse the first setups of this device (vvvv:pppp)"
         depends on UB_USB_TINYUSB

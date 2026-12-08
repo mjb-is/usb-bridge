@@ -699,7 +699,9 @@ function render() {
     (e.resetReason === "power on" || e.resetReason === "brownout" ? " (if nobody unplugged it or pressed RST, a USB device may have drawn too much power: use a powered hub or dock)" : "");
   $("dSlot").textContent =e.partition ? (e.firmwareState === "checking" ? e.partition + ", new: checking it works" : e.partition) : "";
   $("dWifi").textContent = !w.configured ? "not set up" : w.connected ? w.ssid
-    : w.standby ? "standby (cable in use), " + w.ssid : "connecting to " + (w.ssid || "the stored network");
+    : w.standby ? "standby (cable in use), " + w.ssid
+    : w.noAddress ? w.ssid + ": joined " + w.bssid + " on channel " + w.lastChannel + " but got no address, retrying"
+    : "connecting to " + (w.ssid || "the stored network") + (w.bssid ? " (last tried " + w.bssid + ", channel " + w.lastChannel + ")" : "");
   $("dSig").textContent = w.connected ? w.rssi + " dBm, " + signal(w.rssi) : "";
   const net = e.net || {};
   $("dIp").textContent = [net.ethUp ? net.ethIp + " (wired)" : "", w.ip ? w.ip + (net.ethUp ? " (Wi-Fi)" : "") : ""].filter(Boolean).join(", ") || "-";
@@ -866,6 +868,7 @@ function render() {
     else if (!w.configured) pills.push({ cls: "", text: "Wi-Fi: not set up", title: "No Wi-Fi network stored" });
     else if (w.connected) pills.push({ cls: "ready", text: "Wi-Fi", sub: w.ssid, title: w.ssid + ", " + w.rssi + " dBm, address " + w.ip });
     else if (w.standby) pills.push({ cls: "", text: "Wi-Fi: standby", title: "The cable is in use; Wi-Fi joins " + w.ssid + " when the cable goes" });
+    else if (w.noAddress) pills.push({ cls: "connecting", text: "Wi-Fi: no address, retrying", title: "Joined " + w.ssid + " but got no address; trying again" });
     else if (w.failedJoins >= 3) pills.push({ cls: "error", text: "Wi-Fi: disconnected", title: "Cannot join " + w.ssid + ", still trying" });
     else pills.push({ cls: "connecting", text: "Wi-Fi: connecting", title: "Joining " + w.ssid });
   }

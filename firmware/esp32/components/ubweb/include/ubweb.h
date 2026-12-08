@@ -28,6 +28,10 @@ typedef struct {
     int sta_connected;   // with an address
     int sta_standby;     // Auto with the cable up: stays off its network on purpose
     int sta_fails;       // failed joins in a row (0 once joined)
+    int sta_no_address;  // the last join gave no address (DHCP): retrying
+    int sta_no_address_count; // times that happened since the start
+    char sta_bssid[18];  // the access point last joined, "" before any
+    int sta_last_channel;
     char sta_ssid[33];
     int rssi;
     int channel;

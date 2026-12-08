@@ -4,6 +4,7 @@
 // password derived from the node key (serial console at start, Settings on
 // the page); after the 10 second BOOT hold it is open for 10 minutes.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app.h"
@@ -35,6 +36,31 @@ static volatile int ap_on, ap_is_open;
 static int64_t ap_until, window_until, open_until;
 static esp_timer_handle_t retry_timer;
 static int fails;
+
+// Joined but no address. A join can succeed while DHCP never answers (seen
+// on one node of a mesh); there is no disconnect then, so nothing would ever
+// join again. After NOADDR_S the station leaves; the next join prefers
+// another access point of the same network, avoiding that one for
+// AVOID_S (it is used still when it is the only one heard).
+#define NOADDR_S 20
+#define AVOID_S 600
+static volatile int assoc;          // joined (associated), address or not
+static int64_t assoc_at;
+static uint8_t last_bssid[6];
+static int last_chan;
+static int noaddr_count;            // times the watchdog left for want of an address
+static volatile int noaddr_retrying; // the last join gave no address, retrying
+#define AVOID_N 4 // access points remembered as giving no address
+static struct {
+    uint8_t bssid[6];
+    int64_t until;
+} avoid[AVOID_N];
+static int bssid_locked;            // the station config names one access point
+// Joins run from the main loop (wifi_tick): the retry timer only asks.
+static volatile int join_wanted, scan_for_join, scan_done;
+#if CONFIG_UB_WIFI_TEST_IGNORE_IP_TIMES > 0
+static int test_ignored;
+#endif
 // Wi-Fi started: before that the status asks the driver nothing (on the
 // ESP32-P4 each call would go to a co-processor whose link is not up yet).
 static volatile int started;
@@ -74,7 +100,7 @@ static int ap_clients(void)
 #endif
 }
 
-static void retry_cb(void *arg) { esp_wifi_connect(); }
+static void retry_cb(void *arg) { join_wanted = 1; }
 
 static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -82,11 +108,26 @@ static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (sta_configured) {
             esp_wifi_connect();
         }
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        wifi_event_sta_connected_t *c = data;
+        memcpy(last_bssid, c->bssid, 6);
+        last_chan = c->channel;
+        assoc_at = now_s();
+        assoc = 1;
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        if (scan_for_join) {
+            scan_done = 1;
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        assoc = 0;
         sta_up = 0;
         ip_str[0] = 0;
         xEventGroupClearBits(events, GOT_IP);
         if (sta_configured && !sta_paused) {
+            wifi_event_sta_disconnected_t *d = data;
+            if (fails == 0 || fails % 10 == 9) {
+                ESP_LOGI(TAG, "Wi-Fi %s: not joined (reason %d), trying again", sta_ssid, d ? d->reason : 0);
+            }
             // Trying to join scans every channel, which upsets phones on the
             // setup access point: slow down while someone uses it.
             int nb = (int)(sizeof(backoff_s) / sizeof(backoff_s[0]));
@@ -97,6 +138,14 @@ static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = data;
+#if CONFIG_UB_WIFI_TEST_IGNORE_IP_TIMES > 0
+        if (test_ignored < CONFIG_UB_WIFI_TEST_IGNORE_IP_TIMES) {
+            test_ignored++;
+            ESP_LOGW(TAG, "Wi-Fi test: ignoring address %d of %d", test_ignored, CONFIG_UB_WIFI_TEST_IGNORE_IP_TIMES);
+            return;
+        }
+#endif
+        noaddr_retrying = 0;
         snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&e->ip_info.ip));
         ESP_LOGI(TAG, "Wi-Fi up, address %s", ip_str);
         esp_wifi_set_ps(WIFI_PS_NONE); // again after every join: modem sleep adds tens of ms per round trip
@@ -141,6 +190,7 @@ void wifi_init(const char *hostname, const char *ssid, const char *pass, const c
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, handler, NULL));
+    // (WIFI_EVENT_STA_CONNECTED and _SCAN_DONE come with ESP_EVENT_ANY_ID above.)
     esp_timer_create_args_t ta = {.callback = retry_cb, .name = "wifiretry"};
     ESP_ERROR_CHECK(esp_timer_create(&ta, &retry_timer));
 
@@ -252,8 +302,145 @@ void wifi_setup_open(int seconds)
     wifi_setup_window(seconds);
 }
 
+// The station config names one access point (b), or any of the network (NULL).
+static void lock_bssid(const uint8_t *b)
+{
+    if (b == NULL && !bssid_locked) {
+        return;
+    }
+    wifi_config_t wc;
+    if (esp_wifi_get_config(WIFI_IF_STA, &wc) == ESP_OK) {
+        wc.sta.bssid_set = b != NULL;
+        if (b) {
+            memcpy(wc.sta.bssid, b, 6);
+        }
+        esp_wifi_set_config(WIFI_IF_STA, &wc);
+        bssid_locked = b != NULL;
+    }
+    memset(&wc, 0, sizeof(wc));
+}
+
+static int64_t scan_started;
+
+static int avoided(const uint8_t *b)
+{
+    for (int i = 0; i < AVOID_N; i++) {
+        if (now_s() < avoid[i].until && memcmp(avoid[i].bssid, b, 6) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int avoiding_any(void)
+{
+    for (int i = 0; i < AVOID_N; i++) {
+        if (now_s() < avoid[i].until) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Notes an access point that gave no address (the oldest note makes room).
+static void avoid_add(const uint8_t *b)
+{
+    int slot = -1;
+    for (int i = 0; i < AVOID_N && slot < 0; i++) {
+        if (memcmp(avoid[i].bssid, b, 6) == 0) {
+            slot = i;
+        }
+    }
+    if (slot < 0) {
+        slot = 0;
+        for (int i = 1; i < AVOID_N; i++) {
+            if (avoid[i].until < avoid[slot].until) {
+                slot = i;
+            }
+        }
+    }
+    memcpy(avoid[slot].bssid, b, 6);
+    avoid[slot].until = now_s() + AVOID_S;
+}
+
+// A join (from the main loop): while an access point is being avoided, first
+// look for another one of the network.
+static void join_now(void)
+{
+    if (!sta_configured || sta_paused) {
+        return;
+    }
+    if (avoiding_any()) {
+        wifi_scan_config_t sc = {.ssid = (uint8_t *)sta_ssid, .show_hidden = false};
+        scan_for_join = 1;
+        scan_done = 0;
+        scan_started = now_s();
+        if (esp_wifi_scan_start(&sc, false) == ESP_OK) {
+            return; // scan_pick goes on
+        }
+        scan_for_join = 0;
+    }
+    lock_bssid(NULL);
+    esp_wifi_connect();
+}
+
+// The scan for a join is done: the strongest access point of the network
+// not avoided, or any of them if only avoided ones are heard.
+static void scan_pick(int timed_out)
+{
+    scan_for_join = 0;
+    scan_done = 0;
+    uint16_t n = 20;
+    wifi_ap_record_t *r = timed_out ? NULL : calloc(n, sizeof(*r));
+    int best = -1, same = 0;
+    if (r != NULL && esp_wifi_scan_get_ap_records(&n, r) == ESP_OK) {
+        for (int i = 0; i < n; i++) {
+            if (strcmp((const char *)r[i].ssid, sta_ssid) != 0) {
+                continue;
+            }
+            if (avoided(r[i].bssid)) {
+                same = 1;
+            } else if (best < 0 || r[i].rssi > r[best].rssi) {
+                best = i;
+            }
+        }
+    }
+    if (best >= 0) {
+        const uint8_t *b = r[best].bssid;
+        ESP_LOGI(TAG, "Wi-Fi %s: joining another access point, %02x:%02x:%02x:%02x:%02x:%02x on channel %d (%d dBm)",
+                 sta_ssid, b[0], b[1], b[2], b[3], b[4], b[5], r[best].primary, r[best].rssi);
+        lock_bssid(b);
+    } else {
+        ESP_LOGI(TAG, "Wi-Fi %s: %s: trying it again", sta_ssid,
+                 same ? "only access points that gave no address are heard" : "no other access point heard");
+        lock_bssid(NULL);
+    }
+    free(r);
+    esp_wifi_connect();
+}
+
 void wifi_tick(void)
 {
+    // Joined but no address after NOADDR_S: leave, and the next join avoids
+    // that access point for a while.
+    if (assoc && !sta_up && !sta_paused && sta_configured && now_s() - assoc_at >= NOADDR_S) {
+        assoc = 0;
+        noaddr_count++;
+        noaddr_retrying = 1;
+        avoid_add(last_bssid);
+        const uint8_t *b = last_bssid;
+        ESP_LOGW(TAG, "Wi-Fi: joined %s on %02x:%02x:%02x:%02x:%02x:%02x channel %d but got no address in %d s: "
+                      "trying again",
+                 sta_ssid, b[0], b[1], b[2], b[3], b[4], b[5], last_chan, NOADDR_S);
+        esp_wifi_disconnect(); // the disconnect event starts the retry
+    }
+    if (join_wanted) {
+        join_wanted = 0;
+        join_now();
+    }
+    if (scan_for_join && (scan_done || now_s() - scan_started >= 10)) {
+        scan_pick(!scan_done);
+    }
 #if RADIO_CACHE
     // The radio's figures, every 5 s (every second while the setup network
     // is on, for its clients).
@@ -296,6 +483,14 @@ void wifi_status(ubweb_wifi_t *o)
     o->sta_connected = sta_up;
     o->sta_standby = sta_paused && !sta_up;
     o->sta_fails = sta_paused ? 0 : fails;
+    o->sta_no_address = noaddr_retrying && !sta_up && !sta_paused;
+    o->sta_no_address_count = noaddr_count;
+    if (last_chan) {
+        const uint8_t *b = last_bssid;
+        snprintf(o->sta_bssid, sizeof(o->sta_bssid), "%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4],
+                 b[5]);
+        o->sta_last_channel = last_chan;
+    }
     snprintf(o->sta_ssid, sizeof(o->sta_ssid), "%s", sta_ssid);
     snprintf(o->ip, sizeof(o->ip), "%s", ip_str);
     snprintf(o->ap_ssid, sizeof(o->ap_ssid), "%s", ap_ssid);

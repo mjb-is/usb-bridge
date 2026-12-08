@@ -526,6 +526,16 @@ It goes again once the device is on a network and nobody uses the setup
 network. The setup network always uses its WPA2 password; the only way to
 an open setup network is the button (below).
 
+Wi-Fi keeps trying for as long as it is not on its network, also while the
+setup network is up (every 30 seconds while someone is joined to it). A
+join where the access point never hands out an address (DHCP) counts as
+failed after 20 seconds: the log says which access point and channel, the
+device leaves it, and the next join takes the strongest other access point
+of the same network, avoiding up to four that gave no address for 10
+minutes (or using them still when nothing else is heard). The Wi-Fi pill
+says "no address, retrying"; `GetOverview` has `wifi.noAddress`,
+`noAddressCount`, `failedJoins`, `bssid` and `lastChannel`.
+
 To start again from the setup network with the default page password (for
 example a moved board or a forgotten password), hold BOOT for 10 seconds.
 On the ESP32-P4 board: press RST, release it, then immediately press and

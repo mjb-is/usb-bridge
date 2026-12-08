@@ -610,6 +610,10 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     cJSON_AddBoolToObject(wi, "connected", w.sta_connected);
     cJSON_AddBoolToObject(wi, "standby", w.sta_standby);
     cJSON_AddNumberToObject(wi, "failedJoins", w.sta_fails);
+    cJSON_AddBoolToObject(wi, "noAddress", w.sta_no_address);
+    cJSON_AddNumberToObject(wi, "noAddressCount", w.sta_no_address_count);
+    cJSON_AddStringToObject(wi, "bssid", w.sta_bssid);
+    cJSON_AddNumberToObject(wi, "lastChannel", w.sta_last_channel);
     cJSON_AddStringToObject(wi, "ssid", w.sta_ssid);
     cJSON_AddNumberToObject(wi, "rssi", w.rssi);
     cJSON_AddNumberToObject(wi, "channel", w.channel);
