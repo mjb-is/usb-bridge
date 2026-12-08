@@ -33,6 +33,13 @@ All notable changes are recorded here. The format follows
   any network while running (before: only in Wired mode). It always has its
   WPA2 password; only the 10 second BOOT hold opens it.
 
+### Security
+- ESP32 firmware: a pairing code is only ever shown behind a login, on any
+  network and in any mode. Button setup mode no longer shows the code to
+  devices on the setup network without a login, and `PairCode` needs a
+  login there too. Status says "Log in with the page password to pair. A
+  new board uses admin." instead, the same words whatever the password is.
+
 ## [0.2.1] - 2026-12-05
 
 ### Fixed

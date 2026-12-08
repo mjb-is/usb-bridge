@@ -527,8 +527,8 @@ keys and connection state; logged in also Forget and "Who may use it"),
 **Pairing** (the paired nodes, and pairing both ways), **Settings** (rename,
 Wi-Fi, the setup network and its password, test devices, page password) and
 **Firmware** (update, restart). Logged out there are Status and **Log in**;
-during button setup mode the pairing code shows on Status to devices on the
-setup network. The header button cycles the theme (Auto follows the
+during button setup mode Status says to log in to pair (a pairing code is
+only ever shown after a login). The header button cycles the theme (Auto follows the
 system, Light, Dark); the choice is kept per browser.
 
 The API follows the Go node's web page (`internal/ui/web.go`): `POST
@@ -546,10 +546,11 @@ names)` and `SetSerial(key, on, line)` (both refused while the password is
 `admin`), `SetWebCert(cert, key)`,
 `ClearWebCert`, and `POST api/ota` with
 the raw image. All but `GetOverview`, `GetLocal`, `Login` and `Logout` need
-a login (`PairCode` also works for setup network clients during button
-setup mode). `GetOverview` tells a logged in user `esp.defaultPassword` and
-`esp.setupPassword`; everyone gets `esp.https`, `esp.certSHA256`,
-`esp.testDevices` and the internal heap figures.
+a login, `PairCode` included. A pairing code is only ever shown behind a
+login: `GetOverview` gives `esp.pairCode` to a logged in user only, on every
+network and in every mode, button setup mode included. `GetOverview` tells
+a logged in user `esp.defaultPassword` and `esp.setupPassword`; everyone gets `esp.https`, `esp.certSHA256`, `esp.testDevices` and the
+internal heap figures.
 
 ## Security
 
@@ -560,10 +561,13 @@ HTTPS; 24 hours idle); 5 wrong passwords block logins for a minute. While
 the password is `admin`, the page refuses to pair (both ways: `Pair` and
 `PairCode`) with "change the page password from admin first", and shows a
 banner. Pairings made before keep working, so a device that was paired
-under the default password goes on sharing. Two routes that need someone at
-the device still pair with the default password: the code shown during
-button setup mode on the setup network, and the `pair_addr`/`pair_code`
-presets written with the firmware. Changing who may use a device
+under the default password goes on sharing. A pairing code is never shown
+without a login, on any network or in any mode. During button setup mode
+the Status page tells anyone not logged in "Log in with the page password
+to pair. A new board uses admin.", the same words whatever the password is,
+so it says nothing about the password's state. Someone at the device who logs in that way can pair with the default
+password during button setup mode. The `pair_addr`/`pair_code` presets
+written with the firmware pair with the default password too. Changing who may use a device
 (`SetAccess`) is refused with the default password too.
 
 ### HTTPS
@@ -645,8 +649,8 @@ name too.
 | red, fast blink | cannot reach a paired node, or no USB backend |
 
 Hold BOOT for 3 seconds (light turns blue): setup mode for 10 minutes, the
-setup network plus a fresh pairing code that the page shows to devices on
-the setup network without a login (they are next to the device). Hold for
+setup network plus a fresh pairing code that the page shows only after a
+login (the Status page says to log in to pair). Hold for
 10 seconds (light turns white): the page password also goes back to the
 default, `admin`, the setup network is open (no password) for those 10
 minutes, and from the next start the network is Wi-Fi with no Ethernet

@@ -179,12 +179,8 @@ progress { width: 100%; }
 </section>
 
 <section class="card hidden" id="codeAtDevice" data-tab="status">
-  <h2>Pairing code</h2>
-  <p class="hint">On the other usb-bridge node run the command below. The code is valid for <span id="adLeft"></span>, once.</p>
-  <div class="codebox">
-    <div class="code" id="adCode"></div>
-    <div class="cmd"><span class="mono" id="adCmd"></span><button data-copy="adCmd">Copy</button></div>
-  </div>
+  <h2>Pairing</h2>
+  <p id="adLogin"></p>
 </section>
 
 <div class="two" data-tab="status">
@@ -341,7 +337,7 @@ progress { width: 100%; }
 
 <section class="card hidden authOnly" data-tab="settings">
   <h2>Setup network</h2>
-  <p class="hint">Same as holding the BOOT button for 3 seconds: a phone can then join <span id="apName">the setup network</span> and see this page and a pairing code.</p>
+  <p class="hint">Same as holding the BOOT button for 3 seconds: a phone can then join <span id="apName">the setup network</span> and see this page, and see a pairing code after a login.</p>
   <dl class="grid" style="margin-top:10px">
     <dt>Network</dt><dd id="apName2"></dd>
     <dt>Password</dt><dd><span class="mono" id="apPass">hidden</span> <button id="apShow" type="button" style="min-height:30px;padding:0 10px;font-size:13px">Show</button></dd>
@@ -774,12 +770,12 @@ function render() {
   }
   document.querySelectorAll(".authOnly").forEach((el) => show(el, e.authed));
 
-  show("codeAtDevice", !e.authed && !!e.pairCode);
-  if (e.pairCode) {
-    $("adCode").textContent = e.pairCode.code;
-    $("adCmd").textContent = pairCmd(e.pairCode.code);
-    $("adLeft").textContent = mins(e.pairCode.validSeconds);
-    if (e.authed) showCode(e.pairCode);
+  // Button setup mode: the code is only ever shown after a login.
+  show("codeAtDevice", !e.authed && e.setupWindow > 0);
+  // The same words whatever the password is, so they say nothing about it.
+  $("adLogin").textContent = "Log in with the page password to pair. A new board uses admin.";
+  if (e.pairCode && e.authed) {
+    showCode(e.pairCode);
   } else if (e.authed) {
     show("bShow", false);
   }

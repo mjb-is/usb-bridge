@@ -625,9 +625,9 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
         }
     }
     cJSON_AddStringToObject(rv, "lastError", lerr);
-    // The active pairing code: for a logged in user, or for someone at the
-    // device (on its access point) during button setup mode.
-    if (st.code_valid_s > 0 && (authed || (w.setup_window_s > 0 && via_ap(r)))) {
+    // The active pairing code: only ever for a logged in user, on any
+    // network and in any mode, button setup mode included.
+    if (st.code_valid_s > 0 && authed) {
         cJSON *pc = cJSON_AddObjectToObject(e, "pairCode");
         cJSON_AddStringToObject(pc, "code", st.code);
         cJSON_AddNumberToObject(pc, "validSeconds", st.code_valid_s);
@@ -669,7 +669,7 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
 
 // ---- API methods ----
 
-enum { OPEN, AUTH, AUTH_OR_AT_DEVICE };
+enum { OPEN, AUTH };
 
 static const char *arg_str(cJSON *args, int i)
 {
@@ -828,6 +828,8 @@ static esp_err_t m_set_password(httpd_req_t *r, cJSON *args)
 }
 
 // Someone at the device: on the setup network during button setup mode.
+// It only lets a logged in user make a code while the page password is
+// still the default; it never stands in for the login.
 static int at_device(httpd_req_t *r)
 {
     ubweb_wifi_t w = {0};
@@ -1290,7 +1292,7 @@ static const method_t methods[] = {
     {"Logout", 0, OPEN, m_logout},
     {"Setup", 4, AUTH, m_setup},
     {"SetPassword", 2, AUTH, m_set_password},
-    {"PairCode", 0, AUTH_OR_AT_DEVICE, m_pair_code},
+    {"PairCode", 0, AUTH, m_pair_code},
     {"Pair", 3, AUTH, m_pair},
     {"Unpair", 1, AUTH, m_unpair},
     {"SetAccess", 3, AUTH, m_set_access},
@@ -1321,7 +1323,6 @@ static int allowed(httpd_req_t *r, int access)
     switch (access) {
     case OPEN: return 1;
     case AUTH: return is_authed(r);
-    case AUTH_OR_AT_DEVICE: return is_authed(r) || at_device(r);
     }
     return 0;
 }

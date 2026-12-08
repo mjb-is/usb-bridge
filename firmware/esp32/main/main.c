@@ -230,8 +230,8 @@ static led_state_t led_state(void)
     return worst;
 }
 
-// Setup mode: the setup network for 10 minutes, and a pairing code that the
-// page shows to devices on that network.
+// Setup mode: the setup network for 10 minutes, and a fresh pairing code
+// that the page shows only after a login.
 static void setup_mode(void)
 {
     wifi_setup_window(600);
