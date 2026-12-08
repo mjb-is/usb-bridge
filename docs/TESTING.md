@@ -84,9 +84,46 @@ Unit and in-process tests cover:
 | Windows ARM64 build (no ARM64 hardware) | n/a | built only, not run: `usbbridge.exe` and the desktop app are PE machine 0xAA64 with the icon and manifest resource; the MSI is platform Arm64 with ARM64 custom action DLLs (WixCA_A64, WixFirewallCA_A64); the setup program carries the Arm64 MSI, usbipd-win_5.3.0_arm64.msi (Arm64) and USBip-0.9.8.1-arm64.exe, hashes matching the pinned digests; refuses x64 Windows |
 | usbip-win2 inside an MSI (first design) | n/a | fails: its vc_redist gets 1618 (another installation in progress) and devnode.exe cannot start without VCRUNTIME140_1.dll; hence the setup program |
 | Fedora 44 | n/a | usbip modules are in `kernel-modules-extra`, not installed by default; not tested further |
+| ESP32-P4 (Waveshare ESP32-P4-WIFI6-DEV-KIT, jumper on DEVICE), USB speed Mixed (TinyUSB), Ethernet, a Go daemon on Debian 13 (reverse connect) | real Sonoff ZBDongle-P, USB 2 thumb drive, CSR Bluetooth dongle | thumb drive at 480M read only: 300 MiB at 2.2 MB/s; Bluetooth adapter came up as hci0 and an inquiry found 2 devices (interrupt endpoint through the hub's split transactions); serial mode over `rfc2217://`: 50/50 Z-Stack requests, 10/10 reopens; all three at once; 5/5 restarts |
+| ESP32-P4 hub stress test (the setup below), devices plugged in with none attached | 7 hubs, 16 devices | all listed and set up, no port "not set up"; device table 16 of 28, endpoint slots 30 of 140, host channels at most 1 of 16 busy |
+| same, Sonoff Z-Stack SYS_PING over USB/IP from the Debian node, 300 per step | Sonoff plus 0, 3 and 7 other devices attached | median 6.1 ms in every step; p95 7.0, 7.1 and 7.7 ms; worst 7.6, 8.5 and 9.8 ms; no errors. With 4 attached and the thumb drive being read (100 MB at 1.8 MB/s): median 9.1 ms, p95 13.5 ms, worst 55 ms, no errors |
+| same, hot plug | a second device into a dock hub that already has one; unplug and replug on the board hub; a powered USB-C dock on a plain hub | all picked up; before the 0.3.0 fixes the 14th device waited until another was unplugged (device table leak and an 8 device list cap) |
+| same, limits | an 8th hub inside a Poly BT700 | with 6 hubs allowed it showed "too many devices or hubs" and nothing else was affected; with 10 allowed it is set up |
+| same, two identical serial-less devices | two CSR dongles 0a12:0001 | each gets its own key (`0a12:0001@busid`); both attached at once from the Debian node as two Bluetooth controllers |
 
-Not yet tested on hardware: the ESP32 with real USB sticks (Zigbee, 433 MHz,
-Z-Wave, Bluetooth, storage), the ESP32 wired network with a real W5500 module,
+### ESP32-P4 hub stress setup
+
+Used for the stress rows above (8 December 2026). Board hub = the board's
+CH334F (1a86:8091). Bus ids as listed by the board.
+
+| Bus id | Device | Speed |
+|---|---|---|
+| 1-1 | Board hub, CH334F 1a86:8091 | 480M |
+| 1-1.1 | CSR Bluetooth dongle 0a12:0001 | 12M |
+| 1-1.2 | General UDisk thumb drive | 480M |
+| 1-1.3 | Plain 4 port hub, Genesys 05e3:0610 | 480M |
+| 1-1.3.1 | FITFORT USB-C dock (own power supply), first hub 14cd:8601 (Super Top) | 480M |
+| 1-1.3.1.1 | Dock billboard, VIA 2109:0102 (not shared) | 480M |
+| 1-1.3.1.2 | Dock second hub, VIA 2109:2817 | 480M |
+| 1-1.3.1.2.x | MOSART 2.4G receiver, Sonoff ZBDongle-P, Realtek 8153 network adapter, SanDisk MobileMate Micro card reader | 12M, 12M, 480M, 480M |
+| 1-1.3.1.3 | Dock third hub 14cd:8601 (Super Top) | 480M |
+| 1-1.3.1.3.x | Second CSR Bluetooth dongle, ASMedia AS2235 USB to SATA (DOM) | 12M, 480M |
+| 1-1.3.1.3.y | Extra 5 port USB-C hub, VIA: Yealink CP700, 2.4G mouse, ASIX AX88179A network adapter, VIA PD3.0 controller (not shared) | 480M, 12M, 480M, 480M |
+| 1-1.3.2 | Poly Savi 8200 base | 12M |
+| 1-1.3.3 | TP-Link Realtek 802.11ac Wi-Fi adapter | 480M |
+| 1-1.3.4 | Plantronics hub (CSR 0a12:4010) inside a Poly BT700, with the BT700 047f:02e9 behind it | 12M |
+| 1-1.3.x | Logitech receiver 046d:c548 | 12M |
+
+Positions changed during the test; the counts (7 hubs, 16 devices, 4 hubs in
+the longest chain below the board hub) are what matter. Found and fixed with
+this setup: TinyUSB stopping all setup when a hub or address limit was hit
+(hathach/tinyusb #2177, #2212), TinyUSB's hub descriptor request refused by
+the VIA 2109:2817 hub, our device table leak, the 8 device list cap, the 5
+session limit, and internal RAM per attached device.
+
+Not yet tested on hardware: the ESP32-S3 with real USB sticks (the ESP32-P4
+rows above cover real Zigbee, Bluetooth and storage; 433 MHz and Z-Wave are
+untested on either), the ESP32-S3 wired network with a real W5500 module,
 Windows on ARM64, and the Home Assistant app with a real Zigbee coordinator in
 Zigbee2MQTT or ZHA.
 
