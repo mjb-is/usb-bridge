@@ -124,22 +124,25 @@ What differs from the S3 boards:
 
   The hub's fourth port goes only to two test pads (TP1, TP2) on the board.
   Which of the two J8 sockets is which is not marked; try a stick in each.
-* USB speed: ESP-IDF cannot reach full or low speed devices behind a high
-  speed hub (it has no transaction translator), and most sticks are full
-  speed. So the port runs at full speed by default and the hub with it:
-  every full speed stick works, and a USB 2 drive runs at full speed too.
-  Settings, USB speed, High speed makes high speed devices behind the hub
-  run at 480 Mbit/s, and the full speed ones are then not seen (the page
-  says so). With the jumper on HOST and nothing but one device in the
+* USB speed, Full and High (ESP-IDF's USB host): ESP-IDF cannot reach
+  full or low speed devices behind a high speed hub (it has no transaction
+  translator), and most sticks are full speed. Full speed runs the port,
+  and the hub with it, at full speed: every full speed stick works, and a
+  USB 2 drive runs at full speed too. High speed makes high speed devices
+  behind the hub run at 480 Mbit/s, and the full speed ones are then not
+  seen (the page says so). With the jumper on HOST and nothing but one device in the
   direct socket, high speed suits a drive.
-* USB speed, Mixed (experimental): a second USB host stack, TinyUSB
-  (vendored in `components/tinyusb`, see its `VENDORED.md`), which does
-  the split transactions ESP-IDF cannot. The hub runs at high speed and
-  every device at its own speed behind it: a drive at 480 Mbit/s next to
-  full speed sticks. It is built in (menuconfig `UB_USB_TINYUSB`) but not
-  the default yet (`UB_USB_MIXED_DEFAULT`); Full speed with ESP-IDF stays
-  the default and the fallback. Isochronous devices (audio, webcams) work
-  on neither.
+* USB speed, Mixed (the default for new boards): a second USB host stack,
+  TinyUSB (vendored in `components/tinyusb`, see its `VENDORED.md`), which
+  does the split transactions ESP-IDF cannot. The hub runs at high speed
+  and every device at its own speed behind it: a drive at 480 Mbit/s next
+  to full speed sticks. Full speed and High speed (above, ESP-IDF) stay as
+  the fallbacks under Settings, USB speed; a board keeps the speed it has
+  stored. Menuconfig: `UB_USB_TINYUSB`, `UB_USB_MIXED_DEFAULT`.
+  Isochronous devices (audio, webcams) work on none of them. Tested on the
+  board in Mixed: the Sonoff, the drive at 480 Mbit/s (2.2 MB/s read over
+  the cable) and the Bluetooth dongle, alone and all at once, USB/IP and
+  serial mode, 5 of 5 restarts.
 * 16 USB host channels instead of 8, so several devices at once.
 * Wi-Fi comes from the ESP32-C6 over SDIO (esp_hosted 2.13.1 and
   esp_wifi_remote; the page and the setup network work as on the S3). The

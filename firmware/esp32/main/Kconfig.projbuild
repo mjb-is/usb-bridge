@@ -84,7 +84,11 @@ menu "usb-bridge"
     config UB_USB_MIXED_DEFAULT
         bool "Use the TinyUSB backend (USB speed: mixed) by default"
         depends on UB_USB_TINYUSB
-        default n
+        default y
+        help
+            New boards start with USB speed "mixed": the hub at high speed and
+            every device at its own speed. A board that has a USB speed
+            stored keeps it (Settings, USB speed).
 
     config UB_USB_HIGH_SPEED_DEFAULT
         bool "USB port at high speed by default (ESP32-P4)"
