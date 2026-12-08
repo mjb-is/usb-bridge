@@ -733,6 +733,12 @@ function devDetail(d, e) {
   box.appendChild(el("div", "", devOwnName(d) || devName(d)));
   box.appendChild(el("div", "mono muted", [d.busid, vidpid(d), d.class && d.class !== "-" ? d.class + ", " + d.speed : ""].filter(Boolean).join("  ")));
   box.appendChild(el("div", "mono muted", d.key));
+  // Two of the same model without a serial number share a key.
+  const twins = d.present ? e.devices.filter((x) => x.present && x.key === d.key).length : 0;
+  if (twins > 1) {
+    box.appendChild(el("div", "muted", "Same model as " + (twins - 1) + " other plugged in device" + (twins > 2 ? "s" : "") +
+      ", and no serial number: they are told apart by socket (bus id " + d.busid + "). Attach it by bus id; who may use it and the serial mode are shared between them."));
+  }
   if (d.inUse) box.appendChild(el("div", "", "In use by " + (d.inUseBy || "a paired node") + (d.how ? " (" + d.how + ")" : "")));
   if (d.unavailable) box.appendChild(el("div", "muted", (bb ? "Not shared: " : "Unavailable: ") + d.unavailable));
   if (d.mode === "serial") box.appendChild(el("div", "muted", "Shared as a serial port" + (d.serialKind ? " (" + d.serialKind + ")" : "") + ", plain data at " + d.line));
@@ -1160,8 +1166,17 @@ function render() {
   }
 }
 
+// The firmware build this page came with: another one now (an update while
+// the tab stayed open) reloads the page, so it never shows an old page.
+let pageBuild = null;
 function refresh() {
-  return call("GetOverview").then((o) => { ov = o; render(); }).catch(() => setState("error", "No answer from the device"));
+  return call("GetOverview").then((o) => {
+    const b = o && o.esp && o.esp.build;
+    if (b && pageBuild && b !== pageBuild && $("rsBack").classList.contains("hidden")) { location.reload(); return; }
+    if (b && !pageBuild) pageBuild = b;
+    ov = o;
+    render();
+  }).catch(() => setState("error", "No answer from the device"));
 }
 
 function fillNets(sel, nets, current) {

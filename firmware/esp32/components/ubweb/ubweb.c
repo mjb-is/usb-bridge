@@ -854,6 +854,16 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     cJSON_AddStringToObject(e, "resetReason", rr >= 0 && rr < (int)(sizeof(reasons) / sizeof(reasons[0])) ? reasons[rr] : "other");
     const esp_partition_t *run = esp_ota_get_running_partition();
     cJSON_AddStringToObject(e, "partition", run ? run->label : "");
+    // Which firmware build serves this: the page reloads itself when it
+    // changes (an open tab after an update would show the old page).
+    {
+        const esp_app_desc_t *ad = esp_app_get_description();
+        char b[17];
+        for (int i = 0; i < 8; i++) {
+            snprintf(b + 2 * i, 3, "%02x", ad->app_elf_sha256[i]);
+        }
+        cJSON_AddStringToObject(e, "build", b);
+    }
     esp_ota_img_states_t os;
     const char *state = "";
     if (run && esp_ota_get_state_partition(run, &os) == ESP_OK) {

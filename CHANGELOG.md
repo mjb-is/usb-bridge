@@ -77,6 +77,11 @@ All notable changes are recorded here. The format follows
   other setup and every plug and unplug) restarts the USB stack after
   30 s, and the watchdog no longer switches off a port in the middle of
   its setup.
+- ESP32 firmware page: an open page reloads itself when the device runs
+  another firmware build (`esp.build`), so a tab left open over an update
+  never shows the old page. Two plugged in devices of the same model
+  without a serial number get a note that they are told apart by socket
+  and attached by bus id.
 - ESP32 firmware: after a start from power on or a power dip, the log and
   the Status card ("Started") say a USB device may have drawn too much
   power.
