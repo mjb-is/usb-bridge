@@ -59,8 +59,10 @@ typedef struct {
     char busid[32];       // "1-1", "1-1.3", ...
     uint16_t vid, pid;
     uint8_t ports;
+    int speed;            // its link: 1 low, 2 full, 3 high (as ub_usb_device_t), 0 unknown
     const char *power;    // how its ports are switched, "" when not known
     const char *problem[UBWEB_HUB_PORTS + 1]; // [1..ports]: what is wrong there, "" or NULL when nothing
+    uint16_t status[UBWEB_HUB_PORTS + 1];     // [1..ports]: the hub's last port status word, for the detail
 } ubweb_hub_t;
 
 typedef struct {
@@ -98,6 +100,8 @@ typedef struct {
     int (*usb_tt_refused)(void);
     // The hubs and their ports, for the page's tree (TinyUSB backend), or NULL.
     int (*usb_hubs)(ubweb_hub_t *out, int max);
+    // How full the USB pools are, as name/used/max triples, or NULL.
+    int (*usb_pools)(const char **name, int *used, int *max, int n);
     // The Wi-Fi co-processor (the ESP32-C6 on the ESP32-P4 board), or NULL:
     // its firmware version (shown on the page) and its firmware update
     // (POST api/coproc-ota with the image; the device restarts after it).

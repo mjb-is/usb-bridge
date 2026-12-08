@@ -2136,6 +2136,20 @@ static void enum_fail_port_disabled(tuh_xfer_t *xfer) {
 }
 #endif
 
+// Whether an enumeration is in progress, and on which hub port (hub_addr 0: the root port).
+bool tuh_enum_busy(uint8_t *hub_addr, uint8_t *hub_port) {
+  if (_usbh_data.enumerating_daddr == TUSB_INDEX_INVALID_8) {
+    return false;
+  }
+  if (hub_addr != NULL) {
+    *hub_addr = _usbh_data.dev0_bus.hub_addr;
+  }
+  if (hub_port != NULL) {
+    *hub_port = _usbh_data.dev0_bus.hub_port;
+  }
+  return true;
+}
+
 // A device that cannot be enumerated for lack of resources (no free address, configuration descriptor too long) is
 // left unconfigured. Its hub port is disabled so it neither keeps answering at address 0 or at an address given to the
 // next device, and the enumeration ends normally so the next port is served (#2177, #2212).

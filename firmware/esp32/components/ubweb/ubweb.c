@@ -416,10 +416,11 @@ static pthread_mutex_t seen_lock = PTHREAD_MUTEX_INITIALIZER;
 // restart. Written only when a name changes; names capped at 63 characters.
 #define KEY_DEV_NAMES "dev_names"
 #define PNAME_MAX 64
-static struct {
+typedef struct {
     char key[128];
     char name[PNAME_MAX];
-} pnames[UB_MAX_KNOWN];
+} pname_t;
+static pname_t *pnames; // UB_MAX_KNOWN of them, in PSRAM when there is some
 static int npnames, pnames_loaded;
 
 static int is_known(const char *key)
@@ -437,6 +438,10 @@ static void pnames_load(void) // with seen_lock held
 {
     if (pnames_loaded) {
         return;
+    }
+    pnames = ub_list_calloc(UB_MAX_KNOWN, sizeof(pname_t));
+    if (pnames == NULL) {
+        return; // tried again next time
     }
     pnames_loaded = 1;
     size_t len = 0;
@@ -461,6 +466,9 @@ static void pnames_load(void) // with seen_lock held
 static void pname_set(const char *key, const char *name)
 {
     pnames_load();
+    if (pnames == NULL) {
+        return;
+    }
     for (int i = 0; i < npnames; i++) {
         if (strcmp(pnames[i].key, key) == 0 && strncmp(pnames[i].name, name, PNAME_MAX - 1) == 0) {
             return; // unchanged: nothing to write
@@ -486,12 +494,17 @@ static void pname_set(const char *key, const char *name)
         }
     }
     npnames++;
-    static char buf[UB_MAX_KNOWN * (128 + PNAME_MAX + 2) + 1];
+    const size_t cap = UB_MAX_KNOWN * (128 + PNAME_MAX + 2) + 1;
+    char *buf = ub_list_calloc(1, cap);
+    if (buf == NULL) {
+        return;
+    }
     size_t o = 0;
     for (int i = 0; i < npnames; i++) {
-        o += (size_t)snprintf(buf + o, sizeof(buf) - o, "%s\t%s\n", pnames[i].key, pnames[i].name);
+        o += (size_t)snprintf(buf + o, cap - o, "%s\t%s\n", pnames[i].key, pnames[i].name);
     }
     nvs_put_blob(KEY_DEV_NAMES, buf, o);
+    free(buf);
 }
 
 static void seen_note(const char *key, const char *desc)
@@ -520,7 +533,7 @@ static void seen_name(const char *key, char *out, size_t cap)
     pthread_mutex_lock(&seen_lock);
     snprintf(out, cap, "unplugged");
     pnames_load();
-    for (int i = 0; i < npnames; i++) {
+    for (int i = 0; pnames != NULL && i < npnames; i++) {
         if (strcmp(pnames[i].key, key) == 0) {
             snprintf(out, cap, "%s", pnames[i].name);
         }
@@ -540,8 +553,8 @@ static cJSON *device_rows(const ub_node_status_t *st, int present_only)
 {
     ub_node_t *n = cfg.node;
     cJSON *a = cJSON_CreateArray();
-    ub_devinfo_t *devs = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
-    char(*gone)[128] = malloc(sizeof(char[128]) * UB_MAX_KNOWN);
+    ub_devinfo_t *devs = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(ub_devinfo_t));
+    char(*gone)[128] = ub_list_calloc(UB_MAX_KNOWN, sizeof(char[128]));
     if (devs == NULL || gone == NULL) {
         free(devs);
         free(gone);
@@ -860,6 +873,18 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
         cJSON_AddBoolToObject(ub, "mixed", cfg.usb_mixed);
         cJSON_AddNumberToObject(ub, "ttRefused", cfg.usb_tt_refused ? cfg.usb_tt_refused() : 0);
     }
+    if (cfg.usb_pools) {
+        // How full the USB host's pools are: {"name": {"used": n, "max": m}}.
+        const char *nm[8];
+        int used[8], mx[8];
+        int np = cfg.usb_pools(nm, used, mx, 8);
+        cJSON *po = cJSON_AddObjectToObject(ub, "pools");
+        for (int i = 0; i < np; i++) {
+            cJSON *x = cJSON_AddObjectToObject(po, nm[i]);
+            cJSON_AddNumberToObject(x, "used", used[i]);
+            cJSON_AddNumberToObject(x, "max", mx[i]);
+        }
+    }
     if (cfg.usb_hubs) {
         // The hubs, for the tree on Status: each port that is not fine says why.
         ubweb_hub_t hubs[8]; // about 1 KB of the server task's stack
@@ -872,7 +897,13 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
             cJSON_AddStringToObject(h, "busid", hubs[i].busid);
             cJSON_AddStringToObject(h, "id", id);
             cJSON_AddNumberToObject(h, "ports", hubs[i].ports);
+            cJSON_AddStringToObject(h, "speed", speed_text(hubs[i].speed));
             cJSON_AddStringToObject(h, "power", hubs[i].power ? hubs[i].power : "");
+            // Each port's status word: bit 0 connected, 1 enabled, 3 over-current, 8 powered.
+            cJSON *ps = cJSON_AddArrayToObject(h, "portStatus");
+            for (int p = 1; p <= UBWEB_HUB_PORTS && p <= hubs[i].ports; p++) {
+                cJSON_AddItemToArray(ps, cJSON_CreateNumber(hubs[i].status[p]));
+            }
             cJSON *pr = cJSON_AddArrayToObject(h, "problems");
             for (int p = 1; p <= UBWEB_HUB_PORTS && p <= hubs[i].ports; p++) {
                 if (hubs[i].problem[p] && hubs[i].problem[p][0]) {

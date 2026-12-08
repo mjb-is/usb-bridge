@@ -64,7 +64,17 @@ static const eth_board_t boards[] = {
 
 static esp_netif_t *eth_if;
 static esp_eth_handle_t eth_h;
+static esp_eth_phy_t *eth_phy;
 static volatile int eth_link, eth_up;
+// The link: when it was last down (or the PHY started), how often it went
+// down since the start, what it negotiated, and the recovery step reached
+// while it stays down (0 none, 1 autonegotiation restarted, 2 PHY reset).
+#define NO_LINK_S 20
+static int64_t eth_started_us;
+static volatile int64_t no_link_since_us; // for the recovery steps
+static volatile int64_t down_since_us;    // for the log
+static volatile int link_drops, recover_step;
+static char link_desc[24]; // "100M full duplex"
 static char eth_ip[16];
 static char eth_state[48] = "off";
 static char eth_label[48] = "";
@@ -172,25 +182,64 @@ int eth_check_pins(const char *s)
     return eth_parse_pins(s, p);
 }
 
+// What the link negotiated, for the log and the status (event task).
+static void log_link(void)
+{
+    eth_speed_t sp = ETH_SPEED_100M;
+    eth_duplex_t dx = ETH_DUPLEX_FULL;
+    bool an = false;
+    esp_eth_ioctl(eth_h, ETH_CMD_G_SPEED, &sp);
+    esp_eth_ioctl(eth_h, ETH_CMD_G_DUPLEX_MODE, &dx);
+    esp_eth_ioctl(eth_h, ETH_CMD_G_AUTONEGO, &an);
+    snprintf(link_desc, sizeof(link_desc), "%sM %s duplex", sp == ETH_SPEED_10M ? "10" : sp == ETH_SPEED_100M ? "100" : "1000",
+             dx == ETH_DUPLEX_FULL ? "full" : "half");
+    char partner[80] = "";
+#if CONFIG_IDF_TARGET_ESP32P4
+    // A standard MII PHY (the IP101): what the switch offered (ANLPAR).
+    uint32_t lpa = 0;
+    esp_eth_phy_reg_rw_data_t rd = {.reg_addr = 5, .reg_value_p = &lpa};
+    if (esp_eth_ioctl(eth_h, ETH_CMD_READ_PHY_REG, &rd) == ESP_OK) {
+        snprintf(partner, sizeof(partner), ", switch offers%s%s%s%s%s", lpa & 0x100 ? " 100 full" : "",
+                 lpa & 0x80 ? " 100 half" : "", lpa & 0x40 ? " 10 full" : "", lpa & 0x20 ? " 10 half" : "",
+                 lpa & 0x1e0 ? "" : " nothing (no autonegotiation)");
+    }
+#endif
+    int64_t now = esp_timer_get_time();
+    ESP_LOGI(TAG, "Ethernet: cable in, %s, autonegotiation %s%s; link after %.1f s down (%.1f s since the start)%s",
+             link_desc, an ? "on" : "off", partner, (double)(now - down_since_us) / 1e6,
+             (double)(now - eth_started_us) / 1e6, recover_step ? (recover_step == 1 ? ", after an autonegotiation restart" : ", after a PHY reset") : "");
+}
+
 static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == ETH_EVENT && id == ETHERNET_EVENT_CONNECTED) {
         eth_link = 1;
+        log_link();
+        recover_step = 0;
         set_state("cable in, waiting for an address");
-        ESP_LOGI(TAG, "Ethernet: cable in");
     } else if (base == ETH_EVENT && id == ETHERNET_EVENT_DISCONNECTED) {
+        if (eth_link) {
+            link_drops++;
+        }
         eth_link = 0;
         eth_up = 0;
+        no_link_since_us = down_since_us = esp_timer_get_time();
         set_ip("");
         set_state("no cable");
-        ESP_LOGI(TAG, "Ethernet: cable out");
+        ESP_LOGI(TAG, "Ethernet: cable out (%d since the start)", link_drops);
     } else if (base == IP_EVENT && id == IP_EVENT_ETH_GOT_IP) {
         ip_event_got_ip_t *e = data;
         char ip[16];
         snprintf(ip, sizeof(ip), IPSTR, IP2STR(&e->ip_info.ip));
         set_ip(ip);
         eth_up = 1;
-        set_state("connected");
+        char st[48];
+        if (link_drops) {
+            snprintf(st, sizeof(st), "connected, %s, %d drops", link_desc, link_drops);
+        } else {
+            snprintf(st, sizeof(st), "connected, %s", link_desc);
+        }
+        set_state(st);
         ESP_LOGI(TAG, "Ethernet up, address %s", ip);
     } else if (base == IP_EVENT && id == IP_EVENT_ETH_LOST_IP) {
         eth_up = 0;
@@ -325,6 +374,7 @@ int eth_start(const char *board, const char *custom, const char *hostname)
         esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, handler, NULL);
         esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP, handler, NULL);
         set_state("no cable"); // before the start: its events may follow at once
+        eth_started_us = no_link_since_us = down_since_us = esp_timer_get_time();
         ok = esp_eth_start(eth_h) == ESP_OK;
     }
     if (!ok) {
@@ -352,7 +402,61 @@ int eth_start(const char *board, const char *custom, const char *hostname)
     }
     ESP_LOGI(TAG, "Ethernet: %s found (%d ms), MAC %02x:%02x:%02x:%02x:%02x:%02x", chip, ms, mac_addr[0], mac_addr[1],
              mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
+    eth_phy = phy;
     return 0;
+}
+
+#if CONFIG_IDF_TARGET_ESP32P4 && CONFIG_UB_ETH_TEST_PHY_POWER_DOWN
+static int test_over; // the PHY reset has come: the test is over
+// Test only: the PHY held powered down (BMCR bit 11, every second until
+// the recovery's PHY reset), as a PHY that never links.
+static void test_power_down(void)
+{
+    uint32_t bmcr = 0;
+    esp_eth_phy_reg_rw_data_t rd = {.reg_addr = 0, .reg_value_p = &bmcr};
+    if (esp_eth_ioctl(eth_h, ETH_CMD_READ_PHY_REG, &rd) == ESP_OK && !(bmcr & (1u << 11))) {
+        bmcr |= 1u << 11;
+        esp_eth_ioctl(eth_h, ETH_CMD_WRITE_PHY_REG, &rd);
+        ESP_LOGW(TAG, "Ethernet test: PHY powered down");
+    }
+}
+#endif
+
+// From the main loop: no link for NO_LINK_S after the start or a drop.
+// First restart autonegotiation; if still nothing after as long again,
+// reset the PHY once. Logged either way; a cable that is simply not there
+// costs two log lines per drop.
+void eth_tick(void)
+{
+#if CONFIG_IDF_TARGET_ESP32P4 && CONFIG_UB_ETH_TEST_PHY_POWER_DOWN
+    if (eth_h != NULL && !test_over) {
+        test_power_down();
+    }
+#endif
+    if (eth_h == NULL || eth_phy == NULL || eth_link || recover_step >= 2) {
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    if (now - no_link_since_us < (int64_t)NO_LINK_S * 1000000) {
+        return;
+    }
+    no_link_since_us = now;
+    recover_step++;
+    if (recover_step == 1) {
+        bool st = false;
+        esp_err_t e = eth_phy->autonego_ctrl(eth_phy, ESP_ETH_PHY_AUTONEGO_RESTART, &st);
+        ESP_LOGI(TAG, "Ethernet: no link for %d s: restarting autonegotiation (%s)", NO_LINK_S, esp_err_to_name(e));
+    } else {
+        ESP_LOGW(TAG, "Ethernet: still no link: resetting the PHY");
+#if CONFIG_IDF_TARGET_ESP32P4 && CONFIG_UB_ETH_TEST_PHY_POWER_DOWN
+        test_over = 1;
+#endif
+        esp_eth_stop(eth_h);
+        eth_phy->reset_hw(eth_phy);
+        esp_err_t e = eth_phy->init(eth_phy);
+        esp_err_t s = esp_eth_start(eth_h);
+        ESP_LOGI(TAG, "Ethernet: PHY reset (%s), started again (%s)", esp_err_to_name(e), esp_err_to_name(s));
+    }
 }
 
 void eth_status(ubweb_wifi_t *o)

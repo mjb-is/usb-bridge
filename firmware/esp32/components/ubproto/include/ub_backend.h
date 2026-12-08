@@ -18,8 +18,23 @@ extern "C" {
 #define UB_EP_BULK 2
 #define UB_EP_INT 3
 
-// Most devices a backend lists (hubs are never listed).
-#define UB_BACKEND_MAX_DEVICES 8
+// Most devices a backend lists (hubs are never listed): as many as the
+// largest backend can hold (the ESP32-P4's TinyUSB backend, 20).
+#define UB_BACKEND_MAX_DEVICES 20
+
+// Device lists are a few KB: on the ESP32 they go to PSRAM when there is
+// some, so internal RAM stays for DMA and the network.
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+static inline void *ub_list_calloc(size_t n, size_t size)
+{
+    void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : calloc(n, size);
+}
+#else
+#include <stdlib.h>
+static inline void *ub_list_calloc(size_t n, size_t size) { return calloc(n, size); }
+#endif
 
 // A device the backend can share: the USB/IP record plus the strings the
 // JSON device list shows.

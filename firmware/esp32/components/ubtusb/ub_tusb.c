@@ -27,7 +27,9 @@
 #include "ub_log.h"
 
 #define RHPORT 1          // the high speed OTG port
-#define MAX_DEVS CFG_TUH_DEVICE_MAX // devices TinyUSB may mount (hubs are not ours)
+// Devices TinyUSB may mount (hubs take no entry), with room for a device
+// being set up again while its old entry is still in use.
+#define MAX_DEVS (CFG_TUH_DEVICE_MAX + 4)
 #define MAX_EPS 32
 #define MAX_IFACES 16
 #define NQ 32             // queues: control (0), OUT 1..15, IN 16..31
@@ -244,6 +246,12 @@ static void next_string(tdev_t *d)
 bool tuh_enum_descriptor_configuration_cb(uint8_t daddr, uint8_t cfg_index, const tusb_desc_configuration_t *cfg)
 {
     (void)cfg_index;
+    // Hubs are TinyUSB's own: no entry in our table (TinyUSB does not call
+    // tuh_mount_cb for them, so an entry taken here would never be freed).
+    tusb_desc_device_t hd;
+    if (tuh_descriptor_get_device_local(daddr, &hd) && hd.bDeviceClass == TUSB_CLASS_HUB) {
+        return true;
+    }
 #ifdef CONFIG_UB_USB_TEST_REFUSE_ID
     if (CONFIG_UB_USB_TEST_REFUSE_ID[0]) {
         // Test only (menuconfig): this device's first setups are turned down.
@@ -260,6 +268,15 @@ bool tuh_enum_descriptor_configuration_cb(uint8_t daddr, uint8_t cfg_index, cons
     }
 #endif
     lock();
+    // A slot taken by a setup that then failed (the device is neither set
+    // up nor being set up now) was never given back: free those first, so
+    // failed setups never use up the table.
+    for (int i = 0; i < MAX_DEVS; i++) {
+        tdev_t *s = &devs[i];
+        if (s->used && !s->ready && !s->open && s->daddr != daddr && !tuh_mounted(s->daddr)) {
+            s->used = 0;
+        }
+    }
     tdev_t *d = by_addr(daddr);
     if (d == NULL) {
         for (int i = 0; i < MAX_DEVS && d == NULL; i++) {
@@ -271,7 +288,10 @@ bool tuh_enum_descriptor_configuration_cb(uint8_t daddr, uint8_t cfg_index, cons
             }
         }
     }
-    if (d != NULL) {
+    if (d == NULL) {
+        UB_LOGW("usb: no room in the device table (%d entries): the device at address %u is not listed", MAX_DEVS,
+                daddr);
+    } else {
         uint16_t n = cfg->wTotalLength < CFG_MAX ? cfg->wTotalLength : CFG_MAX;
         n = n < CFG_TUH_ENUMERATION_BUFSIZE ? n : CFG_TUH_ENUMERATION_BUFSIZE;
         memcpy(d->cfg, cfg, n);
@@ -897,6 +917,7 @@ static TickType_t restarted_at; // the last restart of TinyUSB by the watchdog
 // The tree for the page: made at the end of each scan, read under the lock.
 static ub_tusb_hub_t hubsnap[CFG_TUH_HUB];
 static int nhubsnap;
+static ub_tusb_usage_t usage_snap; // the DWC2 figures, read in the TinyUSB task
 
 static int is_hub(uint8_t a)
 {
@@ -991,6 +1012,27 @@ const char *ub_tusb_port_state_name(int s)
     }
 }
 
+// In the DWC2 driver (patch 6, components/tinyusb/VENDORED.md).
+void hcd_dwc2_usage(uint8_t rhport, uint16_t *edpt_used, uint16_t *edpt_max, uint8_t *ch_used, uint8_t *ch_max);
+
+void ub_tusb_usage(ub_tusb_usage_t *u)
+{
+    memset(u, 0, sizeof(*u));
+    lock();
+    for (int i = 0; i < MAX_DEVS; i++) {
+        u->dev_slots_used += devs[i].used ? 1 : 0;
+    }
+    u->dev_slots = MAX_DEVS;
+    u->dev_max = CFG_TUH_DEVICE_MAX;
+    u->hub_max = CFG_TUH_HUB;
+    u->ep_used = usage_snap.ep_used;
+    u->ep_max = usage_snap.ep_max;
+    u->ch_used = usage_snap.ch_used;
+    u->ch_max = usage_snap.ch_max;
+    u->setup_busy = usage_snap.setup_busy;
+    unlock();
+}
+
 int ub_tusb_hubs(ub_tusb_hub_t *out, int max)
 {
     lock();
@@ -1015,9 +1057,12 @@ static void snapshot(void)
         make_busid(a, h->busid, sizeof(h->busid));
         tuh_vid_pid_get(a, &h->vid, &h->pid);
         h->ports = hubd[a].nports;
+        tusb_speed_t sp = tuh_speed_get(a);
+        h->speed = sp == TUSB_SPEED_LOW ? UB_SPEED_LOW : sp == TUSB_SPEED_FULL ? UB_SPEED_FULL : UB_SPEED_HIGH;
         h->power = hubd[a].read ? power[hubd[a].power] : "";
         for (uint8_t p = 1; p <= WD_PORTS && p <= hubd[a].nports; p++) {
             const wport_t *w = &wd.p[a][p];
+            h->status[p] = w->status;
             h->state[p] = w->limit                ? w->limit
                           : w->no_answer          ? UB_TUSB_PORT_NO_ANSWER
                           : w->oc                 ? UB_TUSB_PORT_OVER_CURRENT
@@ -1026,9 +1071,13 @@ static void snapshot(void)
                                                   : UB_TUSB_PORT_EMPTY;
         }
     }
+    ub_tusb_usage_t us = {0};
+    hcd_dwc2_usage(RHPORT, &us.ep_used, &us.ep_max, &us.ch_used, &us.ch_max);
+    us.setup_busy = tuh_enum_busy(NULL, NULL);
     lock();
     memcpy(hubsnap, t, (size_t)n * sizeof(t[0]));
     nhubsnap = n;
+    usage_snap = us;
     unlock();
 }
 
@@ -1109,6 +1158,11 @@ static void wd_cb(tuh_xfer_t *x)
         note_oc(h, p, (st >> 3) & 1);
         TickType_t now = xTaskGetTickCount();
         int cycling = wd.cyc && wd.cyc_hub == h && wd.cyc_port == p;
+        // TinyUSB still setting this port up: never switch it off under that
+        // (a setup cut short could hold the others); a setup that never ends
+        // is caught at the end of the scan.
+        uint8_t eh = 0, ep = 0;
+        cycling |= tuh_enum_busy(&eh, &ep) && eh == h && ep == p;
         if (!(st & 1)) {
             if (!cycling) {
                 // nothing there (unplugged): forget what this port went through
@@ -1181,6 +1235,28 @@ static void wd_next(void)
             pending |= w;
             others |= w && wd.p[h][p].since != 0 && !(wd.stuck && h == wd.stuck_hub && p == wd.stuck_port);
         }
+    }
+    // One setup that never ends holds every other setup and, through the
+    // hubs' paused status polls, every plug and unplug: only a restart
+    // clears it.
+    static TickType_t busy_since;
+    static uint8_t busy_h, busy_p;
+    uint8_t eh = 0, ep = 0;
+    if (!tuh_enum_busy(&eh, &ep)) {
+        busy_since = 0;
+    } else if (busy_since == 0 || eh != busy_h || ep != busy_p) {
+        busy_since = xTaskGetTickCount();
+        busy_h = eh;
+        busy_p = ep;
+    } else if (xTaskGetTickCount() - busy_since >= pdMS_TO_TICKS(30000) && wd.tries < 4) {
+        char n[48];
+        port_name(eh, ep, n, sizeof(n));
+        wd.tries++;
+        UB_LOGW("usb: setting up the device on %s has not ended in 30 s, which holds every other device: starting "
+                "TinyUSB again (try %d of 4)",
+                n, wd.tries);
+        busy_since = 0;
+        restarting = 1;
     }
     if (!wd.stuck) {
         if (!pending && xTaskGetTickCount() - restarted_at >= pdMS_TO_TICKS(60000)) {

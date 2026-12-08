@@ -339,8 +339,8 @@ static char *build(int configs)
         cJSON_AddStringToObject(peers, st.peers[i].p.name, up ? "ON" : "OFF");
     }
     cJSON *devs = cJSON_AddObjectToObject(s, "dev");
-    ub_devinfo_t *list = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
-    char(*gone)[128] = malloc(sizeof(char[128]) * UB_MAX_KNOWN);
+    ub_devinfo_t *list = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(ub_devinfo_t));
+    char(*gone)[128] = ub_list_calloc(UB_MAX_KNOWN, sizeof(char[128]));
     int c = 0, ng = 0;
     if (list && gone && cfg.node->backend) {
         c = cfg.node->backend->ops->list(cfg.node->backend, list, UB_BACKEND_MAX_DEVICES);

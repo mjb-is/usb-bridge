@@ -115,8 +115,11 @@ h3 { font-size: 14px; margin: 0 0 6px; }
 .trow:hover { background: var(--chip); }
 .trow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .trow .ico { flex: none; width: 18px; height: 18px; color: var(--muted); }
-.trow .tname { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.trow .tcount { flex: none; font-size: 12px; color: var(--muted); }
+.trow .tname { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trow .tcount { flex: none; margin-left: auto; font-size: 12px; color: var(--muted); }
+.trow .chip2 { margin-left: auto; }
+.trow .spd { flex: none; padding: 0 6px; border-radius: 999px; font-size: 11px; line-height: 18px; color: var(--muted); background: var(--chip); }
+.trow .spd.hs { color: var(--accent); }
 .trow .tog { flex: none; width: 22px; height: 22px; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 12px; line-height: 22px; }
 .trow .tog svg { width: 12px; height: 12px; transition: transform .15s; }
 .trow .tog[aria-expanded="false"] svg { transform: rotate(-90deg); }
@@ -761,6 +764,12 @@ function treeRow(o) {
   const name = el("span", "tname", o.name);
   name.title = o.name;
   row.appendChild(name);
+  // The link speed, after the name: the name gives way first.
+  if (o.speed && o.speed !== "-") {
+    const s = el("span", "spd" + (o.speed === "480M" ? " hs" : ""), o.speed);
+    s.title = { "1.5M": "low speed", "12M": "full speed", "480M": "high speed" }[o.speed] || o.speed;
+    row.appendChild(s);
+  }
   if (o.count) row.appendChild(el("span", "tcount", o.count));
   if (o.chip) {
     const c = el("span", "chip2 " + o.chip[0], o.chip[1]);
@@ -803,13 +812,19 @@ function renderUsb(e) {
         const fold = treeShut.has(n.b);
         const used = n.kids.filter((k) => k.dev || k.hub).length;
         li.appendChild(treeRow({
-          kind: "hub", name: hubName(h, root), count: h.ports + " ports, " + used + " used",
+          kind: "hub", name: hubName(h, root), speed: h.speed, count: h.ports + " ports, " + used + " used",
           fold: n.kids.length ? fold : undefined, onFold: () => flip(treeShut, n.b), open: treeOpen.has(n.b), onOpen: () => flip(treeOpen, n.b),
         }));
         if (treeOpen.has(n.b)) {
           const det = el("div", "tdet");
           det.appendChild(el("div", "mono muted", n.b + "  " + h.id));
           if (h.power) det.appendChild(el("div", "muted", "Port power switched " + h.power));
+          // What the hub says about each port (its status word).
+          if (h.portStatus) {
+            const word = (s) => !(s & 0x100) ? "off" : s & 0x8 ? "over-current" : !(s & 1) ? "empty"
+              : (s & 2 ? "in use" : "connected, not enabled") + (s & 0x400 ? ", 480M" : s & 0x200 ? ", 1.5M" : ", 12M");
+            det.appendChild(el("div", "muted", h.portStatus.map((s, i) => "port " + (i + 1) + ": " + word(s)).join("; ")));
+          }
           li.appendChild(det);
         }
         if (!fold && n.kids.length) {
@@ -819,7 +834,7 @@ function renderUsb(e) {
         }
       } else if (n.dev) {
         const d = n.dev;
-        li.appendChild(treeRow({ kind: devKind(d), name: devName(d), chip: chipFor(d), open: treeOpen.has(n.b), onOpen: () => flip(treeOpen, n.b) }));
+        li.appendChild(treeRow({ kind: devKind(d), name: devName(d), speed: d.speed, chip: chipFor(d), open: treeOpen.has(n.b), onOpen: () => flip(treeOpen, n.b) }));
         if (treeOpen.has(n.b) || accessOpen === d.key || modeOpen === d.key) li.appendChild(devDetail(d, e));
       } else if (n.prob) {
         const what = n.prob.what, setting = what === "setting up";

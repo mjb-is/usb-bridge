@@ -47,11 +47,30 @@ static int web_hubs(ubweb_hub_t *out, int max)
         out[i].pid = h[i].pid;
         out[i].ports = h[i].ports;
         out[i].power = h[i].power;
+        out[i].speed = h[i].speed;
         for (int p = 1; p <= UBWEB_HUB_PORTS && p <= UB_TUSB_HUB_PORTS; p++) {
             out[i].problem[p] = ub_tusb_port_state_name(h[i].state[p]);
+            out[i].status[p] = h[i].status[p];
         }
     }
     return n;
+}
+
+// The TinyUSB backend's pools for the status.
+static int web_pools(const char **name, int *used, int *max, int n)
+{
+    ub_tusb_usage_t u;
+    ub_tusb_usage(&u);
+    const char *nm[] = {"deviceTable", "endpoints", "channels", "setupBusy"};
+    int us[] = {u.dev_slots_used, u.ep_used, u.ch_used, u.setup_busy};
+    int mx[] = {u.dev_slots, u.ep_max, u.ch_max, 1};
+    int c = 0;
+    for (; c < 4 && c < n; c++) {
+        name[c] = nm[c];
+        used[c] = us[c];
+        max[c] = mx[c];
+    }
+    return c;
 }
 #endif
 
@@ -577,6 +596,7 @@ void app_main(void)
                           .usb_mixed = mixed_ok,
 #if CONFIG_UB_USB_TINYUSB
                           .usb_hubs = tusb ? web_hubs : NULL,
+                          .usb_pools = tusb ? web_pools : NULL,
 #endif
                           .coproc_version = coproc_ver, .coproc_ota_begin = coproc_ota_begin,
                           .coproc_ota_write = coproc_ota_write, .coproc_ota_end = coproc_ota_end,
@@ -621,6 +641,7 @@ void app_main(void)
         // joins again when the cable goes.
         wifi_note_wired(w.eth_up, strcmp(net_mode, "auto") == 0);
         wifi_tick();
+        eth_tick();
         ub_node_tick(&node);
         ubweb_tick();
         ha_mqtt_tick();

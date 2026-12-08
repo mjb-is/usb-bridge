@@ -15,6 +15,9 @@ extern "C" {
 #define UB_DEFAULT_PORT 3241
 // Longest line the firmware reads (Go allows 256 KiB; ours are tiny).
 #define UB_MAX_LINE 4096
+// The list reply only (written from the heap): up to 20 devices and the
+// unplugged ones. The Go reader takes lines up to 256 KB.
+#define UB_MAX_LIST_LINE 16384
 
 #define UB_OP_LIST "list"
 #define UB_OP_USBIP "usbip"

@@ -154,7 +154,12 @@ What differs from the S3 boards:
   allocations up to 16 KB in internal RAM, as esp_hosted's buffers are DMA
   targets; with them in PSRAM the link failed under traffic.
 * Ethernet: the built in port (IP101) is chosen by default, so on Network
-  Auto a cable takes over from Wi-Fi as soon as it is plugged in.
+  Auto a cable takes over from Wi-Fi as soon as it is plugged in. Each
+  link up is logged with its speed, duplex, autonegotiation, what the
+  switch offered and how long the link was down; the Status card shows the
+  speed and how many times the link dropped. With no link for 20 s after
+  the start or a drop, autonegotiation is restarted, and 20 s later the
+  PHY is reset once (also for a W5500 on the ESP32-S3).
 * No RGB light. The BOOT button (GPIO 35) is also the Ethernet's data pin
   TXD1, so once the built in Ethernet runs it is not a button. At each
   start the firmware watches BOOT for 3 seconds before it starts Ethernet
@@ -185,7 +190,7 @@ What differs from the S3 boards:
   port that still fails on its own is given up ("giving up on the device on
   1-1.3 port 2"). The USB devices card on Status shows the hubs and what
   is on them as a tree, with each port that is not set up and why.
-* Hubs and docks (Mixed): up to 6 hubs and 16 devices at once (a dock
+* Hubs and docks (Mixed): up to 6 hubs and 20 devices at once (a dock
   often holds two hubs), configuration descriptors up to 2 KB. A device
   past those limits is not set up: its port is switched off, the log and
   the tree say which limit, and the other ports carry on. Over-current on a

@@ -1646,6 +1646,24 @@ tusb_speed_t hcd_port_speed_get(uint8_t rhport) {
   return speed;
 }
 
+// How many endpoint slots are open and host channels allocated now, and their limits (a snapshot for status pages)
+void hcd_dwc2_usage(uint8_t rhport, uint16_t *edpt_used, uint16_t *edpt_max, uint8_t *ch_used, uint8_t *ch_max) {
+  dwc2_regs_t *dwc2 = DWC2_REG(rhport);
+  uint16_t     e    = 0;
+  uint8_t      c    = 0;
+  for (uint16_t i = 0; i < CFG_TUH_DWC2_ENDPOINT_MAX; i++) {
+    e += _hcd_data.edpt[i].hcchar_bm.enable ? 1 : 0;
+  }
+  const uint8_t max_channel = dwc2_channel_count(dwc2);
+  for (uint8_t i = 0; i < max_channel; i++) {
+    c += _hcd_data.xfer[i].allocated ? 1 : 0;
+  }
+  *edpt_used = e;
+  *edpt_max  = CFG_TUH_DWC2_ENDPOINT_MAX;
+  *ch_used   = c;
+  *ch_max    = max_channel;
+}
+
 // HCD closes all opened endpoints belong to this device
 void hcd_device_close(uint8_t rhport, uint8_t dev_addr) {
   dwc2_regs_t* dwc2 = DWC2_REG(rhport);

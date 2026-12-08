@@ -305,7 +305,7 @@ static void load_peers(ub_node_t *n)
     free(buf);
 }
 
-#define ACCESS_BUF (UB_MAX_KNOWN * (128 + UB_MAX_PEERS * UB_FP_LEN + 8))
+#define ACCESS_BUF (UB_MAX_SETTINGS * (128 + UB_MAX_PEERS * UB_FP_LEN + 8))
 
 static int store_access(ub_node_t *n)
 {
@@ -337,7 +337,7 @@ static void load_access(ub_node_t *n)
     if (n->store.get(n->store.ctx, KEY_ACCESS, (uint8_t *)buf, ACCESS_BUF, &len) == 0) {
         buf[len] = 0;
         char *save = NULL;
-        for (char *line = strtok_r(buf, "\n", &save); line && n->naccess < UB_MAX_KNOWN;
+        for (char *line = strtok_r(buf, "\n", &save); line && n->naccess < UB_MAX_SETTINGS;
              line = strtok_r(NULL, "\n", &save)) {
             ub_access_t *a = &n->access[n->naccess];
             memset(a, 0, sizeof(*a));
@@ -356,7 +356,7 @@ static void load_access(ub_node_t *n)
     free(buf);
 }
 
-#define SERIAL_BUF (UB_MAX_KNOWN * (128 + 40))
+#define SERIAL_BUF (UB_MAX_SETTINGS * (128 + 40))
 
 static int store_serial(ub_node_t *n)
 {
@@ -386,7 +386,7 @@ static void load_serial(ub_node_t *n)
     if (n->store.get(n->store.ctx, KEY_SERIAL, (uint8_t *)buf, SERIAL_BUF, &len) == 0) {
         buf[len] = 0;
         char *save = NULL;
-        for (char *line = strtok_r(buf, "\n", &save); line && n->nserial < UB_MAX_KNOWN;
+        for (char *line = strtok_r(buf, "\n", &save); line && n->nserial < UB_MAX_SETTINGS;
              line = strtok_r(NULL, "\n", &save)) {
             char *f[5] = {0}, *s2 = NULL;
             char *tok = strtok_r(line, "\t", &s2);
@@ -456,7 +456,7 @@ int ub_node_set_serial(ub_node_t *n, const char *key, int on, const ub_line_t *l
     if (on && m) {
         m->line = l;
     } else if (on) {
-        if (n->nserial == UB_MAX_KNOWN) {
+        if (n->nserial == UB_MAX_SETTINGS) {
             pthread_mutex_unlock(&n->lock);
             snprintf(err, errcap, "too many devices in serial mode");
             return -1;
@@ -801,7 +801,7 @@ int ub_node_set_access(ub_node_t *n, const char *key, int all, const char *const
         }
     } else if (idx >= 0) {
         n->access[idx] = a;
-    } else if (n->naccess < UB_MAX_KNOWN) {
+    } else if (n->naccess < UB_MAX_SETTINGS) {
         n->access[n->naccess++] = a;
     } else {
         snprintf(err, errcap, "too many devices with limited access");
@@ -973,12 +973,12 @@ static int filter_allowed(ub_node_t *n, ub_devinfo_t *devs, int c, const char *f
 static void serve_list(ub_node_t *n, ub_tls_t *t)
 {
     // On the heap: thread stacks are small on the ESP.
-    ub_devinfo_t *devs = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
-    ub_wire_device_t *w = calloc(UB_BACKEND_MAX_DEVICES + UB_MAX_KNOWN, sizeof(ub_wire_device_t));
-    char(*gone)[128] = malloc(sizeof(char[128]) * UB_MAX_KNOWN);
-    char *line = malloc(UB_MAX_LINE);
+    ub_devinfo_t *devs = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(ub_devinfo_t));
+    ub_wire_device_t *w = ub_list_calloc(UB_BACKEND_MAX_DEVICES + UB_MAX_KNOWN, sizeof(ub_wire_device_t));
+    char(*gone)[128] = ub_list_calloc(UB_MAX_KNOWN, sizeof(char[128]));
+    char *line = ub_list_calloc(1, UB_MAX_LIST_LINE);
     // Names of the holders, copied out under the lock.
-    char(*by)[UB_NAME_MAX + 1] = malloc(sizeof(char[UB_NAME_MAX + 1]) * UB_BACKEND_MAX_DEVICES);
+    char(*by)[UB_NAME_MAX + 1] = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(char[UB_NAME_MAX + 1]));
     if (devs && w && gone && line && by) {
         int all = list_devices(n, devs, UB_BACKEND_MAX_DEVICES);
         // Unplugged ones are worked out from every device, then both lists
@@ -1004,7 +1004,7 @@ static void serve_list(ub_node_t *n, ub_tls_t *t)
             }
         }
         pthread_mutex_unlock(&n->lock);
-        write_line(t, line, ub_reply_list_encode(line, UB_MAX_LINE, n->name, w, nw));
+        write_line(t, line, ub_reply_list_encode(line, UB_MAX_LIST_LINE, n->name, w, nw));
     }
     free(devs);
     free(w);
@@ -1166,7 +1166,7 @@ static void serve_import(ub_node_t *n, ub_tls_t *t)
     char busid[UB_BUSID_SIZE];
     ub_req_import_decode(body, sizeof(body), busid);
     uint8_t rep[UB_OP_HEADER_SIZE + UB_DEVICE_SIZE];
-    ub_devinfo_t *devs = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
+    ub_devinfo_t *devs = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(ub_devinfo_t));
     int c = devs ? list_devices(n, devs, UB_BACKEND_MAX_DEVICES) : 0;
     c = devs ? filter_allowed(n, devs, c, t->peer_fp) : 0; // not allowed: as if not there
     int found = 0;
@@ -1255,8 +1255,8 @@ static void serve_usbip(ub_node_t *n, ub_tls_t *t)
     ub_op_header_decode(hb, sizeof(hb), &h);
     switch (h.code) {
     case UB_OP_REQ_DEVLIST: {
-        ub_devinfo_t *devs = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
-        ub_usb_device_t *recs = malloc(sizeof(ub_usb_device_t) * UB_BACKEND_MAX_DEVICES);
+        ub_devinfo_t *devs = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(ub_devinfo_t));
+        ub_usb_device_t *recs = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(ub_usb_device_t));
         if (devs && recs) {
             int c = list_devices(n, devs, UB_BACKEND_MAX_DEVICES);
             c = filter_allowed(n, devs, c, t->peer_fp);
@@ -1532,7 +1532,7 @@ static void serve_serial(ub_node_t *n, ub_tls_t *t, const ub_hello_t *hl)
         send_reply(n, t, 0, "unknown serial mode (raw or rfc2217)");
         return;
     }
-    ub_devinfo_t *devs = malloc(sizeof(ub_devinfo_t) * UB_BACKEND_MAX_DEVICES);
+    ub_devinfo_t *devs = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(ub_devinfo_t));
     if (devs == NULL) {
         send_reply(n, t, 0, "out of memory");
         return;

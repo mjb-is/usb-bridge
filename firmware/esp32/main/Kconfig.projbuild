@@ -81,6 +81,16 @@ menu "usb-bridge"
             work too. Chosen with Settings, USB speed, "Mixed" (NVS
             usb_speed "mixed"); the ESP-IDF backend stays the other choice.
 
+    config UB_ETH_TEST_PHY_POWER_DOWN
+        bool "Test only: start with the Ethernet PHY powered down (ESP32-P4)"
+        depends on IDF_TARGET_ESP32P4
+        default n
+        help
+            For testing the no-link recovery: the PHY is held powered down,
+            so there is no link; after 20 s autonegotiation is restarted
+            (which does not wake it) and 20 s later the PHY is reset, which
+            ends the test and brings the link back.
+
     config UB_WIFI_TEST_IGNORE_IP_TIMES
         int "Test only: ignore the first Wi-Fi addresses (DHCP)"
         default 0

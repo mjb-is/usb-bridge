@@ -3,7 +3,7 @@
 Source: https://github.com/hathach/tinyusb, commit
 `40f7a5c5a8a4df8088fdf422e39dd475701feca7` (master, 8 December 2026).
 License: MIT, see `LICENSE`. The files under `src/` are copies, with the
-four patches below; `CMakeLists.txt`, `config/tusb_config.h` and this file
+six patches below; `CMakeLists.txt`, `config/tusb_config.h` and this file
 are ours.
 
 ## Patches
@@ -40,12 +40,24 @@ Each one stands alone and can be dropped by undoing just its lines.
    most hubs answer anyway, but the VIA VL817 hub (2109:2817) in a USB-C
    dock STALLs it, and TinyUSB then serves none of that hub's ports.
 
+5. `tuh_enum_busy(&hub_addr, &hub_port)` (`usbh.c`, `usbh.h`): whether an
+   enumeration is in progress and on which port. Our stuck setup
+   watchdog uses it so it never switches a port off in the middle of its
+   enumeration, and restarts the stack if one enumeration runs for 30 s
+   (one enumeration that never ends holds every other one, and the hubs'
+   status polls with it). Ours only, not offered upstream.
+6. `hcd_dwc2_usage()` (`src/portable/synopsys/dwc2/hcd_dwc2.c`): how many
+   DWC2 endpoint slots are open and host channels allocated, for the
+   status page's pool counters. Ours only.
+
 Offered upstream: 1 and 2 as a follow-up to pull request 4608, 3 and 4 each
 as a pull request of their own.
 
-Ours, in `config/tusb_config.h`: `CFG_TUH_DWC2_ENDPOINT_MAX` 64 (the
-DWC2 driver's default 16 open endpoints ran out with five hubs and seven
-devices, and the next device failed at address 0).
+Ours, in `config/tusb_config.h`: 20 devices and 6 hubs, and
+`CFG_TUH_DWC2_ENDPOINT_MAX` 112, room for 20 devices with about 4
+endpoints each attached plus the hubs (the DWC2 driver's default 16 open
+endpoints ran out with five hubs and seven devices, and the next device
+failed at address 0).
 
 Why master and not a release: the DWC2 host driver's split transaction
 support for periodic (interrupt) endpoints, which HID devices and the

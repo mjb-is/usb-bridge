@@ -62,11 +62,34 @@ All notable changes are recorded here. The format follows
   listed below it. A device's own product name is shown unless it is
   missing or generic; devices with a stored share keep their name in NVS,
   so an unplugged one still shows it after a restart.
+- ESP32 firmware: Ethernet logs each link with speed, duplex,
+  autonegotiation, the switch's offer and how long it was down, counts
+  drops (shown under Wired), and when there is no link for 20 s restarts
+  autonegotiation, then resets the PHY once.
+- ESP32 firmware page: each row of the USB tree shows its link speed
+  (1.5M, 12M, 480M) as a small pill, hubs too, and a hub's detail shows
+  what the hub reports for each port (`usb.hubs[].speed` and
+  `portStatus`).
+- ESP32-P4 (Mixed): room for 20 devices (and 6 hubs). `usb.pools` in
+  `GetOverview` counts the device table, DWC2 endpoints and host channels
+  in use.
+- ESP32-P4 (Mixed): one device setup that never ends (it holds every
+  other setup and every plug and unplug) restarts the USB stack after
+  30 s, and the watchdog no longer switches off a port in the middle of
+  its setup.
 - ESP32 firmware: after a start from power on or a power dip, the log and
   the Status card ("Started") say a USB device may have drawn too much
   power.
 
 ### Fixed
+- ESP32-P4 (Mixed): with many hubs, devices past the 11th or so waited,
+  unlisted, until another device was unplugged: every hub, and every
+  device whose setup failed, kept an entry in the backend's device table
+  for good. Hubs take no entry now, and failed setups give theirs back.
+  Device lists were also capped at 8 (a 9th device was set up but never
+  listed): now 20, with up to 24 devices remembered while unplugged (8
+  with their own settings), the lists in PSRAM, and the list reply up to
+  16 KB.
 - ESP32 firmware: Wi-Fi that joined an access point which never handed
   out an address stayed there for good (no disconnect, so no new join).
   After 20 seconds without an address it now leaves and joins another

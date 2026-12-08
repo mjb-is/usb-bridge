@@ -32,12 +32,24 @@ typedef struct {
     char busid[32];       // "1-1", "1-1.3", ...
     uint16_t vid, pid;
     uint8_t ports;        // from the hub descriptor (at most UB_TUSB_HUB_PORTS shown)
+    uint8_t speed;        // the hub's own link: UB_SPEED_LOW, _FULL or _HIGH
     const char *power;    // "per port", "all ports together" or "not switched"
     uint8_t state[UB_TUSB_HUB_PORTS + 1]; // [1..ports]
+    uint16_t status[UB_TUSB_HUB_PORTS + 1]; // [1..ports]: the last wPortStatus (USB 2.0 11.24.2.7.1)
 } ub_tusb_hub_t;
 
 // The hubs now, at most max; returns how many.
 int ub_tusb_hubs(ub_tusb_hub_t *out, int max);
+
+// How full the pools are now (the DWC2 figures from the last hub scan).
+typedef struct {
+    int dev_slots_used, dev_slots; // the backend's device table (devices, and hubs while set up)
+    int dev_max, hub_max;          // TinyUSB's address limits
+    uint16_t ep_used, ep_max;      // DWC2 endpoint slots open
+    uint8_t ch_used, ch_max;       // DWC2 host channels in use
+    int setup_busy;                // a device is being set up
+} ub_tusb_usage_t;
+void ub_tusb_usage(ub_tusb_usage_t *u);
 
 // Short words for a port state ("" for empty or a device).
 const char *ub_tusb_port_state_name(int state);

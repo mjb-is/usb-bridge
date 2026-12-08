@@ -43,6 +43,9 @@ void wifi_status(ubweb_wifi_t *out);
 int eth_start(const char *board, const char *custom_pins, const char *hostname);
 // Fills the eth_* fields of the status.
 void eth_status(ubweb_wifi_t *out);
+// From the main loop: restarts autonegotiation, then resets the PHY, when
+// the link stays down 20 s after the start or a drop.
+void eth_tick(void);
 // Checks custom pins (0 or -1), and the label of a profile ("" if unknown).
 int eth_parse_pins(const char *s, int pins[6]);
 int eth_check_pins(const char *s);

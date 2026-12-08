@@ -56,7 +56,11 @@ typedef struct {
 #define UB_MAX_SERVING 6
 // Keys of devices seen, listed as unplugged while they are away (so the
 // peer can wait for one to come back).
-#define UB_MAX_KNOWN 8
+// At least as many as a backend lists, or the list would push its own
+// devices out and write NVS on every listing.
+#define UB_MAX_KNOWN 24
+// Devices with their own settings (who may use it, serial mode).
+#define UB_MAX_SETTINGS 8
 #ifndef UB_THREAD_STACK
 #ifdef ESP_PLATFORM
 #define UB_THREAD_STACK (16 * 1024)
@@ -104,9 +108,9 @@ typedef struct ub_node {
     pthread_cond_t cond;
     ub_peer_slot_t peers[UB_MAX_PEERS];
     int npeers;
-    ub_access_t access[UB_MAX_KNOWN];
+    ub_access_t access[UB_MAX_SETTINGS];
     int naccess;
-    ub_sermode_t serial[UB_MAX_KNOWN];
+    ub_sermode_t serial[UB_MAX_SETTINGS];
     int nserial;
     char known[UB_MAX_KNOWN][128]; // keys of devices seen, newest last
     int nknown;
