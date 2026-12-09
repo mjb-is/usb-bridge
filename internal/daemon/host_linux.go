@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"time"
 
 	"github.com/mjb-is/usb-bridge/internal/linuxusb"
 	"github.com/mjb-is/usb-bridge/internal/pump"
+	"github.com/mjb-is/usb-bridge/internal/serialport"
 	"github.com/mjb-is/usb-bridge/internal/sockpair"
 	"github.com/mjb-is/usb-bridge/internal/usbip"
 	"github.com/mjb-is/usb-bridge/internal/wire"
@@ -48,6 +50,42 @@ func (h *linuxHost) Devices() ([]HostDevice, error) {
 	}
 	MarkTwins(out)
 	return out, nil
+}
+
+// SerialName finds the tty the kernel made for the device.
+func (h *linuxHost) SerialName(dev HostDevice) (string, error) {
+	if dev.Driver == "usbip-host" {
+		return "", errors.New("the device is bound to USB/IP, not to a serial driver")
+	}
+	ttys, err := h.sys.TTYs(dev.BusID)
+	if err != nil {
+		return "", err
+	}
+	if len(ttys) == 0 {
+		return "", fmt.Errorf("no serial port for %s: no serial driver (cdc_acm, cp210x, ch341, ftdi_sio) has claimed it", dev.BusID)
+	}
+	return ttys[0], nil
+}
+
+// OpenSerial opens the device's tty. Right after the device is handed back
+// from usbip-host the driver and the device node need a moment to appear.
+func (h *linuxHost) OpenSerial(dev HostDevice) (serialport.Port, error) {
+	var lastErr error
+	for i := 0; i < 30; i++ {
+		name, err := h.SerialName(dev)
+		if err == nil {
+			var p serialport.Port
+			if p, err = serialport.Open(name); err == nil {
+				return p, nil
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+		}
+		lastErr = err
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil, lastErr
 }
 
 func (h *linuxHost) Prepare(busid string) error { return h.sys.Bind(busid) }

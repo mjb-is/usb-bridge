@@ -72,6 +72,7 @@ type Daemon struct {
 
 type session struct {
 	peer, fp, busid string
+	serial          bool // a serial mode session, not USB/IP
 	started         time.Time
 	cancel          context.CancelFunc
 }
@@ -396,6 +397,8 @@ func (d *Daemon) serveOp(ctx context.Context, c *tls.Conn, h wire.Hello, peer co
 			return
 		}
 		reply(wire.Reply{OK: true, Devices: devs})
+	case wire.OpSerial:
+		d.serveSerial(ctx, c, h, peer, remote, reply, authorised)
 	case wire.OpUsbip:
 		if m := d.ShareMissing(); m != "" {
 			reply(wire.Reply{Err: m})
@@ -472,7 +475,12 @@ func (d *Daemon) sharedFor(peer config.Peer) ([]wire.RemoteDevice, error) {
 		found := false
 		for i := range devs {
 			if matchDevice(sh.Device, &devs[i].RemoteDevice) {
-				out = append(out, devs[i].RemoteDevice)
+				rd := devs[i].RemoteDevice
+				if sh.Serial() {
+					rd.Mode = wire.ModeSerial
+					rd.InUse, rd.InUseBy = false, "" // the USB/IP state means nothing here
+				}
+				out = append(out, rd)
 				found = true
 			}
 		}
@@ -519,10 +527,14 @@ func (d *Daemon) SessionPeer(busid string) string {
 
 // allowed reports whether the peer with fingerprint fp may use busid right now,
 // reading the peer record fresh so revocations take effect.
-func (d *Daemon) allowed(fp, busid string) (bool, error) {
+func (d *Daemon) allowed(fp, busid string) (bool, error) { return d.allowedMode(fp, busid, false) }
+
+// allowedMode is allowed for a share in the given mode: a device shared in
+// serial mode cannot be imported over USB/IP, and the other way round.
+func (d *Daemon) allowedMode(fp, busid string, serial bool) (bool, error) {
 	cfg := d.Store.Get()
 	peer, ok := cfg.PeerByFP(fp)
-	if !ok {
+	if !ok || d.Host == nil {
 		return false, nil
 	}
 	devs, err := d.Host.Devices()
@@ -534,7 +546,7 @@ func (d *Daemon) allowed(fp, busid string) (bool, error) {
 			continue
 		}
 		for _, sh := range cfg.Shares {
-			if sh.Allowed(peer) && matchDevice(sh.Device, &devs[i].RemoteDevice) {
+			if sh.Allowed(peer) && sh.Serial() == serial && matchDevice(sh.Device, &devs[i].RemoteDevice) {
 				return true, nil
 			}
 		}
@@ -559,7 +571,7 @@ func (d *Daemon) serveUsbip(ctx context.Context, c net.Conn, peer config.Peer, r
 		var recs []usbip.Device
 		for _, s := range shared {
 			for i := range all {
-				if s.Present && all[i].BusID == s.BusID {
+				if s.Present && s.Mode != wire.ModeSerial && all[i].BusID == s.BusID {
 					recs = append(recs, all[i].Dev)
 				}
 			}
@@ -651,7 +663,7 @@ func (d *Daemon) enforceSessions() {
 	}
 	d.mu.Unlock()
 	for _, s := range list {
-		if ok, err := d.allowed(s.fp, s.busid); err == nil && !ok {
+		if ok, err := d.allowedMode(s.fp, s.busid, s.serial); err == nil && !ok {
 			d.Log.Info("ending session no longer allowed", "peer", s.peer, "busid", s.busid)
 			s.cancel()
 		}
@@ -702,14 +714,36 @@ func (d *Daemon) reconcile(failed map[string]string) {
 	for i := range devs {
 		dev := &devs[i]
 		present[dev.BusID] = true
-		shared := false
+		shared, serial := false, false
 		for _, sh := range cfg.Shares {
 			if matchDevice(sh.Device, &dev.RemoteDevice) {
-				shared = true
+				shared, serial = true, sh.Serial()
 				break
 			}
 		}
 		switch {
+		case shared && serial:
+			// A device in serial mode belongs to its serial driver: it must not
+			// stay bound to the export driver (usbip-host, usbipd-win).
+			if isBoundForExport(dev.Driver) {
+				err := d.Host.Release(dev.BusID)
+				msg := errText(err)
+				if failed[dev.BusID] != msg {
+					if err != nil {
+						d.Log.Warn("could not release a device shared in serial mode", "busid", dev.BusID, "device", dev.Key, "err", err)
+					} else {
+						d.Log.Info("device released for serial mode", "busid", dev.BusID, "device", dev.Key)
+					}
+				}
+				if err != nil {
+					failed[dev.BusID] = msg
+				} else {
+					delete(failed, dev.BusID)
+				}
+			} else {
+				delete(failed, dev.BusID)
+			}
+			delete(d.bound, dev.BusID)
 		case shared && !isBoundForExport(dev.Driver):
 			err := d.Host.Prepare(dev.BusID)
 			msg := errText(err)
@@ -1218,8 +1252,27 @@ func (d *Daemon) Unpair(ctx context.Context, name string) error {
 // Share adds or updates a share and prepares the device. It returns the
 // identifier stored for the share.
 func (d *Daemon) Share(spec string, allow []string) (string, error) {
+	return d.ShareMode(spec, allow, "", 0)
+}
+
+// ShareMode is Share with a mode: config.ModeUSBIP, config.ModeSerial, or ""
+// to keep the mode an existing share has (USB/IP for a new one). baud is the
+// rate plain socket clients get in serial mode (0 keeps the stored one).
+// Changing the mode ends the sessions of the old one.
+func (d *Daemon) ShareMode(spec string, allow []string, mode string, baud int) (string, error) {
 	if m := d.ShareMissing(); m != "" {
 		return "", errors.New(m)
+	}
+	switch mode {
+	case "", config.ModeUSBIP, config.ModeSerial:
+	default:
+		return "", fmt.Errorf("unknown share mode %q (use usbip or serial)", mode)
+	}
+	if baud < 0 || baud > 4000000 {
+		return "", fmt.Errorf("baud rate %d out of range", baud)
+	}
+	if _, ok := d.Host.(SerialHost); !ok && mode == config.ModeSerial {
+		return "", errors.New("serial mode is not supported on this computer")
 	}
 	d.shareMu.Lock()
 	defer d.shareMu.Unlock()
@@ -1251,18 +1304,51 @@ func (d *Daemon) Share(spec string, allow []string) (string, error) {
 	if hit.Serial == "" {
 		id = hit.BusID
 	}
+	prevMode, newMode := "", mode
 	err = d.Store.Update(func(cfg *config.Config) error {
 		for i := range cfg.Shares {
-			if cfg.Shares[i].Device == id || matchDevice(cfg.Shares[i].Device, &hit.RemoteDevice) {
-				cfg.Shares[i].Device, cfg.Shares[i].Allow = id, allow
+			sh := &cfg.Shares[i]
+			if sh.Device == id || matchDevice(sh.Device, &hit.RemoteDevice) {
+				prevMode = sh.Mode
+				if mode == "" {
+					newMode = sh.Mode
+				}
+				sh.Device, sh.Allow = id, allow
+				sh.Mode = storedMode(newMode)
+				if sh.Mode == "" {
+					sh.Baud = 0
+				} else if baud != 0 {
+					sh.Baud = baud
+				}
 				return nil
 			}
 		}
-		cfg.Shares = append(cfg.Shares, config.Share{Device: id, Allow: allow})
+		sh := config.Share{Device: id, Allow: allow, Mode: storedMode(newMode)}
+		if sh.Serial() {
+			sh.Baud = baud
+		}
+		cfg.Shares = append(cfg.Shares, sh)
 		return nil
 	})
 	if err != nil {
 		return "", err
+	}
+	if newMode == config.ModeSerial {
+		// The serial driver must have the device, not the export driver.
+		if prevMode != config.ModeSerial {
+			d.cancelSessions(hit.BusID)
+		}
+		if isBoundForExport(hit.Driver) {
+			if err := d.Host.Release(hit.BusID); err != nil {
+				return id, err
+			}
+		}
+		delete(d.bound, hit.BusID)
+		go d.enforceSessions()
+		return id, nil
+	}
+	if prevMode == config.ModeSerial {
+		d.cancelSessions(hit.BusID)
 	}
 	if err := d.Host.Prepare(hit.BusID); err != nil {
 		return id, err
@@ -1322,14 +1408,13 @@ func (d *Daemon) Unshare(spec string) error {
 	for i := range devs {
 		dev := &devs[i]
 		if !d.bound[dev.BusID] {
+			// Not bound by us, but a session in serial mode may be open.
+			if d.sessionIsSerial(dev.BusID) && !shareMatches(cfg.Shares, &dev.RemoteDevice) {
+				d.cancelSessions(dev.BusID)
+			}
 			continue
 		}
-		still := false
-		for _, sh := range cfg.Shares {
-			if matchDevice(sh.Device, &dev.RemoteDevice) {
-				still = true
-			}
-		}
+		still := shareMatches(cfg.Shares, &dev.RemoteDevice)
 		if still {
 			continue
 		}
@@ -1419,6 +1504,8 @@ type SessionStatus struct {
 	Peer    string    `json:"peer"`
 	BusID   string    `json:"busid"`
 	Started time.Time `json:"started"`
+	// Serial: the session carries a serial port, not USB/IP.
+	Serial bool `json:"serial,omitempty"`
 }
 
 // Sessions lists exports in progress.
@@ -1427,7 +1514,7 @@ func (d *Daemon) Sessions() []SessionStatus {
 	defer d.mu.Unlock()
 	var out []SessionStatus
 	for s := range d.sessions {
-		out = append(out, SessionStatus{Peer: s.peer, BusID: s.busid, Started: s.started})
+		out = append(out, SessionStatus{Peer: s.peer, BusID: s.busid, Started: s.started, Serial: s.serial})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].BusID < out[j].BusID })
 	return out

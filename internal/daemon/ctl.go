@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"runtime"
 	"time"
 
 	"github.com/mjb-is/usb-bridge/internal/config"
@@ -57,6 +58,11 @@ type LocalDevice struct {
 	wire.RemoteDevice
 	Driver string `json:"driver,omitempty"`
 	Shared bool   `json:"shared"`
+	// CanSerial: this machine can share the device as a serial port, and it
+	// looks like a serial adapter (or has a serial port now). SerialPort is
+	// that port (/dev/ttyUSB0, COM3) while the operating system has one.
+	CanSerial  bool   `json:"can_serial"`
+	SerialPort string `json:"serial_port,omitempty"`
 }
 
 // Request bodies.
@@ -64,6 +70,11 @@ type (
 	ShareReq struct {
 		Device string   `json:"device"`
 		Allow  []string `json:"allow,omitempty"`
+		// Mode: "usbip", "serial", or empty to keep the mode of an existing
+		// share (USB/IP for a new one). Baud is the rate plain socket clients
+		// get in serial mode (0 keeps the stored one, default 115200).
+		Mode string `json:"mode,omitempty"`
+		Baud int    `json:"baud,omitempty"`
 	}
 	DeviceReq struct {
 		Device string `json:"device"`
@@ -170,7 +181,21 @@ func (d *Daemon) Handler() http.Handler {
 			for _, sh := range cfg.Shares {
 				if matchDevice(sh.Device, &devs[i].RemoteDevice) {
 					ld.Shared = true
+					if sh.Serial() {
+						ld.Mode = wire.ModeSerial
+					}
 				}
+			}
+			if sh, ok := d.Host.(SerialHost); ok {
+				likely := ld.Mode == wire.ModeSerial || SerialLikely(ld.VID, ld.Class)
+				// Looking a port up is cheap on Linux (sysfs) but reads the
+				// registry on Windows: there only for devices that may be adapters.
+				if likely || runtime.GOOS == "linux" {
+					if name, err := sh.SerialName(devs[i]); err == nil {
+						ld.SerialPort = name
+					}
+				}
+				ld.CanSerial = likely || ld.SerialPort != ""
 			}
 			out = append(out, ld)
 		}
@@ -188,7 +213,7 @@ func (d *Daemon) Handler() http.Handler {
 				return
 			}
 		}
-		id, err := d.Share(q.Device, q.Allow)
+		id, err := d.ShareMode(q.Device, q.Allow, q.Mode, q.Baud)
 		ok(w, err, DeviceReq{Device: id})
 	})
 	mux.HandleFunc("POST /unshare", func(w http.ResponseWriter, r *http.Request) {

@@ -73,6 +73,7 @@ func ParseUsbipdState(b []byte) ([]HostDevice, error) {
 			hd.Key += ":" + serial
 		}
 		hd.Dev = usbip.Device{BusID: *d.BusID}
+		hd.Instance = d.InstanceID
 		if d.PersistedGUID != nil {
 			hd.Driver = "shared"
 		}
