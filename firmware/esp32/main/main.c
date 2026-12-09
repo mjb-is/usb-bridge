@@ -387,10 +387,125 @@ static void check_update(int sta_configured, int sta_up)
 static char coproc_ver[16];
 #endif
 
+#if CONFIG_UB_HEAP_BOOT_TRACE && CONFIG_HEAP_TASK_TRACKING
+#include "esp_heap_task_info.h"
+#endif
+#if CONFIG_UB_HEAP_BOOT_TRACE && CONFIG_HEAP_USE_HOOKS
+// Test only: remember internal allocations of 1 KB or more (size, caps
+// asked for, task) and whether they were freed, to see what holds internal
+// RAM at a low point.
+#include "esp_memory_utils.h"
+#define HT_N 96
+typedef struct {
+    void *p;
+    uint32_t size, caps;
+    char task[12];
+} ht_rec_t;
+static ht_rec_t ht_recs[HT_N];
+static int ht_next;
+static volatile int ht_on;
+static portMUX_TYPE ht_mux = portMUX_INITIALIZER_UNLOCKED;
+IRAM_ATTR void esp_heap_trace_alloc_hook(void *ptr, size_t size, uint32_t caps)
+{
+    if (!ht_on || !ptr || size < 1024 || !esp_ptr_internal(ptr)) {
+        return;
+    }
+    TaskHandle_t t = xTaskGetCurrentTaskHandle();
+    const char *n = t ? pcTaskGetName(t) : "isr";
+    portENTER_CRITICAL_SAFE(&ht_mux);
+    ht_rec_t *r = &ht_recs[ht_next++ % HT_N];
+    r->p = ptr;
+    r->size = size;
+    r->caps = caps;
+    strlcpy(r->task, n ? n : "?", sizeof(r->task));
+    portEXIT_CRITICAL_SAFE(&ht_mux);
+}
+IRAM_ATTR void esp_heap_trace_free_hook(void *ptr)
+{
+    if (!ht_on || !ptr) {
+        return;
+    }
+    portENTER_CRITICAL_SAFE(&ht_mux);
+    for (int i = 0; i < HT_N; i++) {
+        if (ht_recs[i].p == ptr) {
+            ht_recs[i].p = NULL;
+        }
+    }
+    portEXIT_CRITICAL_SAFE(&ht_mux);
+}
+static void ht_dump(void)
+{
+    static ht_rec_t c[HT_N];
+    portENTER_CRITICAL_SAFE(&ht_mux);
+    memcpy(c, ht_recs, sizeof(c));
+    portEXIT_CRITICAL_SAFE(&ht_mux);
+    uint32_t tot = 0;
+    for (int i = 0; i < HT_N; i++) {
+        if (c[i].p) {
+            tot += c[i].size;
+            ESP_LOGW(TAG, "heap trace: live %6u bytes caps 0x%05x task %s", (unsigned)c[i].size, (unsigned)c[i].caps,
+                     c[i].task);
+        }
+    }
+    ESP_LOGW(TAG, "heap trace: live internal blocks of 1 KB or more (last %d recorded): %u bytes", HT_N, (unsigned)tot);
+}
+#endif
+#if CONFIG_UB_HEAP_BOOT_TRACE
+// Test only: for the first 90 s, log each new low of free internal RAM, so
+// the console shows what was going on when the low point came.
+static void heap_trace_task(void *arg)
+{
+    (void)arg;
+    size_t low = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    int64_t end = esp_timer_get_time() + 90LL * 1000000;
+#if CONFIG_HEAP_USE_HOOKS
+    // From 20 s, when start up is over: only what comes and goes after that.
+    vTaskDelay(pdMS_TO_TICKS(20000));
+    ht_on = 1;
+    low = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+#endif
+    int dumped = 0;
+    while (esp_timer_get_time() < end) {
+        size_t f = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        if (f + 512 < low) {
+            low = f;
+            ESP_LOGW(TAG, "heap trace: internal low %u (largest block %u)", (unsigned)f,
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+#if CONFIG_HEAP_TASK_TRACKING
+            if (f < 130000 && !dumped) {
+                dumped = 1;
+                ESP_LOGW(TAG, "heap trace: per task, at this low:");
+                heap_caps_print_all_task_stat_overview(stdout);
+            }
+#endif
+#if CONFIG_HEAP_USE_HOOKS
+            static int dumps;
+            if (f < 140000 && dumps < 3) {
+                dumps++;
+                ht_dump();
+            }
+#endif
+        }
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    (void)dumped;
+    ESP_LOGW(TAG, "heap trace: done, lowest %u, minimum ever %u", (unsigned)low,
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+#if CONFIG_HEAP_TASK_TRACKING
+    ESP_LOGW(TAG, "heap trace: per task, at 90 s:");
+    heap_caps_print_all_task_stat_overview(stdout);
+#endif
+    vTaskDelete(NULL);
+}
+#endif
+
 // ---- main ----
 
 void app_main(void)
 {
+#if CONFIG_UB_HEAP_BOOT_TRACE
+    xTaskCreate(heap_trace_task, "heaptrace", 3072, NULL, 20, NULL);
+#endif
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());

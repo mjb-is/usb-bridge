@@ -114,6 +114,17 @@ menu "usb-bridge"
         depends on UB_USB_TINYUSB
         default 1
 
+    config UB_TEST_SESSION_MIN_INTERNAL_KB
+        int "Test only: refuse new device sessions below this much free internal RAM (KB, 0: 48)"
+        default 0
+        help
+            For testing the low memory refusal of USB/IP and serial sessions.
+            Leave 0, which keeps the normal 48 KB.
+
+    config UB_HEAP_BOOT_TRACE
+        bool "Test only: log each new low of free internal RAM for 90 s after a start"
+        default n
+
     config UB_USB_AUTO_RETRY_S
         int "Seconds before a port refused for a limit is tried again"
         depends on UB_USB_TINYUSB

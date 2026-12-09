@@ -58,8 +58,13 @@ typedef struct {
 #if defined(ESP_PLATFORM)
 #include "sdkconfig.h"
 #endif
-// A new device session is refused when less internal RAM than this is free.
+// A new device session (USB/IP or serial) is refused when less internal RAM
+// than this is free. A test build can raise it to see the refusal.
+#if defined(CONFIG_UB_TEST_SESSION_MIN_INTERNAL_KB) && CONFIG_UB_TEST_SESSION_MIN_INTERNAL_KB > 0
+#define UB_SESSION_MIN_INTERNAL (CONFIG_UB_TEST_SESSION_MIN_INTERNAL_KB * 1024)
+#else
 #define UB_SESSION_MIN_INTERNAL (48 * 1024)
+#endif
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
 #define UB_MAX_SERVING 14
 #else

@@ -1691,6 +1691,18 @@ static void serve_serial(ub_node_t *n, ub_tls_t *t, const ub_hello_t *hl)
         snprintf(holder, sizeof(holder), "%s", h->name);
     }
     pthread_mutex_unlock(&n->lock);
+#ifdef ESP_PLATFORM
+    // As for USB/IP: a serial session takes internal RAM too (its TLS link,
+    // buffers and the USB transfers). Taking over from the current user
+    // frees theirs, so only a new session is checked.
+    if (!holder[0] && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < UB_SESSION_MIN_INTERNAL) {
+        const char *e = "the board is short of memory: too many devices in use at once";
+        UB_LOGW("serial of %s refused: %s", mine->busid, e);
+        send_reply(n, t, 0, e);
+        free(mine);
+        return;
+    }
+#endif
     int tk = take_over(n, mine);
     if (tk != 0) {
         char e[128];
