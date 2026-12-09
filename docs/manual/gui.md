@@ -13,8 +13,13 @@ attachments.
   which the service's control socket requires.
 * **Linux:** run `usbbridge-gui` as your normal user. Your user must be in the
   `usb-bridge` group (the installer adds the user who ran it; log out and in
-  again once). It needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), present on most
-  desktops.
+  again once). It needs GTK 3 and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`),
+  present on most desktops. Download `usbbridge-gui-VERSION-linux-amd64` for
+  x86-64 or `usbbridge-gui-VERSION-linux-arm64` for a Raspberry Pi 4 or 5 (or
+  any other 64 bit ARM machine) running a 64 bit desktop, make it executable
+  (`chmod +x`) and run it. It is a separate download, not part of the `.deb`,
+  `.rpm` or Arch packages. On a machine with no screen use the web page
+  instead ([Headless installs](headless.md)).
 
 If the app shows a red banner saying it cannot reach the service, start the
 service, and check the group membership or Administrator rights.

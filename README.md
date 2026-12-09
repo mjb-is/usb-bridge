@@ -79,7 +79,7 @@ that Linux and Windows already have, and adds what they lack.
 
 | | |
 |---|---|
-| Linux, x86-64 and arm64 (including Raspberry Pi 4 and 5) | sharing and using |
+| Linux, x86-64 and arm64 (including Raspberry Pi 4 and 5) | sharing and using; the desktop app is a separate download for both (arm64 needs a 64 bit desktop) |
 | Windows 10, 11 and Server 2019 or later, x64 | sharing and using |
 | Windows on ARM64 | built, but not yet run on ARM64 hardware |
 | Home Assistant OS | an app that uses and shares devices ([usb-bridge-ha](docs/manual/home-assistant.md)) |
