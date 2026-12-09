@@ -6,6 +6,21 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- ESP32-P4: a hub port whose device was not set up for lack of room (too many
+  devices or hubs, or a too long configuration descriptor) is switched on
+  again by itself every 5 minutes (`CONFIG_UB_USB_AUTO_RETRY_S`, 300 s), so
+  the device is set up once room has come free, and a device unplugged from a
+  port without power is noticed. Retry on the page still switches it on at
+  once. Tested with the hub limit at 6 and the retry at 60 s: the 7th hub's
+  port was refused, switched off and on every 60 s, and refused again while
+  the limit held.
+- ESP32 firmware: a new serial mode session is refused, with the reason "the board
+  is short of memory: too many devices in use at once", when less than 48 KB
+  of internal RAM is free, as USB/IP sessions already were. Tested with the
+  limit raised to 200 KB: a USB/IP import and a serial connection were both
+  refused with that reason.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

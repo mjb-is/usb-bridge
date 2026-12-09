@@ -64,7 +64,9 @@ Why, on the ESP32-S3:
   Billboard device, an Ethernet adapter and often HDMI, which use up all 8
   channels before anything plugged into the dock is reached. (On the P4 a
   USB-C dock works: tested with a FITFORT dock. Its card readers were not
-  seen, probably because they are USB 3 only.)
+  seen: the dock's USB 2 hub (VIA VL817, 4 ports) has all 4 ports in use by
+  other devices, so a card reader sits on the dock's USB 3 lanes only. The
+  P4 has USB 2 only, so a USB 3 only card reader is never seen.)
 * 5 V out. The native USB port must supply 5 V to the device. On the
   GoouuuTech ESP32-S3 N16R8 board that means bridging the IN-OUT pads; on
   other boards use a powered OTG arrangement (an OTG Y cable or a powered
@@ -228,10 +230,23 @@ What differs from the S3 boards:
   with plugged in or idle devices; bulk traffic and internal RAM set the
   limit: each device in use takes about 12 KB of internal RAM (156 KB free
   with none, 55 KB with 8), so a new device session is refused, with a
-  reason, when less than 48 KB is free.
+  reason, when less than 48 KB is free. Measured with Ethernet and 8
+  devices in use (a Sonoff Zigbee stick, a CSR Bluetooth adapter, Poly Savi
+  and BT700 headsets, a Yealink CP700 and three wireless HID receivers), free
+  internal RAM was about 59 KB. 40 new HTTPS connections to the board's page
+  (20 rounds of 2 at once) took it no lower than 47 KB, with no restart and no
+  device dropped. The short dips seen after a start are HTTPS handshakes of
+  the page in the web server task, not start up itself. Steady free internal
+  RAM with nothing in use is about 150 to 153 KB.
 * Configuration descriptors up to 2 KB. A device
   past those limits is not set up: its port is switched off, the log and
-  the tree say which limit, and the other ports carry on. Over-current on a
+  the tree say which limit, and the other ports carry on. The port is
+  switched on again by itself every 5 minutes (`CONFIG_UB_USB_AUTO_RETRY_S`,
+  300 s), so the device is set up once room has come free, and a device
+  unplugged from a port without power is noticed. Retry on the page still
+  switches it on at once. Tested with the hub limit lowered to 6 and the
+  retry at 60 s: the 7th hub's port was refused, switched off, switched on
+  again every 60 s, and refused again while the limit held. Over-current on a
   hub port is logged. A USB-C dock on a USB-A port shows a "billboard"
   device (its display mode is not available there): it is listed greyed
   out and never shared. Tested with a FITFORT USB-C dock (two VIA hubs and
@@ -298,6 +313,12 @@ chosen on the page (default 115200 8N1). One program at a time: a new
 connection takes over from the old one. Switching the mode on the page
 ends the current session; an attached computer comes back in the new mode
 by itself.
+
+A new serial session is refused, with the reason "the board is short of
+memory: too many devices in use at once", when less than 48 KB of internal
+RAM is free, as a USB/IP session is (see the ESP32-P4 section). Tested with
+the limit raised to 200 KB: a USB/IP import and a serial connection were both
+refused with that reason.
 
 Why it helps: fewer round trips per byte (one write instead of a USB/IP
 URB exchange), no 2 KiB `cdc_acm` window, and the adapter's own polling

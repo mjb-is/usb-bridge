@@ -90,6 +90,10 @@ Unit and in-process tests cover:
 | same, hot plug | a second device into a dock hub that already has one; unplug and replug on the board hub; a powered USB-C dock on a plain hub | all picked up; before the 0.3.0 fixes the 14th device waited until another was unplugged (device table leak and an 8 device list cap) |
 | same, limits | an 8th hub inside a Poly BT700 | with 6 hubs allowed it showed "too many devices or hubs" and nothing else was affected; with 10 allowed it is set up |
 | same, two identical serial-less devices | two CSR dongles 0a12:0001 | each gets its own key (`0a12:0001@busid`); both attached at once from the Debian node as two Bluetooth controllers |
+| ESP32-P4, hub limit lowered to 6 and the auto retry (`CONFIG_UB_USB_AUTO_RETRY_S`) at 60 s | the 7th hub's port | refused, switched off, switched on again every 60 s and refused again while the limit held |
+| ESP32-P4, free internal RAM below 48 KB with the limit raised to 200 KB | a USB/IP import and a serial connection | both refused with "the board is short of memory: too many devices in use at once" |
+| ESP32-P4, Ethernet, 8 devices in use, 40 new HTTPS connections to the page (20 rounds of 2 at once) | Sonoff Zigbee stick, CSR Bluetooth adapter, Poly Savi and BT700 headsets, Yealink CP700, three wireless HID receivers | free internal RAM about 59 KB with 8 in use and no lower than 47 KB during the connections; no restart, no device dropped; about 150 to 153 KB free with nothing in use |
+| ESP32-P4, card readers in a USB-C dock | card readers in a FITFORT dock | not seen: the dock's USB 2 hub (VIA VL817, 4 ports) has all 4 ports in use by other devices, so the reader sits on the USB 3 lanes only, and the P4 has USB 2 only |
 
 ### ESP32-P4 hub stress setup
 
