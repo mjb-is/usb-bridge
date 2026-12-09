@@ -77,8 +77,9 @@ This is the plan, in rough order. Nothing here is promised.
   board).
 - ESP32, both boards: 433 MHz, Z-Wave, Thread and Matter sticks. Expected to
   work but not yet tested on hardware.
-- ESP32: serial mode on the Linux and Windows nodes too (share a local serial
-  adapter as a network serial port). MQTT over TLS (`mqtts://`) is done (0.2.1).
+- Serial mode on the Linux and Windows nodes is built (see the changelog);
+  the Windows side is not yet tested on a Windows machine. MQTT over TLS
+  (`mqtts://`) is done (0.2.1).
 - Packages: code signing for the MSI and its programs, signed package
   repositories (apt, dnf), a Linux desktop app package, and a test of the
   ARM64 Windows build on ARM64 hardware (built and checked, never run).

@@ -103,14 +103,35 @@ use by peers, and attachments with their state:
 ### `local`
 
 Lists USB devices on this machine with busid, key, class, speed, whether
-shared, and who is using it.
+shared, how (`USB/IP` or `serial`), who is using it, and the serial port
+(`/dev/ttyUSB0`, `COM3`) the system made for it when there is one.
 
-### `share DEVICE [--allow PEER,PEER...]`
+### `share DEVICE [--allow PEER,PEER...] [--serial [--baud N] | --usbip]`
 
 Shares a device. Without `--allow` it is usable by every trusted peer
 (nodes that paired using a code from this machine). With `--allow`, only the
 named peers (trusted or not). Running `share` again on a shared device
-replaces its allow list.
+with `--allow` (or with neither `--allow` nor a mode) replaces its allow list.
+
+`--usbip` (the default for a new share) plugs the whole device into the other
+machine over USB/IP. `--serial` shares a USB serial adapter as a network
+serial port instead, the same way an ESP32 does in serial mode: this machine
+keeps the adapter, opens its serial port (a `ttyUSB` or `ttyACM` device on
+Linux and the Raspberry Pi, a COM port on Windows) and carries only its data.
+CDC ACM, CP210x, CH34x and FTDI adapters work, whatever the system has a
+serial driver for. While a device is in serial mode it is not bound to
+usbip-host or usbipd-win. Choosing a mode alone (`share KEY --serial`) keeps
+who may use an existing share. `--baud` is the rate a plain socket client
+gets (default 115200 8N1); a client that speaks RFC 2217 sets its own baud
+rate, format, DTR and RTS, and sees CTS, DSR, RI and DCD change.
+
+One program at a time uses a serial port. A new connection from the same
+node takes over from the old one; another node is refused with "in use by
+NAME" until it is free. The machine that uses the port attaches it with
+`attach`, exactly as for an ESP32 (see below). Linux and the Raspberry Pi
+need no extra driver for serial mode. On Windows the adapter needs its normal
+COM port driver and must not be bound in usbipd-win (usb-bridge unbinds it
+when you choose serial); usbipd-win is still needed to list the devices.
 
 A device without a serial number is shared by port (busid), so plugging
 an identical device into another port does not share it too.
@@ -150,15 +171,16 @@ device in use. See [Reverse connect](reverse-connect.md).
 
 Lists the devices `PEER` shares with this node: busid, key, class, speed,
 state (`free`, `in use (by you)`, `in use (by another node)`, `unplugged`)
-and mode (`USB/IP`, or `serial` for a device an ESP32 shares as a serial
-port).
+and mode (`USB/IP`, or `serial` for a device shared as a serial port, by an
+ESP32 or by a Linux or Windows node).
 
 ### `attach PEER DEVICE [--listen HOST:PORT]`
 
 Attaches a remote device and keeps it attached (remembered across restarts).
 Prefer the full key: it survives the device moving to another port on the peer.
 
-A device in serial mode (an ESP32 drives the serial adapter itself, see
+A device in serial mode (an ESP32 or a Linux or Windows node drives the
+serial adapter itself, see
 [serial bridge mode](../../firmware/esp32/README.md#serial-bridge-mode)) is
 not plugged in here. It is offered as a network serial port on
 `127.0.0.1:7000` (the first free port from 7000, kept in the config), or on

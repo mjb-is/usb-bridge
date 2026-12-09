@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -57,11 +58,15 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		}
 		fmt.Fprintf(tw, "\nShared devices (%d):\n", len(s.Shares))
 		for _, sh := range s.Shares {
-			fmt.Fprintf(tw, "  %s\t%s\n", sh.Device, view.AllowText(sh.Allow))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", sh.Device, view.ShareModeText(sh), view.AllowText(sh.Allow))
 		}
 		fmt.Fprintf(tw, "\nIn use by peers (%d):\n", len(s.Sessions))
 		for _, se := range s.Sessions {
-			fmt.Fprintf(tw, "  %s\t%s\tsince %s\n", se.BusID, se.Peer, se.Started.Format(time.DateTime))
+			kind := ""
+			if se.Serial {
+				kind = " (serial port)"
+			}
+			fmt.Fprintf(tw, "  %s\t%s\tsince %s%s\n", se.BusID, se.Peer, se.Started.Format(time.DateTime), kind)
 		}
 		fmt.Fprintf(tw, "\nAttachments (%d):\n", len(s.Attachments))
 		for _, at := range s.Attachments {
@@ -79,13 +84,17 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(tw, "BUSID\tKEY\tCLASS\tSPEED\tSHARED\tIN USE\tDESCRIPTION")
+		fmt.Fprintln(tw, "BUSID\tKEY\tCLASS\tSPEED\tSHARED\tMODE\tIN USE\tDESCRIPTION")
 		for _, d := range devs {
 			inUse := view.Yes(d.InUse)
 			if d.InUseBy != "" {
 				inUse = d.InUseBy
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.BusID, d.Key, view.Dash(d.Class), view.Speed(d.Speed), view.Yes(d.Shared), inUse, view.Describe(&d.RemoteDevice))
+			desc := view.Describe(&d.RemoteDevice)
+			if d.SerialPort != "" {
+				desc += " (serial port " + d.SerialPort + ")"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.BusID, d.Key, view.Dash(d.Class), view.Speed(d.Speed), view.Yes(d.Shared), view.LocalModeText(d), inUse, desc)
 		}
 	case "share":
 		if err := need(args, 1, "DEVICE"); err != nil {
@@ -93,11 +102,36 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		}
 		fs := flag.NewFlagSet("share", flag.ContinueOnError)
 		allow := fs.String("allow", "", "comma separated peer names (default all trusted peers)")
+		serial := fs.Bool("serial", false, "share the adapter as a network serial port instead of over USB/IP")
+		usbipMode := fs.Bool("usbip", false, "share the device over USB/IP (the default for a new share)")
+		baud := fs.Int("baud", 0, "with --serial: the baud rate plain socket clients get (default 115200)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
+		if *serial && *usbipMode {
+			return errors.New("choose --serial or --usbip, not both")
+		}
+		if *baud != 0 && *usbipMode {
+			return errors.New("--baud only applies to --serial")
+		}
+		mode := ""
+		switch {
+		case *serial:
+			mode = config.ModeSerial
+		case *usbipMode:
+			mode = config.ModeUSBIP
+		}
 		list := view.SplitNames(*allow)
-		id, err := c.Share(args[0], list)
+		allowGiven := false
+		fs.Visit(func(f *flag.Flag) { allowGiven = allowGiven || f.Name == "allow" })
+		var id string
+		var err error
+		if mode != "" && !allowGiven {
+			// Choosing the mode alone keeps who may use an existing share.
+			id, err = c.SetShareMode(args[0], mode, *baud)
+		} else {
+			id, err = c.ShareMode(args[0], list, mode, *baud)
+		}
 		if err != nil {
 			return err
 		}
@@ -106,6 +140,9 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 			fmt.Print(" (the device has no serial number, so the share is tied to this USB port)")
 		}
 		fmt.Println()
+		if mode == config.ModeSerial {
+			fmt.Println("Shared as a serial port: other machines attach it as a local TCP port (tcp://, socket:// or rfc2217://).")
+		}
 		if len(list) == 0 {
 			fmt.Println("Usable by every node that paired with this one using a code from 'usbbridge pair-code'.")
 		}

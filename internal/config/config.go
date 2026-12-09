@@ -27,7 +27,24 @@ type Share struct {
 	Device string `json:"device"`
 	// Allow lists peer names that may use it. Empty means every paired peer.
 	Allow []string `json:"allow,omitempty"`
+	// Mode is "" or "usbip" (the default: the device is plugged into the
+	// other machine over USB/IP) or "serial" (this node opens the adapter's
+	// serial port itself and carries only its data, like the ESP32 serial
+	// bridge mode).
+	Mode string `json:"mode,omitempty"`
+	// Baud is the rate a plain socket client gets in serial mode (0 means
+	// 115200). RFC 2217 clients set their own.
+	Baud int `json:"baud,omitempty"`
 }
+
+// Share modes.
+const (
+	ModeUSBIP  = "usbip"
+	ModeSerial = "serial"
+)
+
+// Serial reports whether the share is in serial mode.
+func (sh *Share) Serial() bool { return sh.Mode == ModeSerial }
 
 // Peer is a paired node.
 type Peer struct {

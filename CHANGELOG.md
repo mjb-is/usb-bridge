@@ -12,6 +12,24 @@ All notable changes are recorded here. The format follows
   arm64 runner because the app needs cgo (GTK 3 and WebKitGTK 4.1). Tested on a
   Raspberry Pi 5 with Debian 13. Like the x86-64 app it is a separate
   download, not part of the packages.
+- Serial mode on the Linux, Raspberry Pi and Windows nodes: `usbbridge share
+  KEY --serial` shares a USB serial adapter (CDC ACM, CP210x, CH34x, FTDI) as
+  a network serial port instead of over USB/IP, with the same protocol as the
+  ESP32 serial bridge mode, so a node that attaches an ESP32 serial device
+  attaches this one the same way (`tcp://`, `socket://`, `rfc2217://` on
+  127.0.0.1:7000). The node opens the tty (Linux) or COM port (Windows,
+  found through the registry) itself and serves RFC 2217: baud rate, format,
+  DTR, RTS, break and the modem lines. One program at a time: the same node
+  taking over, another node refused. USB/IP stays the default; `--usbip`
+  switches back, and a device in serial mode is not bound to usbip-host or
+  usbipd-win. The mode shows in `status`, `local` and `remote`, and can be
+  chosen in the desktop app, the web page and the Home Assistant app (a
+  Serial port option in the share dialog, Change on a shared device) and in
+  the TUI (`m`). Pure Go (golang.org/x/sys only), so the Linux build stays
+  static. Windows is built and unit tested, not yet tested on a Windows
+  machine.
+- `test/lab/serial-live.sh`: serial mode end to end with a g_serial gadget
+  and pyserial.
 
 ### Changed
 - ESP32-P4: a hub port whose device was not set up for lack of room (too many

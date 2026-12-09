@@ -110,7 +110,7 @@ function render() {
   $("n-sessions").textContent = sessions.length;
   $("n-attach").textContent = att.length;
   $("ov-sessions").innerHTML = sessions.length
-    ? sessions.map((s) => `<div class="item"><div><div class="main">${esc(s.busid)}</div><div class="sub">since ${new Date(s.started).toLocaleTimeString()}</div></div><span class="pill warn">${esc(s.peer)}</span></div>`).join("")
+    ? sessions.map((s) => `<div class="item"><div><div class="main">${esc(s.busid)}</div><div class="sub">since ${new Date(s.started).toLocaleTimeString()}${s.serial ? " · serial port" : ""}</div></div><span class="pill warn">${esc(s.peer)}</span></div>`).join("")
     : `<div class="sub">No peer is using a device from this machine.</div>`;
   $("ov-attach").innerHTML = att.length
     ? att.map((a) => `<div class="item"><div><div class="main">${esc(label(a.device))}</div><div class="sub">from ${esc(a.peer)}${a.where ? " · " + esc(a.where) : ""}</div></div>${pill(a.state)}</div>`).join("")
@@ -160,10 +160,10 @@ async function loadLocal() {
     <tr>
       <td><div>${esc(d.description)}</div><div class="sub">${esc(d.key)}</div></td>
       <td>${esc(d.busid)}</td><td>${esc(d.class)}</td><td>${esc(d.speed)}</td>
-      <td>${d.shared ? (d.state !== "-" ? pill(d.state) : '<span class="pill info">shared</span>') : '<span class="pill mute">not shared</span>'}</td>
-      <td>${d.shared
-        ? `<button class="btn secondary" data-unshare="${i}">Stop sharing</button>`
-        : `<button class="btn" data-share="${i}">Share</button>`}</td>
+      <td>${d.shared ? (d.state !== "-" ? pill(d.state) : `<span class="pill info">shared</span>`) + `<div class="sub">${d.mode === "serial" ? "as a serial port" : "over USB/IP"}</div>` : '<span class="pill mute">not shared</span>'}${d.serialPort ? `<div class="sub">serial port ${esc(d.serialPort)}</div>` : ""}</td>
+      <td><div class="row">${d.shared
+        ? `<button class="btn secondary" data-unshare="${i}">Stop sharing</button>${d.canSerial ? `<button class="btn secondary" data-share="${i}">Change</button>` : ""}`
+        : `<button class="btn" data-share="${i}">Share</button>`}</div></td>
     </tr>`).join("");
   rows.querySelectorAll("[data-share]").forEach((b) => b.addEventListener("click", () => shareDialog(devs[+b.dataset.share])));
   rows.querySelectorAll("[data-unshare]").forEach((b) => b.addEventListener("click", () => {
@@ -174,19 +174,35 @@ async function loadLocal() {
 }
 
 function shareDialog(d) {
+  const serialNow = d.shared && d.mode === "serial";
+  // USB/IP stays the default. A serial port suits USB serial adapters (Zigbee
+  // and Z-Wave sticks, Arduino and ESP boards): the device stays on this computer.
+  const serialOffer = d.canSerial || serialNow
+    ? `<label class="check"><input type="radio" name="mode" value="serial" ${serialNow ? "checked" : ""}> Serial port: this computer keeps the adapter and shares its serial port (for Zigbee2MQTT, ZHA, pyserial)</label>`
+    : `<div class="sub">This device does not look like a serial adapter, so it can be shared over USB/IP only.</div>`;
   modal(`
-    <h3>Share ${esc(d.description)}</h3>
-    <p>The device leaves this computer while shared. Leave the list empty to let every machine that paired with a code from this computer use it.</p>
-    <label for="allow">Only these machines (optional, comma separated)</label>
+    <h3>${d.shared ? "Change sharing of" : "Share"} ${esc(d.description)}</h3>
+    <label>How to share it</label>
+    <label class="check"><input type="radio" name="mode" value="usbip" ${serialNow ? "" : "checked"}> USB/IP: the whole device is plugged into the other machine${d.shared ? "" : " (it leaves this computer while shared)"}</label>
+    ${serialOffer}
+    <div id="baud-row" class="hidden"><label for="baud">Baud rate for plain socket clients (RFC 2217 clients choose their own)</label>
+    <input id="baud" placeholder="115200" inputmode="numeric"></div>
+    ${d.shared ? `<p class="sub">The machines that may use it stay as they are.</p>` : `<label for="allow">Only these machines (optional, comma separated)</label>
     <input id="allow" placeholder="e.g. homeserver, office-pc">
-    <div class="row"><button class="btn secondary" id="cancel">Cancel</button><button class="btn" id="ok">Share</button></div>`,
+    <p class="sub">Leave the list empty to let every machine that paired with a code from this computer use it.</p>`}
+    <div class="row"><button class="btn secondary" id="cancel">Cancel</button><button class="btn" id="ok">${d.shared ? "Save" : "Share"}</button></div>`,
     () => {
-      $("allow").focus();
+      const chosen = () => (document.querySelector('input[name="mode"]:checked') || { value: "usbip" }).value;
+      const sync = () => $("baud-row").classList.toggle("hidden", chosen() !== "serial");
+      document.querySelectorAll('input[name="mode"]').forEach((r) => r.addEventListener("change", sync));
+      sync();
+      if ($("allow")) $("allow").focus();
       $("cancel").onclick = closeModal;
       $("ok").onclick = () => {
-        const allow = $("allow").value;
+        const allow = $("allow") ? $("allow").value : "", mode = chosen(), baud = parseInt($("baud").value, 10) || 0;
         closeModal();
-        act(() => api().Share(d.busid, allow), (id) => `Shared ${d.description}` + (id.includes(":") ? "" : " (no serial number: tied to this USB port)"));
+        act(() => (d.shared ? api().SetShareMode(d.busid, mode, baud) : api().Share(d.busid, allow, mode, baud)),
+          (id) => `Shared ${d.description}${mode === "serial" ? " as a serial port" : ""}` + (id.includes(":") ? "" : " (no serial number: tied to this USB port)"));
       };
     });
 }
@@ -254,7 +270,7 @@ async function loadRemote(peer) {
     const btn = mine ? `<span class="pill ok">attached</span>`
       : elsewhere ? `<button class="btn" disabled title="Another machine is using it">In use</button>`
       : d.present ? `<button class="btn" data-attach="${i}">Attach</button>` : "";
-    return `<div class="item"><div><div class="main">${esc(d.description)}</div><div class="sub">${esc(d.key)} · ${esc(d.speed)} · ${pill(d.state)}</div></div>${btn}</div>`;
+    return `<div class="item"><div><div class="main">${esc(d.description)}</div><div class="sub">${esc(d.key)} · ${esc(d.speed)}${d.mode === "serial" ? " · serial port" : ""} · ${pill(d.state)}</div></div>${btn}</div>`;
   }).join("") : `<div class="sub">${esc(peer)} does not share anything with this computer.</div>`;
   $("remote-list").querySelectorAll("[data-attach]").forEach((b) => b.addEventListener("click", () => {
     const d = devs[+b.dataset.attach];

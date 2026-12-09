@@ -88,6 +88,7 @@ type PeerRow struct {
 type ShareRow struct {
 	Device string `json:"device"`
 	Allow  string `json:"allow"`
+	Mode   string `json:"mode"` // "usbip" or "serial"
 }
 
 // DeviceRow is a local or remote device with display strings.
@@ -100,6 +101,12 @@ type DeviceRow struct {
 	Shared      bool   `json:"shared"`
 	State       string `json:"state"`
 	Present     bool   `json:"present"`
+	// Mode is "serial" for a device offered as a network serial port, else "usbip".
+	Mode string `json:"mode"`
+	// CanSerial: a local device that can be shared as a serial port;
+	// SerialPort is the port the operating system made for it (local only).
+	CanSerial  bool   `json:"canSerial"`
+	SerialPort string `json:"serialPort,omitempty"`
 }
 
 // GetOverview returns the node status, or Reachable=false with the reason.
@@ -139,7 +146,11 @@ func (a *App) GetOverview() Overview {
 			CanList: p.Addr != "" || in, Reverse: p.Reverse, CanReverse: p.Addr != "", Link: view.LinkText(p, s.Links)})
 	}
 	for _, sh := range s.Shares {
-		o.Shares = append(o.Shares, ShareRow{Device: sh.Device, Allow: view.AllowText(sh.Allow)})
+		mode := "usbip"
+		if sh.Serial() {
+			mode = "serial"
+		}
+		o.Shares = append(o.Shares, ShareRow{Device: sh.Device, Allow: view.AllowText(sh.Allow), Mode: mode})
 	}
 	return o
 }
@@ -149,8 +160,12 @@ func row(d *wire.RemoteDevice) DeviceRow {
 	if desc == "-" {
 		desc = d.Key
 	}
+	mode := "usbip"
+	if d.Mode == wire.ModeSerial {
+		mode = "serial"
+	}
 	return DeviceRow{BusID: d.BusID, Key: d.Key, Description: desc, Class: view.Dash(d.Class),
-		Speed: view.Speed(d.Speed), State: view.RemoteState(d), Present: d.Present}
+		Speed: view.Speed(d.Speed), State: view.RemoteState(d), Present: d.Present, Mode: mode}
 }
 
 // GetLocal lists this machine's USB devices.
@@ -163,6 +178,7 @@ func (a *App) GetLocal() ([]DeviceRow, error) {
 	for i := range devs {
 		r := row(&devs[i].RemoteDevice)
 		r.Shared = devs[i].Shared
+		r.CanSerial, r.SerialPort = devs[i].CanSerial, devs[i].SerialPort
 		r.State = "-"
 		if devs[i].InUseBy != "" {
 			r.State = "in use by " + devs[i].InUseBy
@@ -185,10 +201,19 @@ func (a *App) GetRemote(peer string) ([]DeviceRow, error) {
 	return out, nil
 }
 
-// Share shares a device; allow is a comma separated list (empty: trusted peers).
-func (a *App) Share(device, allow string) (string, error) {
-	id, err := a.api.Share(device, view.SplitNames(allow))
+// Share shares a device; allow is a comma separated list (empty: trusted
+// peers). mode is "usbip" or "serial" (empty keeps the mode of an existing
+// share); baud is the rate plain socket clients get in serial mode (0 keeps it).
+func (a *App) Share(device, allow, mode string, baud int) (string, error) {
+	id, err := a.api.ShareMode(device, view.SplitNames(allow), mode, baud)
 	return id, a.wrap(err)
+}
+
+// SetShareMode changes how a shared device is offered ("usbip" or "serial")
+// and keeps the machines that may use it.
+func (a *App) SetShareMode(device, mode string, baud int) error {
+	_, err := a.api.SetShareMode(device, mode, baud)
+	return a.wrap(err)
 }
 
 // Unshare stops sharing a device.

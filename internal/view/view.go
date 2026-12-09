@@ -3,6 +3,7 @@
 package view
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -75,6 +76,29 @@ func RemoteState(d *wire.RemoteDevice) string {
 		return "in use"
 	}
 	return "free"
+}
+
+// ShareModeText names how a share is offered: "USB/IP" or "serial port".
+func ShareModeText(sh config.Share) string {
+	if sh.Serial() {
+		if sh.Baud > 0 {
+			return fmt.Sprintf("serial port (%d baud for plain sockets)", sh.Baud)
+		}
+		return "serial port"
+	}
+	return "USB/IP"
+}
+
+// LocalModeText gives the mode column for a local device: "-" while it is
+// not shared, else "USB/IP" or "serial".
+func LocalModeText(d daemon.LocalDevice) string {
+	switch {
+	case !d.Shared:
+		return "-"
+	case d.Mode == wire.ModeSerial:
+		return "serial"
+	}
+	return "USB/IP"
 }
 
 // AllowText describes a share's allow list.

@@ -18,6 +18,9 @@ type HostDevice struct {
 	Dev usbip.Device // the record sent in a USB/IP device list
 	// Driver currently bound (Linux) or state text (Windows), for display only.
 	Driver string
+	// Instance is the Windows device instance id (USB\VID_x&PID_y\serial),
+	// used to find the device's COM port. Empty elsewhere.
+	Instance string
 }
 
 // HostBackend owns local devices and exports them.

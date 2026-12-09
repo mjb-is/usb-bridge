@@ -40,7 +40,11 @@ service, and check the group membership or Administrator rights.
 * **This machine**: the USB devices plugged into this computer. **Share**
   offers a device to paired machines (optionally only to named ones); **Stop
   sharing** gives it back to this computer. The status shows which peer is
-  using a shared device.
+  using a shared device. The share dialog offers **USB/IP** (the default) or,
+  for a USB serial adapter, **Serial port**: this computer keeps the adapter
+  and shares its serial port, for Zigbee2MQTT, ZHA and pyserial on the other
+  machine. **Change** on a shared device switches between the two and keeps
+  who may use it.
 * **Peers**: the machines paired with this one, and how ("Uses this
   machine's devices", "This machine uses its devices", "Both ways"). Choose
   one to see what it shares with you and **Attach** a device. **Unpair**
