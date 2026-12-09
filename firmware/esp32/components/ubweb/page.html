@@ -891,7 +891,7 @@ function renderUsb(e) {
             : what.includes("over-current") ? "A device draws more than the port can give: use a powered hub."
             : "Unplug it and plug it in again."));
           if (limit && hubPort) {
-            det.appendChild(el("div", "muted", "The port is switched off so the device is not tried again and again. Retry switches it on (a restart does too)."));
+            det.appendChild(el("div", "muted", "The port is switched off so the device is not tried again and again. It is tried again by itself every 5 minutes; Retry does it now."));
             if (e.authed) {
               const acts = el("div", "acts");
               const b = el("button", "", "Retry");

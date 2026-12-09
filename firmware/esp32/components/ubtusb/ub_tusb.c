@@ -881,6 +881,9 @@ static const ub_backend_ops_t ops = {
 #define STUCK_MS 10000
 #define CYCLE_OFF_MS 1000
 #define CYCLES_MAX 2
+#define UB_TUSB_AUTO_RETRY_S CONFIG_UB_USB_AUTO_RETRY_S
+#define UB_STR_(x) #x
+#define UB_STR(x) UB_STR_(x)
 typedef struct {
     TickType_t since;     // connected without a device since (0: not waiting)
     uint16_t status;      // last wPortStatus
@@ -891,6 +894,8 @@ typedef struct {
     uint8_t off;          // switched off by us after a limit (see tuh_enum_failed_cb); on again by retry or restart
     uint8_t off_pending;  // switch it off at the next tick
     uint8_t retry_pending; // switch it on again at the next tick (ub_tusb_port_retry)
+    uint8_t auto_retry;   // the pending retry is the automatic one (for the log)
+    TickType_t off_at;    // when it was switched off (for the automatic retry)
 } wport_t;
 static struct {
     uint8_t hub;          // hub address being asked, 0 when idle
@@ -986,8 +991,9 @@ void tuh_hub_over_current_cb(uint8_t hub_addr, uint8_t hub_port, bool active) { 
 // descriptor did, 2.3 s after the port was disabled: C_PORT_CONNECTION with
 // the port still connected), and the hub driver sets them up again, every
 // few seconds. So the port's power is also switched off here: it stays off,
-// with the reason on the page, until Retry (ub_tusb_port_retry) or a
-// restart. The watchdog never power cycles such a port.
+// with the reason on the page, until Retry (ub_tusb_port_retry), the
+// automatic retry (off_tick, every UB_TUSB_AUTO_RETRY_S) or a restart. The
+// watchdog never power cycles such a port.
 void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint8_t reason)
 {
     (void)rhport;
@@ -995,7 +1001,8 @@ void tuh_enum_failed_cb(uint8_t rhport, uint8_t hub_addr, uint8_t hub_port, uint
     port_name(hub_addr, hub_port, n, sizeof(n));
     int limit = reason == TUH_ENUM_FAIL_NO_ADDRESS ? UB_TUSB_PORT_LIMIT_ADDR : UB_TUSB_PORT_LIMIT_CONFIG;
     int on_hub = hub_addr != 0 && hub_addr < NADDR && hub_port >= 1 && hub_port <= WD_PORTS;
-    const char *after = on_hub ? "that port is switched off until Retry on the page or a restart"
+    const char *after = on_hub ? "that port is switched off and tried again every " UB_STR(UB_TUSB_AUTO_RETRY_S)
+                                 " s (Retry on the page does it now)"
                                : "the board's port stays unused until the device is unplugged";
     if (reason == TUH_ENUM_FAIL_NO_ADDRESS) {
         UB_LOGW("usb: the device on %s was not set up: too many devices or hubs (at most %d devices and %d hubs); %s",
@@ -1022,19 +1029,29 @@ static void off_cb(tuh_xfer_t *x)
 static void retry_take(void);
 
 // From the task loop: switch off the ports refused for a limit, and on
-// again those asked for by Retry.
+// again those asked for by Retry. A port switched off is also switched on
+// again by itself every UB_TUSB_AUTO_RETRY_S: room may have come free, and a
+// device unplugged from a port without power is only noticed that way.
 static void off_tick(void)
 {
     retry_take();
+    TickType_t now = xTaskGetTickCount();
     for (uint8_t a = 1; a < NADDR; a++) {
         for (uint8_t p = 1; p <= WD_PORTS; p++) {
             wport_t *w = &wd.p[a][p];
+            if (w->off && !w->retry_pending && is_hub(a) &&
+                now - w->off_at >= pdMS_TO_TICKS(UB_TUSB_AUTO_RETRY_S * 1000)) {
+                w->retry_pending = 1;
+                w->auto_retry = 1;
+            }
             if (w->retry_pending) {
                 if (hub_port_set_feature(a, p, HUB_FEATURE_PORT_POWER, off_cb, 0)) {
                     char n[48];
                     port_name(a, p, n, sizeof(n));
-                    UB_LOGI("usb: %s switched on again (Retry)", n);
+                    UB_LOGI("usb: %s switched on again (%s)", n,
+                            w->auto_retry ? "automatic retry, every " UB_STR(UB_TUSB_AUTO_RETRY_S) " s" : "Retry");
                     w->retry_pending = 0;
+                    w->auto_retry = 0;
                     w->off = 0;
                     w->off_pending = 0;
                     w->limit = 0;
@@ -1046,6 +1063,7 @@ static void off_tick(void)
                 if (hub_port_clear_feature(a, p, HUB_FEATURE_PORT_POWER, off_cb, 0)) {
                     w->off_pending = 0;
                     w->off = 1;
+                    w->off_at = now;
                 }
                 return;
             }

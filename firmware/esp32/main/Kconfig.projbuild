@@ -114,6 +114,17 @@ menu "usb-bridge"
         depends on UB_USB_TINYUSB
         default 1
 
+    config UB_USB_AUTO_RETRY_S
+        int "Seconds before a port refused for a limit is tried again"
+        depends on UB_USB_TINYUSB
+        range 30 86400
+        default 300
+        help
+            A hub port whose device was not set up for lack of room (too many
+            devices or hubs, or a too long descriptor) is switched off, and
+            switched on again by itself after this many seconds, and so on.
+            Retry on the page does it at once.
+
     config UB_USB_MIXED_DEFAULT
         bool "Use the TinyUSB backend (USB speed: mixed) by default"
         depends on UB_USB_TINYUSB
