@@ -498,11 +498,12 @@ static void heap_trace_task(void *arg)
 #endif
     while (esp_timer_get_time() < end) {
 #if CONFIG_UB_HEAP_INTEGRITY_WATCH
-        // Test only: the whole internal heap checked every 20 ms; the first
-        // failure says when (and the check prints where).
+        // Test only: every heap (internal and PSRAM) checked every 20 ms; the
+        // first failure says when (and the check prints where). Use light
+        // poisoning with it: comprehensive checks every free byte of PSRAM.
         if (esp_timer_get_time() >= next_check) {
             checks++;
-            if (!heap_caps_check_integrity(MALLOC_CAP_INTERNAL, true)) {
+            if (!heap_caps_check_integrity_all(true)) {
                 ESP_LOGE(TAG, "heap trace: INTEGRITY FAILED at %lld ms after the start (check %d)",
                          (long long)((esp_timer_get_time() - t0) / 1000), checks);
                 break;

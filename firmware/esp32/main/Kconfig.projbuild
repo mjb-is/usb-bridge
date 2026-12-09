@@ -126,7 +126,7 @@ menu "usb-bridge"
         default n
 
     config UB_HEAP_INTEGRITY_WATCH
-        bool "Test only: check the internal heap every 20 ms while the boot trace runs"
+        bool "Test only: check every heap every 20 ms while the boot trace runs"
         depends on UB_HEAP_BOOT_TRACE
         default n
 
