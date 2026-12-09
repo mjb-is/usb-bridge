@@ -243,20 +243,21 @@ func (p *winPort) io(b []byte, write bool) (int, error) {
 			// Closed, timed out or failed: cancel and let the call finish.
 			windows.CancelIoEx(p.h, &ov)
 			windows.GetOverlappedResult(p.h, &ov, &n, true)
+			// Bytes that went out before the cancel count: report them.
 			switch {
 			case p.closing.Load():
-				return 0, io.ErrClosedPipe
+				return int(n), io.ErrClosedPipe
 			case werr != nil:
-				return 0, werr
+				return int(n), werr
 			}
-			return 0, errors.New("the adapter did not accept data in time")
+			return int(n), errors.New("the adapter did not accept data in time")
 		}
 		if err := windows.GetOverlappedResult(p.h, &ov, &n, true); err != nil {
 			if p.closing.Load() {
-				return 0, io.ErrClosedPipe
+				return int(n), io.ErrClosedPipe
 			}
-			if err == windows.ERROR_OPERATION_ABORTED && n == 0 {
-				continue // aborted by a purge or a settings change: read again
+			if retryAborted(write, err == windows.ERROR_OPERATION_ABORTED, p.closing.Load(), n) {
+				continue // a read aborted by a purge or a settings change: read again
 			}
 			return int(n), err
 		}

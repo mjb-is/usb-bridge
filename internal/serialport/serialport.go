@@ -110,5 +110,14 @@ func dcbFlags(parity Parity, dtr, rts bool) uint32 {
 	return f
 }
 
+// retryAborted decides whether an I/O call that Windows ended as aborted
+// should be issued again: only a read that moved no data while the port is
+// still open (a purge or a settings change aborts the read in progress). A
+// write is never repeated: it may have gone out in part, and its timeout
+// would start again.
+func retryAborted(write, aborted, closing bool, n uint32) bool {
+	return !write && aborted && !closing && n == 0
+}
+
 // ErrUnsupported is returned on platforms without serial support.
 var ErrUnsupported = errors.New("serial ports are not supported on this platform")

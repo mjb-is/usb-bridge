@@ -171,7 +171,14 @@ func TestTermiosBaudAndTolerance(t *testing.T) {
 }
 
 func TestSetLineKeepsOldSettingsWhenRefused(t *testing.T) {
-	m, slave := openPty(t)
+	_, slave := openPty(t)
+	// Read the settings from the slave side, the one Open uses. Opened first:
+	// Open takes the port exclusively.
+	sfd, err := unix.Open(slave, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		t.Skipf("cannot open the pty slave: %v", err)
+	}
+	defer unix.Close(sfd)
 	p, err := Open(slave)
 	if err != nil {
 		t.Skipf("cannot open the pty slave: %v", err)
@@ -183,9 +190,9 @@ func TestSetLineKeepsOldSettingsWhenRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := p.SetLine(Line{Baud: 57600, DataBits: 7, Parity: ParityEven, StopBits: Stop2}); err == nil {
-		t.Skip("this pty keeps 7E2: nothing to test")
+		t.Skip("SKIPPED, nothing tested: this pty accepted 7E2, so there was no refusal to roll back")
 	}
-	tt, err := unix.IoctlGetTermios(int(m.Fd()), unix.TCGETS2)
+	tt, err := unix.IoctlGetTermios(sfd, unix.TCGETS2)
 	if err != nil {
 		t.Fatal(err)
 	}

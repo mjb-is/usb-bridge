@@ -63,22 +63,28 @@ func (c *preConn) Read(b []byte) (int, error) {
 }
 
 // watchPeer calls gone when the peer closes the connection and returns a
-// stop function that ends the watch and gives back a byte the peer sent in
-// the meantime, if any. It is used while a request waits for the device, when
-// a well behaved peer sends nothing.
+// stop function that ends the watch and gives back any bytes the peer sent in
+// the meantime. It is used while a request waits for the device, when a well
+// behaved peer sends nothing; it keeps reading until the wait ends, so a close
+// after early bytes is not missed.
 func watchPeer(c net.Conn, gone func()) (stop func() []byte) {
 	done := make(chan struct{})
 	var pre []byte
 	go func() {
 		defer close(done)
-		var b [1]byte
-		n, err := c.Read(b[:])
-		if n > 0 {
-			pre = []byte{b[0]}
-		}
-		var ne net.Error
-		if err != nil && !(errors.As(err, &ne) && ne.Timeout()) {
-			gone()
+		buf := make([]byte, 512)
+		for {
+			n, err := c.Read(buf)
+			if len(pre) < 64<<10 {
+				pre = append(pre, buf[:n]...) // early bytes are handed back by stop
+			}
+			if err != nil {
+				var ne net.Error
+				if !(errors.As(err, &ne) && ne.Timeout()) {
+					gone() // closed: the wait is over
+				}
+				return
+			}
 		}
 	}()
 	return func() []byte {

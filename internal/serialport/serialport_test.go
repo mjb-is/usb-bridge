@@ -39,6 +39,25 @@ func TestDCBFlags(t *testing.T) {
 	}
 }
 
+func TestRetryAborted(t *testing.T) {
+	for _, c := range []struct {
+		name                    string
+		write, aborted, closing bool
+		n                       uint32
+		want                    bool
+	}{
+		{"aborted read, nothing read", false, true, false, 0, true},
+		{"aborted write is not repeated", true, true, false, 0, false},
+		{"aborted read that got bytes", false, true, false, 5, false},
+		{"aborted read while closing", false, true, true, 0, false},
+		{"other error", false, false, false, 0, false},
+	} {
+		if got := retryAborted(c.write, c.aborted, c.closing, c.n); got != c.want {
+			t.Errorf("%s: got %v", c.name, got)
+		}
+	}
+}
+
 func TestLineValidate(t *testing.T) {
 	if err := DefaultLine.Validate(); err != nil {
 		t.Fatal(err)

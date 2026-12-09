@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -600,6 +601,56 @@ func TestSerialPeerGoingAwayEndsTheWait(t *testing.T) {
 			t.Fatal("the session was kept after the peer went away")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// An early byte followed by a close, before the port is open, must still
+// end the wait.
+func TestSerialEarlyByteThenCloseEndsTheWait(t *testing.T) {
+	host, srv, c1, _ := serialTrio(t)
+	host.waitFor = 20 * time.Second
+	if _, err := srv.d.ShareMode("10c4:ea60", nil, config.ModeSerial, 0); err != nil {
+		t.Fatal(err)
+	}
+	host.noPort.Store(true)
+	conn, _, err := c1.d.dialPeer(context.Background(), "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire.WriteLine(conn, wire.Hello{V: wire.ProtocolVersion, Op: wire.OpSerial, Device: "1-1", Mode: wire.SerialRaw})
+	waitFor(t, "the request to wait for the port", func() bool { return len(srv.d.Sessions()) == 1 })
+	conn.Write([]byte{0x41})
+	time.Sleep(100 * time.Millisecond)
+	hardClose(conn)
+	deadline := time.Now().Add(3 * time.Second)
+	for len(srv.d.Sessions()) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the close after an early byte was missed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Bytes a peer sends before the port is open are not lost.
+func TestSerialEarlyBytesAreDelivered(t *testing.T) {
+	_, srv, c1, _ := serialTrio(t)
+	if _, err := srv.d.ShareMode("10c4:ea60", nil, config.ModeSerial, 0); err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := c1.d.dialPeer(context.Background(), "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// The hello and the first data in one go, as a fast client might.
+	b, _ := json.Marshal(wire.Hello{V: wire.ProtocolVersion, Op: wire.OpSerial, Device: "1-1", Mode: wire.SerialRaw})
+	conn.Write(append(append(b, '\n'), []byte("early")...))
+	var rep wire.Reply
+	if err := wire.ReadLine(conn, &rep); err != nil || !rep.OK {
+		t.Fatalf("reply %+v %v", rep, err)
+	}
+	if got := readN(t, conn, 5); string(got) != "early" {
+		t.Fatalf("echo %q", got)
 	}
 }
 
