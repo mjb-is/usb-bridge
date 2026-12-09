@@ -99,6 +99,7 @@ jobs:
             cp "artifacts/binaries/usbbridge-$a" "rel/usbbridge-$V-$a"
           done
           cp artifacts/gui/usbbridge-gui "rel/usbbridge-gui-$V-linux-amd64"
+          cp artifacts/gui-linux-arm64/usbbridge-gui-linux-arm64 "rel/usbbridge-gui-$V-linux-arm64"
           cp artifacts/gui/usbbridge-gui.exe "rel/usbbridge-gui-$V-windows-amd64.exe"
           cp artifacts/gui/usbbridge-gui-arm64.exe "rel/usbbridge-gui-$V-windows-arm64.exe"
           find artifacts/packages -type f ! -name 'SHA256SUMS*' -exec cp {} rel/ \;

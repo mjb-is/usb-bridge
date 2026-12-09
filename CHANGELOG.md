@@ -6,6 +6,13 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Desktop app for Linux arm64 (Raspberry Pi 4 and 5 with a 64 bit desktop):
+  release asset `usbbridge-gui-VERSION-linux-arm64`, built natively on an
+  arm64 runner because the app needs cgo (GTK 3 and WebKitGTK 4.1). Tested on a
+  Raspberry Pi 5 with Debian 13. Like the x86-64 app it is a separate
+  download, not part of the packages.
+
 ### Changed
 - ESP32-P4: a hub port whose device was not set up for lack of room (too many
   devices or hubs, or a too long configuration descriptor) is switched on

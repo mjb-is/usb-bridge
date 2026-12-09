@@ -4,6 +4,8 @@
 # Windows builds cross-compile with no C toolchain, for amd64 (default) or
 # arm64 (GUI_ARCH=arm64; Wails drives WebView2 through plain Windows calls,
 # so the same code builds for both).
+# The Linux build uses cgo, so it builds for the machine it runs on: run it on
+# an arm64 machine (CI uses ubuntu-24.04-arm) for the Linux arm64 app.
 #   [GUI_ARCH=amd64|arm64] gui/build.sh [linux|windows|all] [VERSION]
 set -euo pipefail
 cd "$(dirname "$0")"

@@ -76,6 +76,31 @@ jobs:
         with:
           name: gui
           path: dist/
+  gui-linux-arm64:
+    # The Linux desktop app needs cgo (GTK 3 and WebKitGTK 4.1), so it is built
+    # natively on an arm64 runner (Raspberry Pi 4 and 5 with a 64 bit desktop)
+    # instead of cross compiling against an arm64 sysroot.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: gui/go.mod
+      - name: GTK and WebKitGTK
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+      - name: vet
+        working-directory: gui
+        run: go vet -tags desktop,production,webkit2_41 .
+      - name: build Linux arm64
+        run: |
+          bash gui/build.sh linux "$VERSION"
+          file dist/usbbridge-gui
+          file dist/usbbridge-gui | grep -q 'ARM aarch64' || { echo "not an arm64 binary" >&2; exit 1; }
+          mv dist/usbbridge-gui dist/usbbridge-gui-linux-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui-linux-arm64
+          path: dist/
   packages:
     # .deb, .rpm and Arch packages for amd64 and arm64 (nfpm), with a quick
     # install, upgrade and removal check of the amd64 .deb on the runner.
