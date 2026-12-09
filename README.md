@@ -55,6 +55,10 @@ Some real life examples:
   connect means the site does not need to accept connections.
 * A Zigbee stick on an ESP32 board by the garage, used by Home Assistant. No
   computer is needed out there.
+* A Zigbee stick on a Raspberry Pi or a PC shared as a network serial port
+  (`usbbridge share KEY --serial`), as the ESP32 does in serial mode: the
+  user opens `tcp://`, `socket://` or `rfc2217://` on 127.0.0.1:7000 and the
+  Pi or PC keeps the stick.
 
 ## What it adds to USB/IP
 

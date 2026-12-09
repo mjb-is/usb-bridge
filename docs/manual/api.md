@@ -80,6 +80,11 @@ Local USB devices.
 }]
 ```
 
+`mode` is `serial` for a device shared as a serial port (omitted for
+USB/IP). `can_serial` says the device looks like a serial adapter or has a
+serial port now, and `serial_port` is that port (`/dev/ttyUSB0`, `COM3`)
+while the system has one.
+
 `speed`: 1 low, 2 full (12 Mbit/s), 3 high (480 Mbit/s), 5 super (5 Gbit/s),
 6 super+.
 
@@ -92,8 +97,14 @@ device is unplugged appears with `present: false` and only `key` set.
 ## POST /share
 
 ```json
-{"device": "10c4:ea60", "allow": ["homeserver"]}
+{"device": "10c4:ea60", "allow": ["homeserver"], "mode": "serial", "baud": 115200}
 ```
+
+`mode` is `usbip`, `serial`, or left out to keep the mode of an existing
+share (USB/IP for a new one). `baud` is the rate plain socket clients get in
+serial mode. `"keep_allow": true` leaves the allow list of an existing share
+as it is (to change the mode alone). Status lists each share with its
+`mode`, and sessions with `serial: true` for a serial port in use.
 
 Returns `{"device": "<stored key or busid>"}`.
 

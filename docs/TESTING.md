@@ -138,6 +138,17 @@ Zigbee2MQTT or ZHA.
 | Web page with login (`--web :8443 --web-allow any`), Debian 13 | unit tests (`internal/ui`: login, cookie flags, default password refusals, cross site, password change ends other sessions, CLI reset ends sessions, rate limit, ranges, ingress mode, certificate names); live checks with curl and openssl; Playwright (Chromium) light and dark | login form, wrong password, banner, pairing code refused with the default password and issued after a change, change password dialog, log out, `web reset-password` logs the browser out; plain HTTP on the port refused; certificate SHA-256 equals the logged one; cross site login refused; locked out after 5 wrong passwords |
 | `install.sh --web 8444 --web-allow 192.0.2.0/24` | install, checks, `--no-web`, uninstall on Debian 13 | service runs with the options from `/etc/default/usb-bridge`, page over HTTPS, certificate in the journal, login, `--no-web` removes the page, clean uninstall |
 
+Serial mode on a Linux node (`test/lab/serial-live.sh`, Debian 13, three daemons):
+
+| What | Device | Result |
+|---|---|---|
+| a shares in serial mode, b and c attach, pyserial over `rfc2217://` and `socket://` | CDC ACM gadget (dummy_hcd + g_serial) | 21/21 checks: every byte value both ways, 256 KiB each way and both at once (24 MiB/s to the device, 52 MiB/s back over a socket), 9600 7E2, 57600 8O1 and mark parity seen on the adapter, DTR and RTS on the wire (usbmon), modem lines match the adapter, takeover by the same node, another node refused then served, unplug (client told at once) and replug (attached again), `--usbip` binds usbip-host and `--serial` gives the device back to cdc_acm |
+| the same through a second daemon sharing the Sonoff ZBDongle-P (CP210x) the ESP32-P4 shared over USB/IP | real Sonoff ZBDongle-P | `rfc2217://`: Z-Stack SYS_VERSION 2.7.1, 50 of 50 SYS_PING (median 6.1 ms), 10 of 10 reopens; `socket://`: 50 of 50, 5 of 5 (`test/lab/zstack-url.py`) |
+
+Windows: the serial port code, the registry lookup and the share logic are
+cross compiled and unit tested; not yet run on a Windows machine.
+
 Test scripts: `ub.sh` (isolated test node as a transient systemd unit),
+`serial-live.sh`, `serial-live.py`, `zstack-url.py`,
 `disk-integrity.sh`, `serial-echo.py`, `zstack-ping.py`, `link-drop.sh`,
 `stock-usbipd.sh` (control experiment), `vfat-hash.sh`, `check-modules.sh`.

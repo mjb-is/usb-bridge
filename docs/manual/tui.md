@@ -26,7 +26,10 @@ may connect and whether pairing is open; `o` turns
 
 **2 This machine**: the USB devices plugged in here, whether each is shared
 and who is using it. `s` (or `enter`) shares the selected device, or stops
-sharing it.
+sharing it. The MODE column says how a shared device is offered (`USB/IP`
+or `serial`). `m` shares a USB serial adapter as a network serial port, or
+switches a shared device between a serial port and USB/IP; who may use it
+stays as it was.
 
 ![This machine](../images/tui-this-machine.png)
 
