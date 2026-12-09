@@ -721,6 +721,91 @@ static void release_all(uh_t *u, udev_t *d, usb_device_handle_t dev, uint32_t cl
     }
 }
 
+static void reset_endpoint(usb_device_handle_t dev, uint8_t addr);
+static int ep_claimed(udev_t *d, const ep_t *e);
+
+// A control request without a data stage, waited for (up to 1 s). 0 or -1.
+// The request lives on the heap: one that never finishes keeps it.
+typedef struct {
+    SemaphoreHandle_t done;
+    int status;
+} nodata_req_t;
+
+static void nodata_cb(usb_transfer_t *x)
+{
+    nodata_req_t *q = x->context;
+    q->status = x->status;
+    usb_host_transfer_free(x);
+    xSemaphoreGive(q->done);
+}
+
+static int ctrl_nodata(uh_t *u, usb_device_handle_t dev, uint8_t rt, uint8_t req, uint16_t val, uint16_t idx)
+{
+    nodata_req_t *q = calloc(1, sizeof(*q));
+    usb_transfer_t *x = NULL;
+    if (q == NULL || (q->done = xSemaphoreCreateBinary()) == NULL || usb_host_transfer_alloc(8, 0, &x) != ESP_OK) {
+        if (q && q->done) {
+            vSemaphoreDelete(q->done);
+        }
+        free(q);
+        return -1;
+    }
+    uint8_t *s = x->data_buffer;
+    s[0] = rt;
+    s[1] = req;
+    s[2] = (uint8_t)val;
+    s[3] = (uint8_t)(val >> 8);
+    s[4] = (uint8_t)idx;
+    s[5] = (uint8_t)(idx >> 8);
+    s[6] = 0;
+    s[7] = 0;
+    x->num_bytes = 8;
+    x->device_handle = dev;
+    x->bEndpointAddress = 0;
+    x->callback = nodata_cb;
+    x->context = q;
+    x->timeout_ms = 0;
+    if (usb_host_transfer_submit_control(u->client, x) != ESP_OK) {
+        usb_host_transfer_free(x);
+        vSemaphoreDelete(q->done);
+        free(q);
+        return -1;
+    }
+    if (xSemaphoreTake(q->done, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        return -1; // q stays with the transfer
+    }
+    int ok = q->status == USB_TRANSFER_STATUS_COMPLETED;
+    vSemaphoreDelete(q->done);
+    free(q);
+    return ok ? 0 : -1;
+}
+
+// At the start of a session: every endpoint of a claimed interface gets
+// CLEAR_FEATURE(ENDPOINT_HALT), which sets the device's data toggle back to
+// DATA0 (USB 2.0 9.4.5), as our freshly claimed pipes are. The using
+// machine's SET_CONFIGURATION, which would do the same, is answered here and
+// not passed on; without this, after an earlier session the toggles differ
+// and the first bulk transfer is lost. Lock not held.
+static void reset_toggles(uh_t *u, udev_t *d, usb_device_handle_t dev)
+{
+    uint8_t list[MAX_EPS];
+    int n = 0;
+    lock(u);
+    for (int k = 0; k < d->neps && n < MAX_EPS; k++) {
+        if (d->eps[k].type != UB_EP_ISO && ep_claimed(d, &d->eps[k])) {
+            list[n++] = d->eps[k].addr;
+        }
+    }
+    unlock(u);
+    for (int k = 0; k < n; k++) {
+        if (ctrl_nodata(u, dev, 0x02, 1, 0, list[k]) == 0) {
+            reset_endpoint(dev, list[k]);
+        } else {
+            UB_LOGW("usb: CLEAR_FEATURE(ENDPOINT_HALT) of endpoint 0x%02x failed", list[k]);
+        }
+    }
+}
+
 static int uh_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_complete_fn done, void *arg, void **h)
 {
     uh_t *u = (uh_t *)b;
@@ -786,6 +871,7 @@ static int uh_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_co
     *info = d->info;
     *h = d;
     unlock(u);
+    reset_toggles(u, d, dev);
     return UB_ST_OK;
 }
 
