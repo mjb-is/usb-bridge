@@ -122,7 +122,16 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 			mode = config.ModeUSBIP
 		}
 		list := view.SplitNames(*allow)
-		id, err := c.ShareMode(args[0], list, mode, *baud)
+		allowGiven := false
+		fs.Visit(func(f *flag.Flag) { allowGiven = allowGiven || f.Name == "allow" })
+		var id string
+		var err error
+		if mode != "" && !allowGiven {
+			// Choosing the mode alone keeps who may use an existing share.
+			id, err = c.SetShareMode(args[0], mode, *baud)
+		} else {
+			id, err = c.ShareMode(args[0], list, mode, *baud)
+		}
 		if err != nil {
 			return err
 		}

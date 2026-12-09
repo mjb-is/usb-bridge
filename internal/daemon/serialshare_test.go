@@ -400,6 +400,27 @@ func TestSwitchingModeEndsSessionsAndRebinds(t *testing.T) {
 	}
 }
 
+func TestChangingModeAloneKeepsAllowList(t *testing.T) {
+	srv := startNode(t, "ser", "", "127.0.0.1:0", newSerialHost(), nil)
+	if _, err := srv.d.ShareMode("10c4:ea60", []string{"alice"}, config.ModeUSBIP, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.d.ShareWith("10c4:ea60", ShareOpts{KeepAllow: true, Mode: config.ModeSerial}); err != nil {
+		t.Fatal(err)
+	}
+	sh := srv.d.Store.Get().Shares[0]
+	if sh.Mode != config.ModeSerial || len(sh.Allow) != 1 || sh.Allow[0] != "alice" {
+		t.Fatalf("share %+v", sh)
+	}
+	// Without KeepAllow a new list replaces the old one, as it always did.
+	if _, err := srv.d.ShareWith("10c4:ea60", ShareOpts{Allow: []string{"bob"}}); err != nil {
+		t.Fatal(err)
+	}
+	if sh := srv.d.Store.Get().Shares[0]; len(sh.Allow) != 1 || sh.Allow[0] != "bob" || sh.Mode != config.ModeSerial {
+		t.Fatalf("share %+v", sh)
+	}
+}
+
 func TestSerialModeNeedsSerialHostAndValidMode(t *testing.T) {
 	srv := startNode(t, "plain", "", "127.0.0.1:0", newFakeHost(), nil)
 	if _, err := srv.d.ShareMode("10c4:ea60", nil, config.ModeSerial, 0); err == nil || !strings.Contains(err.Error(), "not supported") {

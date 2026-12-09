@@ -108,6 +108,14 @@ func (c *Client) ShareMode(device string, allow []string, mode string, baud int)
 	return r.Device, err
 }
 
+// SetShareMode changes the mode of a share (or makes a new one) and keeps the
+// allow list of an existing share as it is.
+func (c *Client) SetShareMode(device, mode string, baud int) (string, error) {
+	var r daemon.DeviceReq
+	err := c.do("POST", "/share", daemon.ShareReq{Device: device, Mode: mode, Baud: baud, KeepAllow: true}, &r)
+	return r.Device, err
+}
+
 // Unshare stops sharing a device.
 func (c *Client) Unshare(device string) error {
 	return c.do("POST", "/unshare", daemon.DeviceReq{Device: device}, nil)

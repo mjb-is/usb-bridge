@@ -75,6 +75,8 @@ type (
 		// get in serial mode (0 keeps the stored one, default 115200).
 		Mode string `json:"mode,omitempty"`
 		Baud int    `json:"baud,omitempty"`
+		// KeepAllow leaves the allow list of an existing share as it is.
+		KeepAllow bool `json:"keep_allow,omitempty"`
 	}
 	DeviceReq struct {
 		Device string `json:"device"`
@@ -213,7 +215,7 @@ func (d *Daemon) Handler() http.Handler {
 				return
 			}
 		}
-		id, err := d.ShareMode(q.Device, q.Allow, q.Mode, q.Baud)
+		id, err := d.ShareWith(q.Device, ShareOpts{Allow: q.Allow, KeepAllow: q.KeepAllow, Mode: q.Mode, Baud: q.Baud})
 		ok(w, err, DeviceReq{Device: id})
 	})
 	mux.HandleFunc("POST /unshare", func(w http.ResponseWriter, r *http.Request) {

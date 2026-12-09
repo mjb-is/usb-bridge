@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/mjb-is/usb-bridge/internal/config"
 	"github.com/mjb-is/usb-bridge/internal/daemon"
 	"github.com/mjb-is/usb-bridge/internal/identity"
 	"github.com/mjb-is/usb-bridge/internal/view"
@@ -23,6 +24,7 @@ type API interface {
 	Local() ([]daemon.LocalDevice, error)
 	Remote(peer string) ([]wire.RemoteDevice, error)
 	Share(device string, allow []string) (string, error)
+	SetShareMode(device, mode string, baud int) (string, error)
 	Unshare(device string) error
 	PairCode() (daemon.PairCode, error)
 	Pair(addr, code string, reverse bool) (string, error)
@@ -345,6 +347,19 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.busy = true
 			return m, action("shared "+d.Key, func() error { _, err := m.api.Share(d.BusID, nil); return err })
+		case "m":
+			// Serial port mode: share the adapter as a network serial port, or
+			// switch a shared device between a serial port and USB/IP.
+			if d.Mode != wire.ModeSerial && !d.CanSerial {
+				m.setMsg("that device does not look like a serial adapter: it can only be shared over USB/IP", true)
+				return m, nil
+			}
+			to, text := config.ModeSerial, "shared "+d.Key+" as a serial port"
+			if d.Mode == wire.ModeSerial {
+				to, text = config.ModeUSBIP, "shared "+d.Key+" over USB/IP"
+			}
+			m.busy = true
+			return m, action(text, func() error { _, err := m.api.SetShareMode(d.BusID, to, 0); return err })
 		}
 	case tabPeers:
 		if m.remSel && len(m.remote) > 0 {
@@ -571,6 +586,9 @@ Overview:       o            paired only on/off (on: only paired
                              machines can connect, new ones while
                              a pairing code is shown)
 This machine:   s / enter    share or stop sharing the selected device
+                m            share a USB serial adapter as a network
+                             serial port; on a shared device, switch
+                             between serial port and USB/IP
 Peers:          enter        list what the peer shares
                 a            attach the selected remote device
                 u            unpair the selected peer
@@ -585,7 +603,7 @@ any key to close`
 func (m Model) footer() string {
 	switch m.tab {
 	case tabLocal:
-		return "s share/unshare   c pairing code   p pair   ? help   q quit"
+		return "s share/unshare   m serial port/USB/IP   c pairing code   p pair   ? help   q quit"
 	case tabPeers:
 		if m.remSel {
 			return "a attach   esc back   ? help   q quit"
@@ -660,14 +678,14 @@ func (m Model) viewTab() string {
 			b.WriteString(warnStyle.Width(w).Render(n) + "\n")
 			break
 		}
-		b.WriteString(dimStyle.Render(fmt.Sprintf("  %-8s %-6s %-8s %-7s %-12s %s", "BUSID", "SPEED", "CLASS", "SHARED", "IN USE", "DEVICE")) + "\n")
+		b.WriteString(dimStyle.Render(fmt.Sprintf("  %-8s %-6s %-8s %-7s %-7s %-12s %s", "BUSID", "SPEED", "CLASS", "SHARED", "MODE", "IN USE", "DEVICE")) + "\n")
 		for i := range m.local {
 			d := &m.local[i]
 			inUse := view.Yes(d.InUse)
 			if d.InUseBy != "" {
 				inUse = d.InUseBy
 			}
-			line := fmt.Sprintf("%-8s %-6s %-8s %-7s %-12s %s", d.BusID, view.Speed(d.Speed), view.Dash(d.Class), view.Yes(d.Shared), trunc(inUse, 12), trunc(view.Describe(&d.RemoteDevice)+"  "+d.Key, w-50))
+			line := fmt.Sprintf("%-8s %-6s %-8s %-7s %-7s %-12s %s", d.BusID, view.Speed(d.Speed), view.Dash(d.Class), view.Yes(d.Shared), view.LocalModeText(*d), trunc(inUse, 12), trunc(view.Describe(&d.RemoteDevice)+"  "+d.Key, w-58))
 			b.WriteString(row(i == m.cursor[tabLocal], line) + "\n")
 		}
 		if len(m.local) == 0 {

@@ -1260,6 +1260,22 @@ func (d *Daemon) Share(spec string, allow []string) (string, error) {
 // rate plain socket clients get in serial mode (0 keeps the stored one).
 // Changing the mode ends the sessions of the old one.
 func (d *Daemon) ShareMode(spec string, allow []string, mode string, baud int) (string, error) {
+	return d.ShareWith(spec, ShareOpts{Allow: allow, Mode: mode, Baud: baud})
+}
+
+// ShareOpts are the settings of a share.
+type ShareOpts struct {
+	Allow []string
+	// KeepAllow leaves the allow list of an existing share as it is (Allow is
+	// ignored), for changing the mode alone.
+	KeepAllow bool
+	Mode      string
+	Baud      int
+}
+
+// ShareWith is ShareMode with all the settings.
+func (d *Daemon) ShareWith(spec string, o ShareOpts) (string, error) {
+	allow, mode, baud := o.Allow, o.Mode, o.Baud
 	if m := d.ShareMissing(); m != "" {
 		return "", errors.New(m)
 	}
@@ -1313,7 +1329,10 @@ func (d *Daemon) ShareMode(spec string, allow []string, mode string, baud int) (
 				if mode == "" {
 					newMode = sh.Mode
 				}
-				sh.Device, sh.Allow = id, allow
+				sh.Device = id
+				if !o.KeepAllow {
+					sh.Allow = allow
+				}
 				sh.Mode = storedMode(newMode)
 				if sh.Mode == "" {
 					sh.Baud = 0

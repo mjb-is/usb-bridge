@@ -119,7 +119,7 @@ func (l allowList) ok(ip net.IP) bool {
 
 // needsChangedPassword lists the methods refused while the default password
 // is in use: they let other machines in (pairing) or give devices away.
-var needsChangedPassword = map[string]bool{"PairCode": true, "Pair": true, "Share": true, "SetReverse": true, "SetPairedOnly": true}
+var needsChangedPassword = map[string]bool{"PairCode": true, "Pair": true, "Share": true, "SetShareMode": true, "SetReverse": true, "SetPairedOnly": true}
 
 const changeFirst = "change the web page password from the default first (the banner at the top): pairing and sharing are off until then"
 

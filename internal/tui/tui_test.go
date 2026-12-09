@@ -16,11 +16,13 @@ import (
 )
 
 type fakeAPI struct {
-	mu      sync.Mutex
-	calls   []string
-	down    bool
-	shared  bool
-	pairErr error
+	mu       sync.Mutex
+	calls    []string
+	down     bool
+	shared   bool
+	serial   bool // the shared device is in serial mode
+	noSerial bool // the device is not a serial adapter
+	pairErr  error
 }
 
 func (f *fakeAPI) rec(s string) {
@@ -65,7 +67,17 @@ func (f *fakeAPI) Status() (daemon.StatusReply, error) {
 }
 
 func (f *fakeAPI) Local() ([]daemon.LocalDevice, error) {
-	return []daemon.LocalDevice{{RemoteDevice: wire.RemoteDevice{BusID: "1-1.3", Key: "10c4:ea60:AAA", Product: "Sonoff", Present: true, Speed: 2}, Shared: f.shared}}, nil
+	d := daemon.LocalDevice{RemoteDevice: wire.RemoteDevice{BusID: "1-1.3", Key: "10c4:ea60:AAA", Product: "Sonoff", Present: true, Speed: 2},
+		Shared: f.shared, CanSerial: !f.noSerial}
+	if f.serial {
+		d.Mode = wire.ModeSerial
+	}
+	return []daemon.LocalDevice{d}, nil
+}
+
+func (f *fakeAPI) SetShareMode(d, mode string, baud int) (string, error) {
+	f.rec("mode " + d + " " + mode)
+	return d, nil
 }
 
 func (f *fakeAPI) Remote(peer string) ([]wire.RemoteDevice, error) {
@@ -188,6 +200,35 @@ func TestShareToggle(t *testing.T) {
 	m = drive(t, m, keys("s"))
 	if f.last() != "unshare 1-1.3" {
 		t.Fatalf("calls %v", f.calls)
+	}
+}
+
+func TestSerialModeKey(t *testing.T) {
+	f := &fakeAPI{}
+	m := start(t, f)
+	m = drive(t, m, keys("2"))
+	// Not shared yet: m shares the adapter as a serial port.
+	m = drive(t, m, keys("m"))
+	if f.last() != "mode 1-1.3 serial" {
+		t.Fatalf("calls %v", f.calls)
+	}
+	// Shared as a serial port: m goes back to USB/IP.
+	f.shared, f.serial = true, true
+	m = drive(t, m, m.refresh()())
+	if !strings.Contains(m.View(), "serial") {
+		t.Fatalf("the list should show the serial mode:\n%s", m.View())
+	}
+	m = drive(t, m, keys("m"))
+	if f.last() != "mode 1-1.3 usbip" {
+		t.Fatalf("calls %v", f.calls)
+	}
+	// A device that is not a serial adapter is refused, nothing is sent.
+	f2 := &fakeAPI{noSerial: true}
+	m2 := start(t, f2)
+	m2 = drive(t, m2, keys("2"))
+	m2 = drive(t, m2, keys("m"))
+	if f2.last() != "" || !strings.Contains(m2.msg, "serial adapter") {
+		t.Fatalf("calls %v msg %q", f2.calls, m2.msg)
 	}
 }
 

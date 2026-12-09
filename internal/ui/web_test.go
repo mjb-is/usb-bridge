@@ -171,7 +171,7 @@ func TestWebLogin(t *testing.T) {
 	}
 	// Pairing and sharing are refused while the password is the default.
 	for _, m := range []string{"PairCode", "Pair", "Share", "SetReverse", "SetPairedOnly"} {
-		body := map[string]string{"PairCode": "[]", "Pair": `["a","b",false]`, "Share": `["1-1",""]`, "SetReverse": `["p",true]`, "SetPairedOnly": `[false]`}[m]
+		body := map[string]string{"PairCode": "[]", "Pair": `["a","b",false]`, "Share": `["1-1","","",0]`, "SetReverse": `["p",true]`, "SetPairedOnly": `[false]`}[m]
 		if w := b.req("POST", "/api/"+m, body); !strings.Contains(w.Body.String(), "change the web page password") {
 			t.Errorf("%s with the default password: %s", m, w.Body.String())
 		}
