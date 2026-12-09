@@ -91,5 +91,24 @@ type Port interface {
 	Purge(rx, tx bool) error
 }
 
+// dcbFlags builds the Flags field of a Windows DCB: binary mode, parity
+// checking when a parity is set, no flow control, and DTR and RTS held at the
+// given levels (DTR_CONTROL_ENABLE and RTS_CONTROL_ENABLE are 1, DISABLE is
+// 0), so that setting the line does not change them. It lives here, free of
+// Windows calls, so it is tested on every platform.
+func dcbFlags(parity Parity, dtr, rts bool) uint32 {
+	f := uint32(1 << 0) // fBinary
+	if parity != ParityNone {
+		f |= 1 << 1 // fParity
+	}
+	if dtr {
+		f |= 1 << 4
+	}
+	if rts {
+		f |= 1 << 12
+	}
+	return f
+}
+
 // ErrUnsupported is returned on platforms without serial support.
 var ErrUnsupported = errors.New("serial ports are not supported on this platform")

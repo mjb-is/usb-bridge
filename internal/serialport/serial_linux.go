@@ -128,22 +128,59 @@ func (p *linuxPort) SetLine(l Line) error {
 		if err != nil {
 			return err
 		}
+		old := *t
 		t.Cflag = cflagFor(t.Cflag, l)
 		t.Ispeed, t.Ospeed = l.Baud, l.Baud
 		if err := unix.IoctlSetTermios(fd, unix.TCSETS2, t); err != nil {
 			return err
 		}
 		// The kernel may accept the call and keep other settings (a USB
-		// adapter that cannot do the rate): read back and compare.
+		// adapter that cannot do the rate or the format): read back and
+		// compare. On a mismatch the old settings are put back, so what the
+		// client is told matches what the hardware runs.
 		got, err := unix.IoctlGetTermios(fd, unix.TCGETS2)
 		if err != nil {
 			return err
 		}
-		if got.Cflag&(unix.CSIZE|unix.PARENB|unix.PARODD|unix.CMSPAR|unix.CSTOPB) != t.Cflag&(unix.CSIZE|unix.PARENB|unix.PARODD|unix.CMSPAR|unix.CSTOPB) {
+		if !sameFormat(got.Cflag, t.Cflag) || !baudClose(l.Baud, termiosBaud(got.Cflag, got.Ospeed)) {
+			unix.IoctlSetTermios(fd, unix.TCSETS2, &old)
 			return errors.New("the adapter did not accept these settings")
 		}
 		return nil
 	})
+}
+
+const formatMask = unix.CSIZE | unix.PARENB | unix.PARODD | unix.CMSPAR | unix.CSTOPB
+
+// sameFormat compares data bits, parity and stop bits of two control flags.
+func sameFormat(a, b uint32) bool { return a&formatMask == b&formatMask }
+
+// termiosBaud is the rate a termios2 describes: the speed field for a custom
+// rate, else the rate of the B constant (0 when unknown).
+func termiosBaud(cflag, ospeed uint32) uint32 {
+	c := cflag & unix.CBAUD
+	if c == unix.BOTHER {
+		return ospeed
+	}
+	for r, b := range baudConst {
+		if b == c {
+			return r
+		}
+	}
+	return 0
+}
+
+// baudClose accepts the rate asked for or one within 3 percent of it: USB
+// adapters divide a clock and round.
+func baudClose(want, got uint32) bool {
+	if got == 0 {
+		return false
+	}
+	d := int64(want) - int64(got)
+	if d < 0 {
+		d = -d
+	}
+	return d*100 <= int64(want)*3
 }
 
 func (p *linuxPort) modemBits(bit int, on bool) error {

@@ -144,14 +144,63 @@ func TestCflagFor(t *testing.T) {
 	}
 }
 
-func TestOpenIsExclusiveAndCloseEndsRead(t *testing.T) {
+func TestTermiosBaudAndTolerance(t *testing.T) {
+	if got := termiosBaud(unix.B57600, 0); got != 57600 {
+		t.Errorf("B57600: %d", got)
+	}
+	if got := termiosBaud(unix.BOTHER, 12345); got != 12345 {
+		t.Errorf("BOTHER: %d", got)
+	}
+	if got := termiosBaud(0, 0); got != 0 {
+		t.Errorf("B0: %d", got)
+	}
+	for _, c := range []struct {
+		want, got uint32
+		ok        bool
+	}{
+		{115200, 115200, true}, {115200, 115107, true}, {115200, 118000, true},
+		{115200, 57600, false}, {115200, 0, false}, {9600, 38400, false},
+	} {
+		if baudClose(c.want, c.got) != c.ok {
+			t.Errorf("baudClose(%d, %d) != %v", c.want, c.got, c.ok)
+		}
+	}
+	if !sameFormat(unix.CS8|unix.CREAD, unix.CS8) || sameFormat(unix.CS7, unix.CS8) || sameFormat(unix.CS8|unix.PARENB, unix.CS8) {
+		t.Error("sameFormat compares the wrong bits")
+	}
+}
+
+func TestSetLineKeepsOldSettingsWhenRefused(t *testing.T) {
+	m, slave := openPty(t)
+	p, err := Open(slave)
+	if err != nil {
+		t.Skipf("cannot open the pty slave: %v", err)
+	}
+	defer p.Close()
+	// A pty forces 8N1: asking for 7E2 reads back different, so SetLine must
+	// fail and leave the old rate in force.
+	if err := p.SetLine(Line{Baud: 9600, DataBits: 8, Parity: ParityNone, StopBits: Stop1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetLine(Line{Baud: 57600, DataBits: 7, Parity: ParityEven, StopBits: Stop2}); err == nil {
+		t.Skip("this pty keeps 7E2: nothing to test")
+	}
+	tt, err := unix.IoctlGetTermios(int(m.Fd()), unix.TCGETS2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if termiosBaud(tt.Cflag, tt.Ospeed) != 9600 {
+		t.Fatalf("rate after a refused change: %d, want 9600", termiosBaud(tt.Cflag, tt.Ospeed))
+	}
+}
+
+func TestCloseEndsBlockedRead(t *testing.T) {
 	_, slave := openPty(t)
 	p, err := Open(slave)
 	if err != nil {
 		t.Skipf("cannot open the pty slave: %v", err)
 	}
-	// A non-root user cannot open an exclusive tty a second time; root can,
-	// so only check that opening works and that Close ends a blocked Read.
+	// Close must end a Read that is waiting for data.
 	done := make(chan error, 1)
 	go func() {
 		_, err := p.Read(make([]byte, 8))

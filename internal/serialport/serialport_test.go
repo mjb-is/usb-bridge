@@ -17,6 +17,28 @@ func TestLineString(t *testing.T) {
 	}
 }
 
+func TestDCBFlags(t *testing.T) {
+	for _, c := range []struct {
+		p        Parity
+		dtr, rts bool
+		want     uint32
+	}{
+		{ParityNone, false, false, 1},
+		{ParityNone, true, true, 1 | 1<<4 | 1<<12},
+		{ParityEven, true, false, 1 | 1<<1 | 1<<4},
+		{ParityMark, false, true, 1 | 1<<1 | 1<<12},
+	} {
+		if got := dcbFlags(c.p, c.dtr, c.rts); got != c.want {
+			t.Errorf("%v dtr=%v rts=%v: %#x, want %#x", c.p, c.dtr, c.rts, got, c.want)
+		}
+	}
+	// Changing parity must not move the DTR and RTS bits.
+	a, b := dcbFlags(ParityNone, true, false), dcbFlags(ParityOdd, true, false)
+	if a&(1<<4|1<<12) != b&(1<<4|1<<12) {
+		t.Error("parity changed the line control bits")
+	}
+}
+
 func TestLineValidate(t *testing.T) {
 	if err := DefaultLine.Validate(); err != nil {
 		t.Fatal(err)
