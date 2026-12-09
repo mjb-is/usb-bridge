@@ -11,6 +11,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// baudConst maps standard rates to the termios speed constants.
+var baudConst = map[uint32]uint32{
+	50: unix.B50, 75: unix.B75, 110: unix.B110, 134: unix.B134, 150: unix.B150, 200: unix.B200,
+	300: unix.B300, 600: unix.B600, 1200: unix.B1200, 1800: unix.B1800, 2400: unix.B2400,
+	4800: unix.B4800, 9600: unix.B9600, 19200: unix.B19200, 38400: unix.B38400, 57600: unix.B57600,
+	115200: unix.B115200, 230400: unix.B230400, 460800: unix.B460800, 500000: unix.B500000,
+	576000: unix.B576000, 921600: unix.B921600, 1000000: unix.B1000000, 1152000: unix.B1152000,
+	1500000: unix.B1500000, 2000000: unix.B2000000, 2500000: unix.B2500000, 3000000: unix.B3000000,
+	3500000: unix.B3500000, 4000000: unix.B4000000,
+}
+
 type linuxPort struct {
 	f  *os.File
 	rc interface{ Control(func(fd uintptr)) error }
@@ -61,11 +72,48 @@ func (p *linuxPort) raw() error {
 		t.Oflag &^= unix.OPOST
 		t.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG | unix.IEXTEN
 		t.Cflag &^= unix.CSIZE | unix.PARENB | unix.CSTOPB | unix.CRTSCTS | unix.CBAUD | unix.CMSPAR | unix.PARODD
-		t.Cflag |= unix.CS8 | unix.CREAD | unix.CLOCAL | unix.BOTHER
+		t.Cflag |= unix.CS8 | unix.CREAD | unix.CLOCAL | baudConst[DefaultLine.Baud]
 		t.Ispeed, t.Ospeed = DefaultLine.Baud, DefaultLine.Baud
 		t.Cc[unix.VMIN], t.Cc[unix.VTIME] = 1, 0
 		return unix.IoctlSetTermios(fd, unix.TCSETS2, t)
 	})
+}
+
+// cflagFor returns the control flags for line settings, keeping the other
+// bits of old.
+func cflagFor(old uint32, l Line) uint32 {
+	c := old &^ (unix.CSIZE | unix.PARENB | unix.PARODD | unix.CMSPAR | unix.CSTOPB | unix.CBAUD)
+	// A standard rate uses its B constant, so programs that read the
+	// settings with the older ioctl see it; others need BOTHER.
+	if b, ok := baudConst[l.Baud]; ok {
+		c |= b
+	} else {
+		c |= unix.BOTHER
+	}
+	switch l.DataBits {
+	case 5:
+		c |= unix.CS5
+	case 6:
+		c |= unix.CS6
+	case 7:
+		c |= unix.CS7
+	default:
+		c |= unix.CS8
+	}
+	switch l.Parity {
+	case ParityOdd:
+		c |= unix.PARENB | unix.PARODD
+	case ParityEven:
+		c |= unix.PARENB
+	case ParityMark:
+		c |= unix.PARENB | unix.PARODD | unix.CMSPAR
+	case ParitySpace:
+		c |= unix.PARENB | unix.CMSPAR
+	}
+	if l.StopBits == Stop2 {
+		c |= unix.CSTOPB
+	}
+	return c
 }
 
 func (p *linuxPort) SetLine(l Line) error {
@@ -80,31 +128,7 @@ func (p *linuxPort) SetLine(l Line) error {
 		if err != nil {
 			return err
 		}
-		t.Cflag &^= unix.CSIZE | unix.PARENB | unix.PARODD | unix.CMSPAR | unix.CSTOPB | unix.CBAUD
-		t.Cflag |= unix.BOTHER
-		switch l.DataBits {
-		case 5:
-			t.Cflag |= unix.CS5
-		case 6:
-			t.Cflag |= unix.CS6
-		case 7:
-			t.Cflag |= unix.CS7
-		default:
-			t.Cflag |= unix.CS8
-		}
-		switch l.Parity {
-		case ParityOdd:
-			t.Cflag |= unix.PARENB | unix.PARODD
-		case ParityEven:
-			t.Cflag |= unix.PARENB
-		case ParityMark:
-			t.Cflag |= unix.PARENB | unix.PARODD | unix.CMSPAR
-		case ParitySpace:
-			t.Cflag |= unix.PARENB | unix.CMSPAR
-		}
-		if l.StopBits == Stop2 {
-			t.Cflag |= unix.CSTOPB
-		}
+		t.Cflag = cflagFor(t.Cflag, l)
 		t.Ispeed, t.Ospeed = l.Baud, l.Baud
 		if err := unix.IoctlSetTermios(fd, unix.TCSETS2, t); err != nil {
 			return err
