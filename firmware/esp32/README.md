@@ -286,6 +286,15 @@ Tested on the board (Rev 1.2, chip revision 3.2), against a Linux node:
 | All three at once | all work together (drive 751 kB/s while the others are in use) |
 | Restarts | all three devices after 5 of 5 resets and 3 of 3 restarts |
 
+Devices (a Linux node, Debian 13):
+
+* HID receivers and the HID part of headsets work. Audio needs isochronous
+  transfers, which are not supported yet.
+* USB network adapters whose Linux driver picks another configuration need
+  it set to 1 by hand on the using machine:
+  `echo 1 > /sys/bus/usb/devices/BUSID/bConfigurationValue`.
+* Storage works at about 2 MB/s (read only tested).
+
 ## Serial bridge mode
 
 Each serial adapter can be shared in one of two ways (Status tab, "USB/IP
