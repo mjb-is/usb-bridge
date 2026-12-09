@@ -7,8 +7,9 @@
    * [Home Assistant](home-assistant.md): the usb-bridge app for Home Assistant OS
    * [Headless installs](headless.md): the web page on a Raspberry Pi, thin
      client or NUC with no screen
-   * [ESP32-S3 board](../../firmware/esp32/README.md): share a dongle from a
-     small board over Wi-Fi
+   * [ESP32-S3 and ESP32-P4 boards](../../firmware/esp32/README.md): share a
+     dongle (or, on the P4, several devices behind a hub) from a small board
+     over Wi-Fi or a cable
 3. Using it
    * [Desktop app](gui.md) (Windows and Linux)
    * [Terminal UI](tui.md) (`usbbridge tui`, also over SSH)

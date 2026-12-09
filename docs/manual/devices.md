@@ -18,20 +18,31 @@ depends on how much data it moves and how sensitive it is to delay.
 ## Sharing from an ESP32-S3 board
 
 A device shared from the ESP32-S3 board is limited by the board. Its USB port
-is full speed only (12 Mbit/s), whatever the device supports, and over Wi-Fi it
-moves about 36 to 48 KiB/s in USB/IP mode and about 100 KiB/s in serial mode.
-That suits Zigbee coordinators, serial adapters and 433 MHz sticks, and does not
-suit storage, webcams, audio, Wi-Fi adapters or USB-C docks. See
-[the ESP32 guide](../../firmware/esp32/README.md#what-works-on-the-esp32). The
-board only shares: it cannot use a device shared by another machine.
+is full speed only (12 Mbit/s), whatever the device supports. It has 8 host
+channels, which is one simple hub with 2 or 3 small devices. Over Wi-Fi it
+moves about 36 to 48 KiB/s in USB/IP mode and about 91 to 103 KiB/s in serial
+mode. That suits Zigbee coordinators and serial adapters, and does not
+suit storage, webcams, audio, Wi-Fi adapters or USB-C docks. Only the board's
+virtual test devices have been used through the S3 so far, no real stick yet.
+See [the ESP32 guide](../../firmware/esp32/README.md#what-works-on-the-esp32).
+Both boards only share: neither can use a device shared by another machine.
 
 ## Sharing from an ESP32-P4 board
 
-The ESP32-P4 board has a high speed (480 Mbit/s) USB host and its own hub
-with three sockets, so you can add hubs and docks. We advise at most 5 hubs
+The ESP32-P4 board (Waveshare ESP32-P4-WIFI6-DEV-KIT) has a high speed
+(480 Mbit/s) USB host and its own hub with three sockets, so you can add hubs
+and docks. It uses its own 100 Mbit Ethernet port by default, with Wi-Fi 6 as
+the fallback. Under Settings, USB speed, Mixed (the default for new boards)
+carries high, full and low speed devices together behind high speed hubs and
+USB-C docks; Full and High are fallbacks. Each device's link speed shows on
+the page's USB tree. A thumb drive at 480M read at about 2.2 MB/s over USB/IP.
+Docks, drives and hubs need their own power: a bus powered dock pulled the
+board down. We advise at most 5 hubs
 in total, counting the board's own hub and hubs built into devices (some
 headsets and docks contain hubs), and at most 8 devices in use at once. The
-firmware supports up to 10 hubs and 24 devices plugged in, and the board's
+firmware supports up to 10 hubs and 24 devices plugged in (and up to 14
+sessions). A device past a limit is not set up: its port is switched off and
+the page shows the reason with a Retry button. The board's
 page shows how many hubs are in use and how many devices are plugged in and
 in use. A device plugged in but not in use costs almost nothing; with many
 hubs and busy devices the USB controller's 16 channels are shared between

@@ -146,4 +146,5 @@ through a GitHub security advisory on the repository), not in a public issue.
   page are refused until it is changed.
 * On an ESP32 board, holding BOOT for 10 seconds resets the page password to
   `admin` and opens the setup network without a password for 10 minutes. Keep
-  the board where only you can touch it. See the [ESP32 guide](../../firmware/esp32/README.md#light-and-button).
+  the board where only you can touch it. On the ESP32-P4 board, press RST,
+  release it, then immediately hold BOOT for 10 seconds. See the [ESP32 guide](../../firmware/esp32/README.md#light-and-button).

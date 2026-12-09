@@ -75,8 +75,8 @@ refreshes every two seconds and works over SSH. See [Terminal UI](tui.md).
 ### `discover [--seconds N] [--json]`
 
 Lists the usb-bridge nodes on the local network that answer a multicast
-DNS question (UDP 5353): other machines running the daemon and ESP32-S3
-boards. For each: name, address to pair with, role (share, use or both),
+DNS question (UDP 5353): other machines running the daemon and ESP32
+boards (S3 and P4). For each: name, address to pair with, role (share, use or both),
 key fingerprint, and the web page if it has one. Listens 3 seconds by
 default. mDNS stays on the local network: nodes across a VPN or the
 internet are paired by address as before.

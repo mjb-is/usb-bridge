@@ -19,7 +19,8 @@ All notable changes are recorded here. The format follows
   `sdkconfig.defaults.esp32s3` and `.esp32p4`). Release assets
   `usb-bridge-esp32p4-VERSION-full.bin` and `-ota.bin`; the ESP32-S3 assets
   keep their names.
-- ESP32-P4: Settings, USB speed. The port runs at full speed by default, so
+- ESP32-P4: Settings, USB speed. In the ESP-IDF backend the port runs at full
+  speed by default (Mixed, below, is the default for new boards), so
   full speed sticks behind the board's high speed hub work (ESP-IDF has no
   transaction translator); high speed is for a drive on its own.
 - ESP32 firmware: menuconfig option to log the USB host library at debug
@@ -53,7 +54,8 @@ All notable changes are recorded here. The format follows
   its fingerprint (before, every start made a new one and the browser
   warned again). Logins last across a restart (session token hashes in
   NVS).
-- ESP32-P4 (Mixed): up to 6 hubs and 16 devices, configuration
+- ESP32-P4 (Mixed): at first up to 6 hubs and 16 devices (raised to 10 hubs
+  and 24 devices, see below), configuration
   descriptors up to 2 KB, 64 open endpoints; a USB-C dock on a hub works.
   The Status card shows the hubs as a tree with each port that is not set
   up and why (`usb.hubs` in `GetOverview`). A port that does not answer

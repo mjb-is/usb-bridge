@@ -53,7 +53,7 @@ Some real life examples:
   room.
 * A serial adapter on a Raspberry Pi at a remote site, used over 4G. Reverse
   connect means the site does not need to accept connections.
-* A 433 MHz stick on an ESP32 board by the garage, used by Home Assistant. No
+* A Zigbee stick on an ESP32 board by the garage, used by Home Assistant. No
   computer is needed out there.
 
 ## What it adds to USB/IP
@@ -83,8 +83,8 @@ that Linux and Windows already have, and adds what they lack.
 | Windows 10, 11 and Server 2019 or later, x64 | sharing and using |
 | Windows on ARM64 | built, but not yet run on ARM64 hardware |
 | Home Assistant OS | an app that uses and shares devices ([usb-bridge-ha](docs/manual/home-assistant.md)) |
-| ESP32-S3 board | shares small devices over Wi-Fi; a wired W5500 module is built but untested. See [firmware/esp32](firmware/esp32/README.md) |
-| ESP32-P4 board (Waveshare ESP32-P4-WIFI6-DEV-KIT) | shares devices on its 3 USB-A sockets, and on hubs and docks plugged into them, over Ethernet or Wi-Fi (up to 5 hubs and 8 devices in use advised). See [firmware/esp32](firmware/esp32/README.md#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit) |
+| ESP32-S3 board | shares small devices (full speed USB only) over Wi-Fi; a wired W5500 module is built but untested with a real module. See [firmware/esp32](firmware/esp32/README.md) |
+| ESP32-P4 board (Waveshare ESP32-P4-WIFI6-DEV-KIT) | high speed USB: shares devices on its 3 USB-A sockets, and on hubs and docks plugged into them, over its own Ethernet port or Wi-Fi 6 (up to 5 hubs and 8 devices in use advised). See [firmware/esp32](firmware/esp32/README.md#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit) |
 | macOS, Android | not supported |
 
 There is a command line, a terminal UI (`usbbridge tui`), a desktop app for
@@ -181,24 +181,35 @@ lack them).
 * On Windows, using a device needs usbip-win2 and sharing needs usbipd-win.
   The setup program installs them.
 
-### The ESP32-S3 board
+### The ESP32 boards
 
-A small ESP32-S3 board can share a USB dongle over Wi-Fi or a cable, which
-turns the dongle into a network device. The board has full speed USB only
-(12 Mbit/s). Measured over Wi-Fi, USB/IP mode moves about 36 to 48 KiB/s and
-serial mode about 100 KiB/s.
+Two ESP32 boards can share USB devices over the network, which turns a dongle
+into a network device. Each chip has its own limits.
 
-* Suits: serial adapters, Zigbee coordinators and 433 MHz sticks. Z-Wave and
-  Bluetooth dongles are expected to work, but are not yet tested on hardware.
+ESP32-S3 (for example the GoouuuTech N16R8): full speed USB only (12 Mbit/s),
+8 host channels (one simple hub with 2 or 3 small devices), Wi-Fi, or a W5500
+Ethernet module (built, untested with a real module). Measured over Wi-Fi,
+USB/IP mode moves about 36 to 48 KiB/s and serial mode about 91 to 103 KiB/s.
+
+* Suits: serial adapters, Zigbee coordinators and 433 MHz sticks (433 MHz is
+  not yet tested on hardware). Z-Wave and Bluetooth dongles are expected to
+  work, but are not yet tested on the S3.
 * Does not suit: storage, Wi-Fi or Ethernet adapters, webcams, sound cards,
   display adapters and USB-C docks.
-* The board's own test devices are fully tested. Tests with real sticks are
-  still in progress.
+* The S3 has been tested only with the board's own virtual test devices. No
+  real stick has been used through it yet.
 
-The same firmware also runs on the Waveshare ESP32-P4-WIFI6-DEV-KIT: a USB hub
-with three USB-A sockets, 100 Mbit Ethernet and Wi-Fi 6, so several sticks on
-one small board. Tested with a Zigbee stick (USB/IP and serial mode), a
-Bluetooth dongle and a thumb drive at once. See
+ESP32-P4 (Waveshare ESP32-P4-WIFI6-DEV-KIT): high speed USB (480 Mbit/s), a
+USB hub with three USB-A sockets, its own 100 Mbit Ethernet port (used by
+default, with Wi-Fi 6 as the fallback), so several sticks on one small board.
+With USB speed Mixed (the default for new boards) high, full and low speed
+devices work together behind high speed hubs and USB-C docks. It has room for
+10 hubs and 24 devices plugged in, and we advise at most 5 hubs and 8 devices
+in use at once. Tested with real hardware: a Zigbee stick (USB/IP and serial
+mode), a Bluetooth dongle, a thumb drive (about 2.2 MB/s read over USB/IP),
+all three at once, a USB-C dock and 7 hubs with 16 devices. Docks, drives and
+hubs need their own power. Z-Wave, Thread, Matter and 433 MHz sticks have not
+been tried on either board. See
 [ESP32-P4](firmware/esp32/README.md#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit).
 
 Details: [What works on the ESP32](firmware/esp32/README.md#what-works-on-the-esp32)

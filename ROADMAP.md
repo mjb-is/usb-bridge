@@ -6,7 +6,8 @@ This is the plan, in rough order. Nothing here is promised.
 
 - ESP32-S3 as a sharing device (`firmware/esp32`, ESP-IDF 5.5, not an ESPHome
   component). USB/IP mode, so the computer attaches the real device with its
-  own drivers (full speed, simple hubs, several devices). Pairing both ways
+  own drivers (on the S3: full speed, one simple hub, a few small devices).
+  Pairing both ways
   and reverse connect. Up to 4 paired nodes, one user per device and per
   device access lists. An HTTPS web page (status, pairing, settings, firmware
   update with rollback, self-signed certificate or your own). A setup network
@@ -34,16 +35,25 @@ This is the plan, in rough order. Nothing here is promised.
   needs to accept connections (4G and CGNAT sites work without a VPN).
 - Terminal UI (`usbbridge tui`).
 - Desktop app for Windows and Linux (`usbbridge-gui`).
-- ESP32 serial bridge mode (built, and tested with the test devices on the
-  board). Per device, the ESP drives a CDC ACM, CP210x, CH34x or FTDI serial
+- ESP32-P4 (0.3.0), on the Waveshare ESP32-P4-WIFI6-DEV-KIT: high speed USB
+  (480 Mbit/s) through the board's hub (three USB-A sockets), USB speed Mixed
+  (high, full and low speed devices together behind hubs and USB-C docks), its
+  own 100 Mbit Ethernet with Wi-Fi 6 as the fallback, room for 10 hubs and 24
+  devices plugged in (5 hubs and 8 devices in use advised). Tested with a real
+  Sonoff Zigbee stick, a CSR Bluetooth adapter and a thumb drive, a USB-C dock,
+  and 7 hubs with 16 devices. See
+  [ESP32-P4](firmware/esp32/README.md#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit).
+- ESP32 serial bridge mode (built, tested with the test devices on the S3 and
+  with a real Sonoff ZBDongle-P on the P4). Per device, the ESP drives a CDC ACM, CP210x, CH34x or FTDI serial
   adapter itself and carries only the serial data, line settings and
   DTR/RTS. The computer offers it as a network serial port that Zigbee2MQTT
   (`tcp://`), ZHA (`socket://`) and pyserial (`rfc2217://`) open directly,
   with no USB/IP driver. It streams about 2.8 times faster than USB/IP over
-  the same Wi-Fi. USB/IP stays the default.
-- ESP32 wired or wireless (built, untested with a real W5500): a W5500 SPI
-  Ethernet module with Network Auto, Wired or Wi-Fi, and profiles for the
-  Waveshare ESP32-S3-ETH and a module on the GoouuuTech board.
+  the same Wi-Fi (on the S3). USB/IP stays the default.
+- ESP32-S3 wired or wireless (built, untested with a real W5500 module): a
+  W5500 SPI Ethernet module with Network Auto, Wired or Wi-Fi, and profiles
+  for the Waveshare ESP32-S3-ETH and a module on the GoouuuTech board. The P4
+  has its own Ethernet port, tested with real cables.
 - ESP32 Home Assistant entities over MQTT discovery (opt in, tested against a
   test Home Assistant): links, devices, who has them, mode, network,
   firmware, restart and "Show pairing code" buttons.
@@ -58,14 +68,17 @@ This is the plan, in rough order. Nothing here is promised.
 
 ## Next
 
-- ESP32 on real sticks: a Zigbee coordinator (Sonoff ZBDongle-P, CP2102) and
-  a 433 MHz serial stick in both modes (USB/IP and serial port), a Z-Wave
-  stick, a Bluetooth dongle, a thumb drive, unplug and replug, a hub, and a
-  real W5500 module. These are expected to work but are not yet tested on
-  hardware. The test boards need their 5 V output enabled first (bridge the
-  IN-OUT pads on the GoouuuTech board).
-- ESP32: MQTT over TLS to the broker, and serial mode on the Linux and
-  Windows nodes too (share a local serial adapter as a network serial port).
+- ESP32-S3 on real sticks: a Zigbee coordinator (Sonoff ZBDongle-P, CP2102)
+  in both modes (USB/IP and serial port), a Bluetooth dongle, unplug and
+  replug, a hub, and a real W5500 module. These are expected to work but are
+  not yet tested on the S3 (the P4 has been tested with a Zigbee stick in
+  both modes, a Bluetooth dongle, a thumb drive and hubs). The S3 board needs
+  its 5 V output enabled first (bridge the IN-OUT pads on the GoouuuTech
+  board).
+- ESP32, both boards: 433 MHz, Z-Wave, Thread and Matter sticks. Expected to
+  work but not yet tested on hardware.
+- ESP32: serial mode on the Linux and Windows nodes too (share a local serial
+  adapter as a network serial port). MQTT over TLS (`mqtts://`) is done (0.2.1).
 - Packages: code signing for the MSI and its programs, signed package
   repositories (apt, dnf), a Linux desktop app package, and a test of the
   ARM64 Windows build on ARM64 hardware (built and checked, never run).

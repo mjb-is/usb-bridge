@@ -2,10 +2,12 @@
 
 Firmware that turns an ESP32-S3 (N16R8: 16 MB flash, 8 MB octal PSRAM), or
 the Waveshare ESP32-P4-WIFI6-DEV-KIT (see [ESP32-P4](#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit)),
-into a usb-bridge **sharing node**: full speed USB sticks (Zigbee, Z-Wave,
-serial) plugged into the S3's OTG port, directly or through a simple hub,
-are shared to up to 4 paired usb-bridge nodes (Linux, Windows or the Home
-Assistant app), which attach them with their normal USB/IP client. Each
+into a usb-bridge **sharing node**: USB sticks (Zigbee, serial and similar)
+plugged into the board's USB host port are shared to up to 4 paired
+usb-bridge nodes (Linux, Windows or the Home Assistant app), on both boards,
+which attach them with their normal USB/IP client. On the S3 the port is
+full speed only and takes one simple hub; the P4 has a high speed port with
+its own hub for three sockets and room for more hubs behind it. Each
 device is used by one node at a time and can be limited to chosen nodes.
 For each node, either the ESP connects out (reverse connect, so only the
 other node needs to be reachable), or the other node connects to the ESP's
@@ -15,60 +17,72 @@ This is not ESPHome firmware; it runs alongside ESPHome devices.
 
 The board only shares: it cannot use a device that another machine shares.
 
-Status: early. On the board, with its built-in test devices, these are
+Status: early. On the ESP32-S3, with its built-in test devices, these are
 tested: Wi-Fi, pairing both ways, several peers, reverse connect and
 incoming connections, attach through vhci-hcd, serial loopback, the HTTPS web
-page and firmware update with rollback. The USB host backend has seen hubs
-and enumerated real devices, but no real stick has been used through it end
-to end yet. Wired Ethernet (W5500) is built but untested with a real module.
+page and firmware update with rollback. The S3's USB host backend has seen
+hubs and enumerated real devices, but no real stick has been used through it
+end to end yet. Wired Ethernet (W5500) on the S3 is built but untested with
+a real module. On the ESP32-P4 real hardware has been tested end to end: a
+Sonoff Zigbee stick (USB/IP and serial mode), a CSR Bluetooth adapter, a USB 2
+thumb drive, a USB-C dock, 7 hubs with 16 devices, Ethernet and Wi-Fi, and
+firmware updates (see [Tested on the board](#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit)).
+Not tested on either board: 433 MHz, Z-Wave, Thread and Matter sticks.
 
 ## What works on the ESP32
 
-The ESP32-S3 suits small, slow devices that talk in short messages. It turns
-them into network devices: a serial adapter, a Zigbee coordinator or a 433
-or 868 MHz stick, plugged into a small, cheap board anywhere in the house,
-used by Home Assistant or a PC as if it were plugged in there. Bluetooth,
-Thread, Matter and Z-Wave dongles are expected to work too, but are not yet
-tested on hardware.
+Both boards suit small, slow devices that talk in short messages. They turn
+them into network devices: a serial adapter or a Zigbee coordinator, plugged
+into a small, cheap board anywhere in the house, used by Home Assistant or a
+PC as if it were plugged in there. A 433 or 868 MHz stick, Thread, Matter and
+Z-Wave dongles are expected to work too, but are not yet tested on hardware
+on either board. Bluetooth dongles are tested on the P4 (a CSR adapter) and
+expected to work on the S3.
 
-Devices that move a lot of data, or that need many endpoints, only really
-work when shared from a PC, a Raspberry Pi or another full computer: Wi-Fi
-adapters, network adapters, drives and card readers, webcams, sound cards,
-and HDMI or display adapters on a hub or dock.
+The limits below are those of the ESP32-S3. The ESP32-P4 has a high speed
+port, an Ethernet port of its own and room for hubs and docks, so it also
+handles a USB 2 drive and a USB-C dock (see the P4 section). Even so, devices
+that move a lot of data, or that need isochronous transfers, only really work
+when shared from a PC, a Raspberry Pi or another full computer: webcams, sound
+cards, and HDMI or display adapters.
 
-Why:
+Why, on the ESP32-S3:
 
 * Full speed only. The S3's USB port runs at full speed, 12 Mbit/s,
   whatever the device supports. A USB 2 or 3 drive falls back to full speed
-  and crawls.
+  and crawls. (The P4's port is high speed, 480 Mbit/s.)
 * Wi-Fi sets the pace. Measured over Wi-Fi, USB/IP mode moves about 36 to 48
-  KiB/s and serial mode about 100 KiB/s. A Zigbee or Z-Wave stick at 115200
-  baud needs about 12 KiB/s, so that is plenty for a dongle and far too
-  little for storage or video.
+  KiB/s and serial mode about 91 to 103 KiB/s. A Zigbee or Z-Wave stick at
+  115200 baud needs about 12 KiB/s, so that is plenty for a dongle and far too
+  little for storage or video. The P4 has a 100 Mbit Ethernet port, used by
+  default.
 * 8 host channels. The S3's USB host has 8 channels. A hub takes 2, and
   each device takes 1 plus 1 for each endpoint it uses. That is one simple
   hub with 2 or 3 small devices at most. Devices that do not fit show as
-  "unavailable: not enough USB channels".
-* Docks do not work. A USB-C dock holds several internal hubs, a
+  "unavailable: not enough USB channels". (The P4 has 16 channels.)
+* Docks do not work on the S3. A USB-C dock holds several internal hubs, a
   Billboard device, an Ethernet adapter and often HDMI, which use up all 8
-  channels before anything plugged into the dock is reached.
+  channels before anything plugged into the dock is reached. (On the P4 a
+  USB-C dock works: tested with a FITFORT dock. Its card readers were not
+  seen, probably because they are USB 3 only.)
 * 5 V out. The native USB port must supply 5 V to the device. On the
   GoouuuTech ESP32-S3 N16R8 board that means bridging the IN-OUT pads; on
   other boards use a powered OTG arrangement (an OTG Y cable or a powered
   hub that feeds the device). Without it a hub's light blinks and nothing
   is seen.
 
-| Suits | Does not work, or barely |
+| Suits (both boards) | Does not work, or barely on the S3 (the P4 does better, see its section) |
 |---|---|
-| Serial adapters (CP210x, CH34x, FTDI, CDC ACM), 433/868 MHz radio sticks | Wi-Fi and Ethernet adapters |
-| Zigbee coordinator sticks | USB drives, card readers, SSDs |
-| Thread and Matter sticks, Z-Wave sticks, Bluetooth dongles (expected to work, not yet tested on hardware) | Webcams and capture cards (isochronous) |
-| One simple hub with 2 or 3 of the above | HDMI and display adapters, USB-C docks |
+| Serial adapters (CP210x, CH34x, FTDI, CDC ACM) | Wi-Fi and Ethernet adapters |
+| Zigbee coordinator sticks (tested on the P4) | USB drives, card readers, SSDs (a USB 2 drive works on the P4) |
+| 433/868 MHz radio sticks, Thread and Matter sticks, Z-Wave sticks (expected to work, not tested on either board); Bluetooth dongles (tested on the P4, expected on the S3) | Webcams and capture cards (isochronous, not on either board) |
+| S3: one simple hub with 2 or 3 of the above. P4: hubs and docks | HDMI and display adapters; S3: USB-C docks |
 
 ## Suitable boards
 
-Any ESP32-S3 board with the right parts will do. Here is what to look for, and
-some boards to start from.
+Any ESP32-S3 board with the right parts will do, and the Waveshare ESP32-P4
+board below. Here is what to look for in an S3 board, and some boards to
+start from.
 
 What a board needs:
 
@@ -91,8 +105,7 @@ What a board needs:
 | [Espressif ESP32-S3-DevKitC-1](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/index.html) (N16R8) | Expected to work, not yet tested | Same layout as the tested board. Choose the N16R8 or 1U-N16R8 version, as other versions have less flash or no PSRAM. Espressif's page does not say the native port supplies 5 V, so expect to need a powered hub or an OTG Y cable. The light is on pin 38 on board version 1.1, not 48: set it under menuconfig. |
 | [Espressif ESP32-S3-USB-OTG](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-usb-otg/user_guide.html) | Expected to work, not yet tested | ESP32-S3-MINI-1 with 8 MB flash and no PSRAM, which is below the N16R8 the firmware is built for, so it may need a build with a smaller partition table and less memory. A full size USB-A host socket with 5 V at up to 500 mA, switched by the board, so no adapter cable. A small screen and buttons that the firmware does not use. |
 | [Waveshare ESP32-S3-ETH](https://docs.waveshare.com/ESP32-S3-ETH) | Expected to work, not yet tested | ESP32-S3R8 with 16 MB flash, 8 MB PSRAM and a W5500 Ethernet chip on the board. The firmware has a ready made profile for its pins. One USB-C port, and the page does not say it can supply 5 V, so expect to need a USB-C to USB-A OTG adapter and a powered arrangement for the dongle. |
-
-| [Waveshare ESP32-P4-WIFI6-DEV-KIT](https://docs.waveshare.com/ESP32-P4-WIFI6-DEV-KIT) (Rev 1.2) | Tested | ESP32-P4 build, not S3. Three USB-A sockets on a hub, 100 Mbit Ethernet, Wi-Fi 6 from an ESP32-C6. Jumper on DEVICE for the hub. See [ESP32-P4](#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit). |
+| [Waveshare ESP32-P4-WIFI6-DEV-KIT](https://docs.waveshare.com/ESP32-P4-WIFI6-DEV-KIT) (Rev 1.2) | Tested | ESP32-P4 build, not S3. High speed USB, three USB-A sockets on a hub, 100 Mbit Ethernet, Wi-Fi 6 from an ESP32-C6. Jumper on DEVICE for the hub. See [ESP32-P4](#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit). |
 
 Of the S3 boards, only the first has been used with this firmware. The others are chosen
 from their makers' specifications, and the 5 V and USB details in particular
@@ -146,7 +159,9 @@ What differs from the S3 boards:
   board in Mixed: the Sonoff, the drive at 480 Mbit/s (2.2 MB/s read over
   the cable) and the Bluetooth dongle, alone and all at once, USB/IP and
   serial mode, 5 of 5 restarts.
-* 16 USB host channels instead of 8, so several devices at once.
+* 16 USB host channels instead of 8, so several devices at once. Up to 14
+  sessions at once (devices in use plus lists). Up to 4 paired nodes, as on
+  the S3.
 * Wi-Fi comes from the ESP32-C6 over SDIO (esp_hosted 2.13.1 and
   esp_wifi_remote; the page and the setup network work as on the S3). The
   firmware reads the radio's signal and channel every 5 seconds rather than
@@ -286,19 +301,22 @@ by itself.
 
 Why it helps: fewer round trips per byte (one write instead of a USB/IP
 URB exchange), no 2 KiB `cdc_acm` window, and the adapter's own polling
-stays on the ESP. Measured on the board over Wi-Fi with the test devices:
+stays on the ESP. Measured on the S3 over Wi-Fi with the test devices:
 91 to 103 KiB/s streaming in serial mode against 36 KiB/s over USB/IP at
 the same time; the time for one short message and its answer is the same
-(16 to 18 ms median, the Wi-Fi round trip). Tested with the test devices (CDC ACM); the CP210x, CH34x
-and FTDI code follows the Linux drivers and is untested on hardware until
-a real stick is plugged in. The protocol is in [PROTOCOL.md](PROTOCOL.md)
+(16 to 18 ms median, the Wi-Fi round trip). On the S3 it is tested with the
+test devices (CDC ACM) only. On the P4 the CP210x code is tested with a real
+Sonoff ZBDongle-P over rfc2217 (50 of 50 Z-Stack requests, 10 of 10
+reopens); the CH34x and FTDI code follows the Linux drivers and is untested
+on hardware on both boards. The protocol is in [PROTOCOL.md](PROTOCOL.md)
 section 7.
 
 ## Wired network (W5500)
 
 The ESP32-S3 has no Ethernet of its own; a WIZnet W5500 on SPI gives it a
-cable connection (ESP-IDF's `esp_eth` driver, lwIP on top, as on Wi-Fi).
-Settings, Network:
+cable connection (ESP-IDF's `esp_eth` driver, lwIP on top, as on Wi-Fi). The
+ESP32-P4 board has its own Ethernet port (IP101, tested), used by default;
+the modes below apply to both. Settings, Network:
 
 * **Auto** (the default): the cable carries the traffic while it is
   plugged in and has an address. Wi-Fi then leaves its network (otherwise
@@ -834,9 +852,10 @@ usbbridge --dir /tmp/home attach espin 1209:0001:FAKE0001
 
 ## Throughput
 
-The figures below are development measurements with the test devices, over
-Wi-Fi. The current build moves about 36 to 48 KiB/s in USB/IP mode and about
-100 KiB/s in serial mode.
+The figures below are development measurements on the ESP32-S3 with the test
+devices, over Wi-Fi. The S3 build moves about 36 to 48 KiB/s in USB/IP mode
+and about 91 to 103 KiB/s in serial mode. On the ESP32-P4 a USB 2 thumb drive
+at 480M read at about 2.2 MB/s over USB/IP (Ethernet).
 
 `host/tools/loopback_test.py` measures two things: `bulk` writes 4 KiB and
 waits for the echo before the next block (bound by round trips), `stream`
@@ -845,7 +864,7 @@ flight). Linux `cdc_acm` keeps 16 bulk IN URBs of 128 bytes queued for a
 full speed device, so a serial stick moves at most about 2 KiB per network
 round trip, whatever the firmware does.
 
-On the test board (DevKitC clone, PCB antenna, RSSI -70 to -74 dBm, ping
+On the S3 test board (DevKitC clone, PCB antenna, RSSI -70 to -74 dBm, ping
 times 1 to 100 ms, 20 to 30 ms on average) with the fake device:
 
 | | bulk | stream |
@@ -873,5 +892,6 @@ about 1.4 MB/s).
 
 USB mass storage sends much larger transfers than `cdc_acm`'s 2 KiB (up to
 120 KiB or more per command), so a thumb drive should do better per round
-trip than these serial figures; it is still capped by full speed USB and
-Wi-Fi. Not measured yet.
+trip than these serial figures; on the S3 it is still capped by full speed
+USB and Wi-Fi, and has not been measured there. On the P4 a thumb drive was
+measured: about 2.2 MB/s at 480M (see the P4 section).
