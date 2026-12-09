@@ -387,6 +387,32 @@ static void check_update(int sta_configured, int sta_up)
 static char coproc_ver[16];
 #endif
 
+#if CONFIG_ETH_USE_ESP32_EMAC
+// The P4's Ethernet MAC is not reset by a restart (SW_CPU_RESET resets the
+// CPU only). Left running, its receive DMA keeps writing frames and
+// descriptors into the old firmware's buffers, which the new firmware has
+// given to its heap: about one start in 25 then failed with a corrupt heap
+// ("block must be free"), and a firmware update could roll back. So the MAC
+// is reset before every restart and again first thing at every start (a
+// restart after a crash runs no shutdown handlers). Ethernet sets it up again
+// when it starts.
+#include "esp_private/periph_ctrl.h"
+#include "esp_private/startup_internal.h"
+#include "hal/emac_ll.h"
+static void emac_quiet(void)
+{
+    PERIPH_RCC_ATOMIC()
+    {
+        emac_ll_reset_register(0);
+    }
+}
+ESP_SYSTEM_INIT_FN(ub_emac_quiet, CORE, BIT(0), 1)
+{
+    emac_quiet();
+    return ESP_OK;
+}
+#endif
+
 #if CONFIG_UB_HEAP_BOOT_TRACE && CONFIG_HEAP_TASK_TRACKING
 #include "esp_heap_task_info.h"
 #endif
@@ -465,7 +491,25 @@ static void heap_trace_task(void *arg)
     low = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
 #endif
     int dumped = 0;
+#if CONFIG_UB_HEAP_INTEGRITY_WATCH
+    int64_t t0 = esp_timer_get_time();
+    int64_t next_check = 0;
+    int checks = 0;
+#endif
     while (esp_timer_get_time() < end) {
+#if CONFIG_UB_HEAP_INTEGRITY_WATCH
+        // Test only: the whole internal heap checked every 20 ms; the first
+        // failure says when (and the check prints where).
+        if (esp_timer_get_time() >= next_check) {
+            checks++;
+            if (!heap_caps_check_integrity(MALLOC_CAP_INTERNAL, true)) {
+                ESP_LOGE(TAG, "heap trace: INTEGRITY FAILED at %lld ms after the start (check %d)",
+                         (long long)((esp_timer_get_time() - t0) / 1000), checks);
+                break;
+            }
+            next_check = esp_timer_get_time() + 20000;
+        }
+#endif
         size_t f = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
         if (f + 512 < low) {
             low = f;
@@ -489,6 +533,9 @@ static void heap_trace_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(2));
     }
     (void)dumped;
+#if CONFIG_UB_HEAP_INTEGRITY_WATCH
+    ESP_LOGW(TAG, "heap trace: %d integrity checks", checks);
+#endif
     ESP_LOGW(TAG, "heap trace: done, lowest %u, minimum ever %u", (unsigned)low,
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
 #if CONFIG_HEAP_TASK_TRACKING
@@ -503,6 +550,9 @@ static void heap_trace_task(void *arg)
 
 void app_main(void)
 {
+#if CONFIG_ETH_USE_ESP32_EMAC
+    esp_register_shutdown_handler(emac_quiet);
+#endif
 #if CONFIG_UB_HEAP_BOOT_TRACE
     xTaskCreate(heap_trace_task, "heaptrace", 3072, NULL, 20, NULL);
 #endif

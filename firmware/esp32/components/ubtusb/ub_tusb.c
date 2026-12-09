@@ -466,6 +466,13 @@ static void xfer_cb(tuh_xfer_t *x)
                     usbh_edpt_clear_stall(d->daddr, d->eps[k].addr);
                 }
             }
+        } else if (status == 0 && s[0] == 0x00 && s[1] == 9) {
+            // SET_CONFIGURATION (the active one, see t_submit): every endpoint.
+            for (int k = 0; k < d->neps; k++) {
+                if (d->q[qindex(d->eps[k].addr)].opened) {
+                    usbh_edpt_clear_stall(d->daddr, d->eps[k].addr);
+                }
+            }
         }
     } else {
         actual = r->offset; // chunks, as they arrived (or went out)
@@ -717,12 +724,19 @@ static int t_submit(ub_backend_t *b, void *h, ub_urb_t *urb)
         uint16_t value = (uint16_t)(s[2] | s[3] << 8);
         // Requests the host stack has done or must not pass on, as the
         // ESP-IDF backend does (PROTOCOL.md 6.2).
-        if (s[0] == 0x00 && s[1] == 9) { // SET_CONFIGURATION
-            int ok = value == 0 || value == d->info.dev.config_value;
-            finish(d, r, ok ? 0 : -UB_LINUX_EPIPE, 0);
+        if (s[0] == 0x00 && s[1] == 9 && !(value != 0 && value == d->info.dev.config_value)) {
+            // SET_CONFIGURATION to 0 is answered here; to another
+            // configuration is refused (not supported yet).
+            finish(d, r, value == 0 ? 0 : -UB_LINUX_EPIPE, 0);
             unlock();
             return 0;
         }
+        // SET_CONFIGURATION to the active configuration goes to the device:
+        // it sets the data toggle of every endpoint back to DATA0 (USB 2.0
+        // 9.1.1.5), and xfer_cb does the same on our side. A new session
+        // needs that: after an earlier session the toggles are anywhere, and
+        // the first bulk transfer would be lost (a storage device then gets
+        // reset again and again by the using machine).
         if (s[0] == 0x23 && s[1] == 3 && value == 4) { // port reset from vhci
             finish(d, r, 0, 0);
             unlock();

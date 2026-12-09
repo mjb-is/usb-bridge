@@ -125,6 +125,11 @@ menu "usb-bridge"
         bool "Test only: log each new low of free internal RAM for 90 s after a start"
         default n
 
+    config UB_HEAP_INTEGRITY_WATCH
+        bool "Test only: check the internal heap every 20 ms while the boot trace runs"
+        depends on UB_HEAP_BOOT_TRACE
+        default n
+
     config UB_USB_AUTO_RETRY_S
         int "Seconds before a port refused for a limit is tried again"
         depends on UB_USB_TINYUSB
