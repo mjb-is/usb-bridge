@@ -46,6 +46,21 @@ All notable changes are recorded here. The format follows
   limit raised to 200 KB: a USB/IP import and a serial connection were both
   refused with that reason.
 
+### Fixed
+- ESP32-P4 (Mixed): a device could be attached only once per restart of the
+  board. The using machine's SET_CONFIGURATION was answered on the board and
+  never reached the device, so after a session the device's data toggles no
+  longer matched and the first bulk transfer of the next session was lost; a
+  USB storage device was then reset again and again. SET_CONFIGURATION to the
+  active configuration now goes to the device, which sets every endpoint's
+  toggle to DATA0, and the board does the same. Tested: a SATA bridge attached,
+  read three times and detached, three rounds in a row, all reads identical.
+- ESP32-P4: about one start in 25 crashed ("block must be free"), and a
+  firmware update could roll back. A restart resets only the CPU; the Ethernet
+  controller kept writing received frames into memory the new firmware had
+  already given to its heap. The Ethernet controller is now reset before every
+  restart and first thing at every start.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

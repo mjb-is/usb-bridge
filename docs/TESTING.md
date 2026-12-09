@@ -94,6 +94,15 @@ Unit and in-process tests cover:
 | ESP32-P4, free internal RAM below 48 KB with the limit raised to 200 KB | a USB/IP import and a serial connection | both refused with "the board is short of memory: too many devices in use at once" |
 | ESP32-P4, Ethernet, 8 devices in use, 40 new HTTPS connections to the page (20 rounds of 2 at once) | Sonoff Zigbee stick, CSR Bluetooth adapter, Poly Savi and BT700 headsets, Yealink CP700, three wireless HID receivers | free internal RAM about 59 KB with 8 in use and no lower than 47 KB during the connections; no restart, no device dropped; about 150 to 153 KB free with nothing in use |
 | ESP32-P4, card readers in a USB-C dock | card readers in a FITFORT dock | not seen: the dock's USB 2 hub (VIA VL817, 4 ports) has all 4 ports in use by other devices, so the reader sits on the USB 3 lanes only, and the P4 has USB 2 only |
+| ESP32-P4 soak, Ethernet, 8 devices in use, attached to a Linux node | Sonoff Zigbee stick, CSR Bluetooth adapter, Poly Savi and Poly BT700, Yealink CP700, three wireless HID receivers | 100 Z-Stack pings every 5 minutes for 35 minutes: 800 of 800 answered, median about 6.2 ms, worst 53 ms (while a USB drive was being read); free internal RAM about 59 KB; no restart, no device dropped |
+| ESP32-P4 device check from a Linux node (Debian 13) | HID receivers (Logitech 046d:c548, Mosart 062a:4c01, a 2.4G mouse 1ea7:0064) | driver bound and input devices present: verified |
+| same | Headsets and phone (Poly Savi 047f:ab0a, Poly BT700 047f:02e9, Yealink CP700 6993:b01b) | their HID part works; their audio does not (the firmware has no isochronous transfers yet) |
+| same | USB network adapters (Realtek RTL8153 0bda:8153, ASIX AX88179A 0b95:1790) | Linux picks configuration 2, which the board refuses (only the active configuration is supported); after `echo 1 > /sys/bus/usb/devices/BUSID/bConfigurationValue` the driver binds and the interface appears; not tested with a cable |
+| same | TP-Link Wi-Fi adapter 2357:011f | no driver for it in the Debian 13 kernel |
+| same | SATA bridge ASMedia AS2235 174c:225c with a SATA DOM | read only: 25 reads of 16 MiB all identical, about 1.9 MB/s (0.8 MB/s with 8 other devices in use) |
+| same | No-name USB stick abcd:1234 | gave different data on repeated reads of the same place (single bit flips, about 2 in 10 reads, also with nothing else attached), while the SATA bridge never did: the stick is faulty |
+| same | SanDisk MobileMate card reader | no card in it, not tested |
+| ESP32-P4 restarts through the page API, heap poisoning build | n/a | with the Ethernet fix, 30 restarts showed no early heap damage (without the fix it failed at its first start); one rarer crash remains (about 1 in 30 starts, around 15 s after a start while USB devices are set up), being investigated |
 
 ### ESP32-P4 hub stress setup
 
@@ -128,7 +137,8 @@ session limit, and internal RAM per attached device.
 Not yet tested on hardware: the ESP32-S3 with real USB sticks (the ESP32-P4
 rows above cover real Zigbee, Bluetooth and storage; 433 MHz and Z-Wave are
 untested on either), the ESP32-S3 wired network with a real W5500 module,
-Windows on ARM64, and the Home Assistant app with a real Zigbee coordinator in
+Windows on ARM64, audio devices (no isochronous support yet), USB network
+adapters with a cable, and the Home Assistant app with a real Zigbee coordinator in
 Zigbee2MQTT or ZHA.
 
 ## User interfaces
