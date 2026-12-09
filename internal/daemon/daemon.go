@@ -1313,6 +1313,16 @@ func (d *Daemon) ShareWith(spec string, o ShareOpts) (string, error) {
 	if hit == nil {
 		return "", fmt.Errorf("no local device matches %q (see 'usbbridge local')", spec)
 	}
+	if mode == config.ModeSerial {
+		// Do not take a device away from USB/IP to share a serial port it
+		// does not have. One bound to usbip-host has no port to look for, so
+		// only a device that does not look like an adapter is refused.
+		if sh, ok := d.Host.(SerialHost); ok {
+			if _, err := sh.SerialName(*hit); err != nil && !SerialLikely(hit.VID, hit.Class) {
+				return "", fmt.Errorf("%q does not look like a USB serial adapter and has no serial port on this computer, so it can only be shared over USB/IP", spec)
+			}
+		}
+	}
 	// Store the stable key (vid:pid:serial) so the share follows the device
 	// across ports. Without a serial a vid:pid key would capture every
 	// identical device, so pin the share to the port instead.
@@ -1358,8 +1368,10 @@ func (d *Daemon) ShareWith(spec string, o ShareOpts) (string, error) {
 			d.cancelSessions(hit.BusID)
 		}
 		if isBoundForExport(hit.Driver) {
+			// The share is saved, so a failure is not reported as a failed
+			// share: the reconcile loop keeps trying to release the device.
 			if err := d.Host.Release(hit.BusID); err != nil {
-				return id, err
+				d.Log.Warn("could not release a device shared in serial mode yet; will retry", "busid", hit.BusID, "err", err)
 			}
 		}
 		delete(d.bound, hit.BusID)

@@ -29,8 +29,64 @@ type SerialHost interface {
 	// SerialName gives the tty or COM port the operating system made for the
 	// device, or an error that says why there is none.
 	SerialName(dev HostDevice) (string, error)
-	// OpenSerial opens that port for exclusive use.
-	OpenSerial(dev HostDevice) (serialport.Port, error)
+	// OpenSerial opens that port for exclusive use, waiting a while for a
+	// port that is about to appear; ctx ends the wait.
+	OpenSerial(ctx context.Context, dev HostDevice) (serialport.Port, error)
+}
+
+// ErrNoSerialPort is wrapped by SerialName and OpenSerial when the operating
+// system has no serial port for the device. Peers are told only this, never
+// the local detail (paths, driver names), which goes to the log.
+var ErrNoSerialPort = errors.New("no serial port")
+
+// peerReason is what a peer is told when a serial port cannot be opened.
+func peerReason(err error) string {
+	if errors.Is(err, ErrNoSerialPort) {
+		return "this device has no serial port on that computer (no serial driver has claimed it)"
+	}
+	return "cannot open the serial port of this device"
+}
+
+// preConn is a connection with bytes already read from it put back in front.
+type preConn struct {
+	net.Conn
+	pre []byte
+}
+
+func (c *preConn) Read(b []byte) (int, error) {
+	if len(c.pre) > 0 {
+		n := copy(b, c.pre)
+		c.pre = c.pre[n:]
+		return n, nil
+	}
+	return c.Conn.Read(b)
+}
+
+// watchPeer calls gone when the peer closes the connection and returns a
+// stop function that ends the watch and gives back a byte the peer sent in
+// the meantime, if any. It is used while a request waits for the device, when
+// a well behaved peer sends nothing.
+func watchPeer(c net.Conn, gone func()) (stop func() []byte) {
+	done := make(chan struct{})
+	var pre []byte
+	go func() {
+		defer close(done)
+		var b [1]byte
+		n, err := c.Read(b[:])
+		if n > 0 {
+			pre = []byte{b[0]}
+		}
+		var ne net.Error
+		if err != nil && !(errors.As(err, &ne) && ne.Timeout()) {
+			gone()
+		}
+	}()
+	return func() []byte {
+		c.SetReadDeadline(time.Unix(1, 0))
+		<-done
+		c.SetReadDeadline(time.Time{})
+		return pre
+	}
 }
 
 // storedMode is how a mode is kept in the config: USB/IP is the empty string.
@@ -80,8 +136,11 @@ func SerialLikely(vid, class string) bool {
 // claimSerial registers a serial session on busid for peer. The same peer
 // connecting again replaces its earlier session (its old connection is dead
 // or the program on it restarted); another peer gets "in use by NAME".
-func (d *Daemon) claimSerial(busid string, peer config.Peer, cancel context.CancelFunc) (*session, error) {
+func (d *Daemon) claimSerial(ctx context.Context, busid string, peer config.Peer, cancel context.CancelFunc) (*session, error) {
 	for try := 0; try < 3; try++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		d.takeOver(busid, peer.FP)
 		d.mu.Lock()
 		var again bool
@@ -142,11 +201,19 @@ func (d *Daemon) serveSerial(ctx context.Context, c *tls.Conn, h wire.Hello, pee
 	}
 	defer func() { <-d.sessSlot }()
 
+	// The pre-auth deadline ends here: waiting for a session to end and for
+	// the port to appear can take longer than it. A peer that goes away
+	// meanwhile cancels the wait.
+	c.SetDeadline(time.Time{})
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s, err := d.claimSerial(dev.BusID, peer, cancel)
+	stopWatch := watchPeer(c, cancel)
+	s, err := d.claimSerial(sctx, dev.BusID, peer, cancel)
 	if err != nil {
-		refuse(err.Error())
+		stopWatch()
+		if sctx.Err() == nil {
+			refuse(err.Error()) // in use by NAME
+		}
 		return
 	}
 	defer func() {
@@ -157,23 +224,32 @@ func (d *Daemon) serveSerial(ctx context.Context, c *tls.Conn, h wire.Hello, pee
 	// Re-check now the session is visible, as USB/IP does: an unshare or a
 	// change of mode that ran meanwhile would otherwise miss it.
 	if ok, _ := d.allowedMode(peer.FP, dev.BusID, true); !ok {
+		stopWatch()
 		refuse("no such device")
 		return
 	}
-	port, err := sh2.OpenSerial(dev)
+	port, err := sh2.OpenSerial(sctx, dev)
+	pre := stopWatch()
 	if err != nil {
+		if sctx.Err() != nil {
+			return // the peer went away while we waited
+		}
 		d.Log.Warn("serial port: cannot open", "peer", peer.Name, "busid", dev.BusID, "err", err)
-		refuse(err.Error())
+		refuse(peerReason(err))
 		return
 	}
 	defer port.Close()
+	if sctx.Err() != nil {
+		return
+	}
 	if h.Mode == wire.SerialRaw {
 		l := serialport.DefaultLine
 		if sh.Baud > 0 {
 			l.Baud = uint32(sh.Baud)
 		}
 		if err := port.SetLine(l); err != nil {
-			refuse("the adapter does not accept its settings: " + err.Error())
+			d.Log.Warn("serial port: settings refused", "peer", peer.Name, "busid", dev.BusID, "err", err)
+			refuse("the adapter does not accept its settings")
 			return
 		}
 	}
@@ -181,15 +257,18 @@ func (d *Daemon) serveSerial(ctx context.Context, c *tls.Conn, h wire.Hello, pee
 	if err := reply(wire.Reply{OK: true}); err != nil {
 		return
 	}
-	c.SetDeadline(time.Time{})
+	var rw net.Conn = c
+	if len(pre) > 0 {
+		rw = &preConn{Conn: c, pre: pre}
+	}
 	abort := func() { hardClose(c) }
 	stop := context.AfterFunc(sctx, abort)
 	defer stop()
 	d.Log.Info("serial session started", "peer", peer.Name, "busid", dev.BusID, "mode", h.Mode, "remote", remote)
 	if h.Mode == wire.SerialRFC2217 {
-		err = rfc2217.Serve(c, port, abort)
+		err = rfc2217.Serve(rw, port, abort)
 	} else {
-		err = serveRawSerial(c, port, abort)
+		err = serveRawSerial(rw, port, abort)
 	}
 	d.Log.Info("serial session ended", "peer", peer.Name, "busid", dev.BusID, "after", time.Since(s.started).Round(time.Second).String(), "err", errText(err))
 }

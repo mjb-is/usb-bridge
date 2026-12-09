@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"regexp"
@@ -74,6 +75,9 @@ type serialFakeHost struct {
 	released []string
 	last     serialport.Line
 	noPort   atomic.Bool
+	relErr   atomic.Bool   // Release fails
+	openErr  atomic.Bool   // OpenSerial fails with a local detail
+	waitFor  time.Duration // how long OpenSerial waits for a missing port
 }
 
 func (h *serialFakeHost) setLine(l serialport.Line) { h.mu.Lock(); h.last = l; h.mu.Unlock() }
@@ -95,19 +99,35 @@ func (h *serialFakeHost) Release(busid string) error {
 	h.mu.Lock()
 	h.released = append(h.released, busid)
 	h.mu.Unlock()
+	if h.relErr.Load() {
+		return errors.New("release failed")
+	}
 	return nil
 }
 
+// secretPath stands for a local path that must never reach a peer.
+const secretPath = "/dev/ttyUSB-secret"
+
 func (h *serialFakeHost) SerialName(dev HostDevice) (string, error) {
-	if h.noPort.Load() {
-		return "", errors.New("no serial port for " + dev.BusID)
+	// 1-2 is a device with no serial driver (a USB stick, say).
+	if h.noPort.Load() || dev.BusID == "1-2" {
+		return "", fmt.Errorf("%w for %s: %s is not there", ErrNoSerialPort, dev.BusID, secretPath)
 	}
 	return "/dev/ttyFAKE" + dev.BusID, nil
 }
 
-func (h *serialFakeHost) OpenSerial(dev HostDevice) (serialport.Port, error) {
+func (h *serialFakeHost) OpenSerial(ctx context.Context, dev HostDevice) (serialport.Port, error) {
 	if h.noPort.Load() {
-		return nil, errors.New("no serial port for " + dev.BusID)
+		// Like the real hosts, wait a while for the port to appear.
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(h.waitFor):
+		}
+		return nil, fmt.Errorf("%w for %s: %s is not there", ErrNoSerialPort, dev.BusID, secretPath)
+	}
+	if h.openErr.Load() {
+		return nil, errors.New("open " + secretPath + ": permission denied")
 	}
 	pr, pw := io.Pipe()
 	h.opened.Add(1)
@@ -115,8 +135,9 @@ func (h *serialFakeHost) OpenSerial(dev HostDevice) (serialport.Port, error) {
 }
 
 func newSerialHost() *serialFakeHost {
-	h := &serialFakeHost{fakeHost: newFakeHost()}
+	h := &serialFakeHost{fakeHost: newFakeHost(), waitFor: time.Second}
 	h.devs[0].Driver = "usbip-host" // 1-1 starts bound to the export driver
+	h.devs[0].Class = "vendor"      // a CP210x adapter
 	return h
 }
 
@@ -462,6 +483,124 @@ func TestReconcileReleasesSerialDeviceBoundByAnOldRun(t *testing.T) {
 		return nil
 	})
 	waitFor(t, "release", func() bool { return len(host.releasedList()) > 0 })
+}
+
+func serialHello(t *testing.T, n *node, busid string) (*wire.RemoteError, error) {
+	t.Helper()
+	conn, _, err := n.d.dialPeer(context.Background(), "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = wire.RequestContext(context.Background(), conn, wire.Hello{Op: wire.OpSerial, Device: busid, Mode: wire.SerialRaw})
+	var re *wire.RemoteError
+	errors.As(err, &re)
+	return re, err
+}
+
+func TestSerialRefusalsDoNotLeakLocalDetail(t *testing.T) {
+	host, srv, c1, _ := serialTrio(t)
+	if _, err := srv.d.ShareMode("10c4:ea60", nil, config.ModeSerial, 0); err != nil {
+		t.Fatal(err)
+	}
+	host.noPort.Store(true)
+	re, err := serialHello(t, c1, "1-1")
+	if re == nil || strings.Contains(re.Msg, secretPath) || strings.Contains(re.Msg, "/dev") || !strings.Contains(re.Msg, "no serial port") {
+		t.Fatalf("no port: %v", err)
+	}
+	host.noPort.Store(false)
+	host.openErr.Store(true)
+	re, err = serialHello(t, c1, "1-1")
+	if re == nil || strings.Contains(re.Msg, secretPath) || strings.Contains(re.Msg, "permission") {
+		t.Fatalf("open error: %v", err)
+	}
+}
+
+func TestSerialShareRefusedForADeviceWithNoPort(t *testing.T) {
+	host := newSerialHost()
+	srv := startNode(t, "ser", "", "127.0.0.1:0", host, nil)
+	// 1-2 (a stick, not an adapter) has no tty: refuse, and leave it alone.
+	_, err := srv.d.ShareMode("46f4:0001", nil, config.ModeSerial, 0)
+	if err == nil || !strings.Contains(err.Error(), "serial adapter") {
+		t.Fatalf("got %v", err)
+	}
+	if len(srv.d.Store.Get().Shares) != 0 {
+		t.Fatal("a refused share was stored")
+	}
+	// It can still be shared over USB/IP.
+	if _, err := srv.d.ShareMode("46f4:0001", nil, config.ModeUSBIP, 0); err != nil {
+		t.Fatal(err)
+	}
+	// An adapter that has no port right now (bound to usbip-host) is allowed.
+	host.noPort.Store(true)
+	if _, err := srv.d.ShareMode("10c4:ea60", nil, config.ModeSerial, 0); err != nil {
+		t.Fatalf("an adapter without a port yet was refused: %v", err)
+	}
+}
+
+func TestSerialShareSurvivesAFailedRelease(t *testing.T) {
+	host := newSerialHost()
+	host.relErr.Store(true)
+	srv := startNode(t, "ser", "", "127.0.0.1:0", host, nil)
+	if _, err := srv.d.ShareMode("10c4:ea60", nil, config.ModeSerial, 0); err != nil {
+		t.Fatalf("a failed release was reported as a failed share: %v", err)
+	}
+	if sh := srv.d.Store.Get().Shares; len(sh) != 1 || !sh[0].Serial() {
+		t.Fatalf("shares %+v", sh)
+	}
+	// The reconcile loop keeps trying to release it.
+	n := len(host.releasedList())
+	waitFor(t, "another release attempt", func() bool { return len(host.releasedList()) > n })
+}
+
+func TestSerialSessionShowsAsInUse(t *testing.T) {
+	_, srv, c1, c2 := serialTrio(t)
+	if _, err := srv.d.ShareMode("10c4:ea60", nil, config.ModeSerial, 0); err != nil {
+		t.Fatal(err)
+	}
+	addr := attachSerial(t, c1, "srv", "10c4:ea60:AAA")
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.Write([]byte("x"))
+	readN(t, conn, 1)
+	mine, _ := c1.d.RemoteList(context.Background(), "srv")
+	other, _ := c2.d.RemoteList(context.Background(), "srv")
+	if len(mine) != 1 || !mine[0].InUse || mine[0].InUseBy != "you" || mine[0].Mode != wire.ModeSerial {
+		t.Fatalf("holder sees %+v", mine)
+	}
+	if len(other) != 1 || !other[0].InUse || other[0].InUseBy != "another node" {
+		t.Fatalf("other node sees %+v", other)
+	}
+}
+
+// A peer that goes away while its request waits for the port must not keep
+// the session (and the device) for the whole wait.
+func TestSerialPeerGoingAwayEndsTheWait(t *testing.T) {
+	host, srv, c1, _ := serialTrio(t)
+	host.waitFor = 20 * time.Second
+	if _, err := srv.d.ShareMode("10c4:ea60", nil, config.ModeSerial, 0); err != nil {
+		t.Fatal(err)
+	}
+	host.noPort.Store(true)
+	conn, _, err := c1.d.dialPeer(context.Background(), "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.WriteLine(conn, wire.Hello{V: wire.ProtocolVersion, Op: wire.OpSerial, Device: "1-1", Mode: wire.SerialRaw}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the request to wait for the port", func() bool { return len(srv.d.Sessions()) == 1 })
+	hardClose(conn)
+	deadline := time.Now().Add(3 * time.Second)
+	for len(srv.d.Sessions()) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the session was kept after the peer went away")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func TestSerialLikely(t *testing.T) {

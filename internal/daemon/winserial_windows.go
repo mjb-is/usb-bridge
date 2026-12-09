@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -59,14 +60,18 @@ func (h hklm) Values(path string) []string {
 // SerialName finds the COM port Windows made for the device.
 func (h *winHost) SerialName(dev HostDevice) (string, error) {
 	if dev.Instance == "" {
-		return "", fmt.Errorf("no instance id for %s", dev.BusID)
+		return "", fmt.Errorf("%w: no instance id for %s", ErrNoSerialPort, dev.BusID)
 	}
-	return winComPort(hklm{}, dev.Instance)
+	name, err := winComPort(hklm{}, dev.Instance)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrNoSerialPort, err)
+	}
+	return name, nil
 }
 
 // OpenSerial opens the device's COM port. After usbipd-win lets go of a device
 // Windows loads its serial driver again, which takes a few seconds.
-func (h *winHost) OpenSerial(dev HostDevice) (serialport.Port, error) {
+func (h *winHost) OpenSerial(ctx context.Context, dev HostDevice) (serialport.Port, error) {
 	var lastErr error
 	for i := 0; i < 50; i++ {
 		name, err := h.SerialName(dev)
@@ -78,9 +83,14 @@ func (h *winHost) OpenSerial(dev HostDevice) (serialport.Port, error) {
 			if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 				return nil, err
 			}
+			err = fmt.Errorf("%w: %v", ErrNoSerialPort, err)
 		}
 		lastErr = err
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
 	return nil, lastErr
 }
