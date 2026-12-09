@@ -51,7 +51,10 @@ Run on every machine:
 
 On the machine with the USB device:
   local                        list local USB devices
-  share DEVICE [--allow P,..]  share a device (busid like 3-1, or vid:pid[:serial])
+  share DEVICE [--allow P,..] [--serial [--baud N] | --usbip]
+                               share a device (busid like 3-1, or vid:pid[:serial]);
+                               --serial shares a USB serial adapter as a network
+                               serial port, --usbip (the default) over USB/IP
   unshare DEVICE               stop sharing and give the device back
   pair-code                    show a one-time code for a new peer (10 minutes)
 
