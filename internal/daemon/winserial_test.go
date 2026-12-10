@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -81,6 +82,16 @@ func TestWinComPortRememberedButGone(t *testing.T) {
 	_, err := winComPort(r, `USB\VID_10C4&PID_EA60\0001`)
 	if err == nil || !strings.Contains(err.Error(), "usbipd-win") {
 		t.Fatalf("want an error naming usbipd-win, got %v", err)
+	}
+	// Sharing as a serial port is still allowed for this device: it is an
+	// adapter that usbipd-win holds, which a share in USB/IP mode does.
+	if !errors.Is(err, errPortRemembered) {
+		t.Fatalf("a remembered but absent port must be told apart from no port at all: %v", err)
+	}
+	// No port was ever installed: not the same case.
+	r2 := fakeReg{winEnumUSB + `\VID_10C4&PID_EA60\0001`: {}}
+	if _, err := winComPort(r2, `USB\VID_10C4&PID_EA60\0001`); errors.Is(err, errPortRemembered) {
+		t.Fatal("no driver at all must not count as a remembered port")
 	}
 }
 
