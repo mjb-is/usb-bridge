@@ -335,6 +335,11 @@ figures. What to expect:
   (many USB 2 audio class devices and webcams), and a stream starts only
   with 56 KB of internal RAM free. A refused setting is logged and the
   using machine sees a stall.
+* Known problem: in the first minute or two after the board starts,
+  attaching another device while a stream runs sometimes makes every USB
+  device on the board drop and come back (2 of 4 tries with a card
+  reader); sessions end and the using machine attaches them again. Later
+  it was not seen (11 of 11 attaches during a stream). Under investigation.
 * The using machine's kernel logs "Not yet implemented" (vhci_hcd has no
   frame number) many times a second while snd-usb-audio runs; it is
   harmless.
