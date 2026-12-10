@@ -13,7 +13,7 @@ depends on how much data it moves and how sensitive it is to delay.
 | Keyboards, mice, game controllers | expected to work | noticeable lag | latency sensitive: delay is felt directly. Not yet tested on real hardware |
 | Drawing tablets | expected to work on a good LAN | not recommended | the most demanding of these: every pen movement is a timed report, so delay and jitter show as lag. Not yet tested on real hardware |
 | USB storage | fine (50 to 100 MB/s between test VMs; expect less on a real gigabit LAN) | slow | one machine at a time; for sharing files a network share is better |
-| Webcams, audio interfaces | wired LAN only, and may not work | not recommended | isochronous (timed) transfers do not tolerate delay or jitter. Use a wired network, not Wi-Fi, and expect that some will not work |
+| Webcams, audio interfaces | wired LAN only, and may not work | not recommended | isochronous (timed) transfers do not tolerate delay or jitter. Use a wired network, not Wi-Fi, and expect that some will not work. From an ESP32-P4 board (USB speed Mixed) a full speed USB headset works, with gaps under load (see below) |
 
 ## Sharing from an ESP32-S3 board
 
@@ -50,6 +50,17 @@ more polling, so devices can respond more slowly and setups are less
 reliable, and each device in use takes some of the board's internal memory. USB also allows at most 5 hubs in a chain;
 deeper chains are listed with a warning. See
 [the ESP32 guide](../../firmware/esp32/README.md#esp32-p4-waveshare-esp32-p4-wifi6-dev-kit).
+
+USB audio from the P4 (USB speed Mixed, wired network): a Poly Savi 8200
+headset base played and recorded through the board to a Linux machine, both
+at once, with under 0.1% of packets missed when the board was otherwise
+quiet. Linux keeps only about 18 ms of sound in flight, so a network resend
+is heard as a gap (up to 200 ms; `ip route add BOARD_IP/32 dev ETH rto_min
+20ms` on the using machine brings that to about 40 ms), and heavy traffic on
+other devices on the board (a USB drive being read) makes playback fall
+behind and can stop it. The S3, and the P4 at Full or High speed, do not
+carry audio. Details and limits:
+[USB audio](../../firmware/esp32/README.md#usb-audio-esp32-p4-usb-speed-mixed).
 
 ## Things to know
 

@@ -262,7 +262,17 @@ Payloads:
   u32 actual_length, s32 status`. For other endpoints `number_of_packets` is
   ignored (Linux sends 0; the protocol document says 0xffffffff): the
   firmware decides by the endpoint's type from the configuration
-  descriptor, as the Linux stub does with the real pipe type.
+  descriptor (the alternate setting in use), as the Linux stub does with
+  the real pipe type. A URB for an endpoint that is not in the setting in
+  use (it can cross a SET_INTERFACE on the wire) with `number_of_packets`
+  of 1 to 256 has its descriptors read all the same, so the stream stays in
+  step, and is answered with -EPIPE and the descriptors.
+* RET_SUBMIT for an isochronous URB: `status` is 0 unless the URB was
+  cancelled (-ECONNRESET, -ESHUTDOWN); each packet has its own status and
+  `actual_length`, and `error_count` counts the packets that failed. A
+  packet that could not go in its frame (the board's USB task came too
+  late) has -EXDEV (-18) and length 0, as Linux host controllers report a
+  missed packet.
 * RET_SUBMIT, direction in: `actual_length` bytes of data follow. For
   isochronous in, the packets' data is packed back to back (sum of
   actual_length), then the iso descriptors. Direction out: no data (iso out:
@@ -285,7 +295,10 @@ Server rules (from the Linux stub):
   library of the firmware uses: 0 OK, -32 EPIPE (stall), -71 EPROTO, -75
   EOVERFLOW, -104 ECONNRESET (unlinked), -108 ESHUTDOWN, -19 ENODEV, -62
   ETIME, -121 EREMOTEIO (short packet with URB_SHORT_NOT_OK), -22 EINVAL,
-  -12 ENOMEM. (newlib numbers differ: EOVERFLOW is 139 there.)
+  -12 ENOMEM, -18 EXDEV (isochronous packet missed), -28 ENOSPC (no room
+  for an isochronous endpoint), -90 EMSGSIZE (isochronous packet longer
+  than the endpoint's packet size). (newlib numbers differ: EOVERFLOW is
+  139 there.)
 * transfer_flags (Linux `URB_*`): 0x0001 SHORT_NOT_OK, 0x0002 ISO_ASAP,
   0x0040 ZERO_PACKET, 0x0200 DIR_IN.
 * The vhci side handles SET_ADDRESS itself and never sends it. It does
@@ -372,11 +385,43 @@ start of every 64 byte packet (stripped from the data).
   gets `NODEV`). One peer uses a device at a time: an import by another
   peer gets `DEV_BUSY`, and `list` tells it `in_use_by` with the holder's
   name (the holder itself sees "you").
-* Isochronous transfers in the USB host backend (rejected with -EINVAL).
-  The codec handles them.
-* Alternate settings other than 0 and configurations other than the one the
-  ESP-IDF host library chose at enumeration (both answered with a STALL).
+* Isochronous transfers in the ESP-IDF USB host backend (USB speed Full or
+  High, and the ESP32-S3): rejected with -EINVAL, with a log line once per
+  session. The ESP32-P4's TinyUSB backend (USB speed Mixed) carries them
+  (section 9). The codec handles them in both.
+* In the ESP-IDF backend, alternate settings other than 0 (answered with a
+  STALL). Configurations other than the one chosen at enumeration, in both
+  backends (STALL).
 * Cancelling one transfer: the ESP-IDF host library can only halt and flush
   a whole endpoint, so an unlink flushes the endpoint and the backend
   resubmits the other transfers that were queued on it. A control transfer
   cannot be cancelled; its RET_UNLINK carries its real result.
+
+## 9. Isochronous transfers (ESP32-P4, USB speed Mixed)
+
+The TinyUSB backend moves one isochronous packet per TinyUSB transfer, in
+the endpoint's service interval. A URB's packets go one after another from
+the completion callback, and the next queued URB follows its last packet
+the same way, so the stream has no gap while URBs are queued (Linux
+snd-usb-audio keeps about 18 ms of URBs in flight). `URB_ISO_ASAP` is how
+Linux sends them; `start_frame` and `interval` from the client are not
+used (the endpoint's bInterval sets the pace), and RET_SUBMIT's
+`start_frame` is the board's frame number of the first packet.
+
+* SET_INTERFACE is passed to the device. When it succeeds, the endpoints of
+  the interface's old setting are closed (their URBs end with
+  -ESHUTDOWN); the new setting's endpoints open with their first URB.
+  SET_CONFIGURATION puts every interface back in setting 0.
+* A setting with isochronous endpoints is refused with a STALL, before the
+  device sees it, when the board cannot serve it: more than 4 isochronous
+  endpoints on the board at once, high bandwidth endpoints (more than one
+  packet per microframe), high speed endpoints polled more often than every
+  1 ms, or less than 56 KB of internal RAM free. The log says which.
+* Per endpoint at most 24 URBs are queued, and at most 512 KB of
+  isochronous data on the board; past that a URB fails with -ENOMEM. URBs,
+  their buffers and descriptors are in PSRAM.
+* A packet that has not ended after 50 ms is taken off the bus and reported
+  failed (-EPROTO); the stream goes on.
+* When an endpoint closes, the log gives its packet count, missed (late)
+  packets, failed packets, packets that never ended, and how many times its
+  queue ran empty.

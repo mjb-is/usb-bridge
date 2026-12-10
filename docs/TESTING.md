@@ -96,13 +96,20 @@ Unit and in-process tests cover:
 | ESP32-P4, card readers in a USB-C dock | card readers in a FITFORT dock | not seen: the dock's USB 2 hub (VIA VL817, 4 ports) has all 4 ports in use by other devices, so the reader sits on the USB 3 lanes only, and the P4 has USB 2 only |
 | ESP32-P4 soak, Ethernet, 8 devices in use, attached to a Linux node | Sonoff Zigbee stick, CSR Bluetooth adapter, Poly Savi and Poly BT700, Yealink CP700, three wireless HID receivers | 100 Z-Stack pings every 5 minutes for 35 minutes: 800 of 800 answered, median about 6.2 ms, worst 53 ms (while a USB drive was being read); free internal RAM about 59 KB; no restart, no device dropped |
 | ESP32-P4 device check from a Linux node (Debian 13) | HID receivers (Logitech 046d:c548, Mosart 062a:4c01, a 2.4G mouse 1ea7:0064) | driver bound and input devices present: verified |
-| same | Headsets and phone (Poly Savi 047f:ab0a, Poly BT700 047f:02e9, Yealink CP700 6993:b01b) | their HID part works; their audio does not (the firmware has no isochronous transfers yet) |
+| same | Headsets and phone (Poly Savi 047f:ab0a, Poly BT700 047f:02e9, Yealink CP700 6993:b01b) | their HID part works; their audio did not at the time (no isochronous transfers before the rows below) |
 | same | USB network adapters (Realtek RTL8153 0bda:8153, ASIX AX88179A 0b95:1790) | Linux picks configuration 2, which the board refuses (only the active configuration is supported); after `echo 1 > /sys/bus/usb/devices/BUSID/bConfigurationValue` the driver binds and the interface appears; not tested with a cable |
 | same | TP-Link Wi-Fi adapter 2357:011f | no driver for it in the Debian 13 kernel |
 | same | SATA bridge ASMedia AS2235 174c:225c with a SATA DOM | read only: 25 reads of 16 MiB all identical, about 1.9 MB/s (0.8 MB/s with 8 other devices in use) |
 | same | No-name USB stick abcd:1234 | gave different data on repeated reads of the same place (single bit flips, about 2 in 10 reads, also with nothing else attached), while the SATA bridge never did: the stick is faulty |
-| same | SanDisk MobileMate card reader | no card in it, not tested |
+| same | SanDisk MobileMate card reader | no card in it, not tested. Attached alone (10 December) it is listed as a removable disk with no medium and stays quiet; once, attached during an audio soak, Linux reset it in a loop (its bulk OUT stalled the first command after each reset); not seen again in 11 later attaches |
 | ESP32-P4 restarts through the page API, heap poisoning build | n/a | with the Ethernet fix, 30 restarts showed no early heap damage (without the fix it failed at its first start); one rarer crash remains (about 1 in 30 starts, around 15 s after a start while USB devices are set up), being investigated |
+| ESP32-P4 USB audio (isochronous, 10 December 2026), Mixed, Ethernet, Debian 13 node (Linux 6.12, snd-usb-audio, aplay and arecord) | Poly Savi 8200 base 047f:ab0a at 1-1.3.2, full speed behind a high speed hub: playback 48 kHz stereo (196 byte packets, split in two microframes), capture 16 kHz stereo (68 byte packets) | playback 10 s took 10.2 s, no xrun, all 1700 URBs status 0; capture 10 s, level not flat (noise floor of an idle headset); both at once 20 s, 12 of about 37,000 packets missed (-EXDEV); 20 start and stop rounds each way, 40 of 40, each a SET_INTERFACE to 1 and back to 0 (log: endpoint started and stopped every time) |
+| same | detach in the middle of playback and capture, 3 rounds | aplay and arecord end within 0.1 s; attached again, it plays; no restart |
+| same, gaps | 60 to 95 s both ways, headset alone, with and without page requests every 10 s | missed packets under 0.1%; largest gaps between completions about 210 ms, a few times a minute: Linux resending frames the board lost (about 1 in 3000 incoming frames lost while a stream runs; a ping flood lost 3 of 10,000 with audio, none without), the last one of a burst after the 200 ms minimum timeout. With `ip route add 192.168.0.95/32 dev eth0 rto_min 20ms` on the node: largest gaps 43 ms. 30 Ethernet receive buffers instead of 20 made no difference |
+| same, other devices next to it | 60 s each: Sonoff with 50 Z-Stack pings a second; MOSART receiver; SATA DOM read continuously | Sonoff 3000 of 3000 pings (median 7.5 ms) and audio unaffected; MOSART unaffected; with the DOM being read (about 1.9 MB/s) 60 s of playback took 69 s (packets late) and largest gaps 40 ms |
+| same, 30 minute soaks | headset both ways, with the Sonoff (100 pings a minute), the SATA DOM (16 MiB read each minute; in the first soak the empty card reader instead, in a reset loop) and the MOSART receiver attached, page polled every 10 s | capture ran the whole 30 minutes both times (second soak: 1.8 million packets, 3% late, none never ended); playback stopped after about 5 and 9 minutes with aplay "Input/output error" (a gap over ALSA's half second wait); Sonoff 100 of 100 every minute, DOM 25 of 25 reads identical at 1.8 MB/s, receiver inputs present; no restart. Free internal RAM 82 to 84 KB with 4 in use, lowest 47.7 KB (during a DOM read and a page request), about 100 to 104 KB with only the headset attached |
+| same, another device attached in the middle of a stream | the empty card reader or the SATA DOM attached 8 s into a 40 s stream, 12 times | 11 of 12 without a gap over 25 ms. Once (about 2 minutes after a start, the headset just attached) both sessions, the headset's and the card reader's, ended within 6 s of the reader's attach: the headset's URBs stopped coming back (Linux: "still 3 active urbs"), aplay and arecord ended with "Input/output error", and the node attached the headset again by itself. Not explained yet; the board did not restart |
+| same, limits and other backends | an S3 build | compiles; the ESP-IDF backend refuses isochronous URBs and other alternate settings with a log line (not run on an S3) |
 
 ### ESP32-P4 hub stress setup
 
@@ -137,7 +144,8 @@ session limit, and internal RAM per attached device.
 Not yet tested on hardware: the ESP32-S3 with real USB sticks (the ESP32-P4
 rows above cover real Zigbee, Bluetooth and storage; 433 MHz and Z-Wave are
 untested on either), the ESP32-S3 wired network with a real W5500 module,
-Windows on ARM64, audio devices (no isochronous support yet), USB network
+Windows on ARM64, audio devices other than the Poly Savi 8200 (isochronous
+rows above; no webcam or high speed audio device was at hand), USB network
 adapters with a cable, and the Home Assistant app with a real Zigbee coordinator in
 Zigbee2MQTT or ZHA.
 

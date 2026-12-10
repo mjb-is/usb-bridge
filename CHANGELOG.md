@@ -30,6 +30,19 @@ All notable changes are recorded here. The format follows
   machine.
 - `test/lab/serial-live.sh`: serial mode end to end with a g_serial gadget
   and pyserial.
+- ESP32-P4, USB speed Mixed: isochronous transfers, so USB audio devices
+  work. SET_INTERFACE now reaches the device and opens and closes the
+  alternate setting's endpoints; each packet of an isochronous URB is
+  reported with its own length and status, a packet that missed its frame as
+  -EXDEV. Limits: 4 isochronous endpoints on the board, 24 URBs per endpoint,
+  512 KB queued (PSRAM), no high bandwidth or sub millisecond high speed
+  endpoints, and a stream starts only with 56 KB of internal RAM free; a
+  refusal is logged and the using machine sees a stall. A packet that never
+  ends is dropped after 50 ms so the stream goes on. Tested with a Poly Savi
+  8200 headset base (playback, capture, both, 40 stream starts, detach mid
+  stream); gaps under network resends and heavy traffic on other devices,
+  see the firmware README. The ESP32-S3 and the P4 at Full or High speed
+  still refuse isochronous transfers, now with a log line.
 
 ### Changed
 - ESP32-P4: a hub port whose device was not set up for lack of room (too many
@@ -47,6 +60,9 @@ All notable changes are recorded here. The format follows
   refused with that reason.
 
 ### Fixed
+- ESP32 firmware: an isochronous URB for an endpoint not in the current
+  alternate setting left its packet descriptors unread and the USB/IP stream
+  out of step; they are read and the URB fails with -EPIPE.
 - ESP32-P4 (Mixed): a device could be attached only once per restart of the
   board. The using machine's SET_CONFIGURATION was answered on the board and
   never reached the device, so after a session the device's data toggles no

@@ -174,7 +174,8 @@ lack them).
 * Delay matters. Dongles, serial adapters, printers and security keys work
   well, even over 4G. Keyboards, mice and drawing tablets are expected to
   work on a LAN but are latency sensitive, and a tablet is the most demanding.
-  Webcams and audio interfaces need a wired LAN and may not work. Storage
+  Webcams and audio interfaces need a wired LAN and may not work (from an
+  ESP32-P4 board a full speed USB headset works, with gaps under load). Storage
   works but is slow over the internet. See
   [Devices and links](docs/manual/devices.md).
 * Hubs cannot be shared, only the devices on them.

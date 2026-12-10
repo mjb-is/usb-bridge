@@ -44,7 +44,8 @@ port, an Ethernet port of its own and room for hubs and docks, so it also
 handles a USB 2 drive and a USB-C dock (see the P4 section). Even so, devices
 that move a lot of data, or that need isochronous transfers, only really work
 when shared from a PC, a Raspberry Pi or another full computer: webcams, sound
-cards, and HDMI or display adapters.
+cards, and HDMI or display adapters. A full speed USB headset does work from
+the P4 in USB speed Mixed, with limits (see [USB audio](#usb-audio-esp32-p4-usb-speed-mixed)).
 
 Why, on the ESP32-S3:
 
@@ -77,7 +78,7 @@ Why, on the ESP32-S3:
 |---|---|
 | Serial adapters (CP210x, CH34x, FTDI, CDC ACM) | Wi-Fi and Ethernet adapters |
 | Zigbee coordinator sticks (tested on the P4) | USB drives, card readers, SSDs (a USB 2 drive works on the P4) |
-| 433/868 MHz radio sticks, Thread and Matter sticks, Z-Wave sticks (expected to work, not tested on either board); Bluetooth dongles (tested on the P4, expected on the S3) | Webcams and capture cards (isochronous, not on either board) |
+| 433/868 MHz radio sticks, Thread and Matter sticks, Z-Wave sticks (expected to work, not tested on either board); Bluetooth dongles (tested on the P4, expected on the S3) | Webcams and capture cards (isochronous; the P4 in Mixed carries a full speed headset, with limits) |
 | S3: one simple hub with 2 or 3 of the above. P4: hubs and docks | HDMI and display adapters; S3: USB-C docks |
 
 ## Suitable boards
@@ -157,7 +158,8 @@ What differs from the S3 boards:
   to full speed sticks. Full speed and High speed (above, ESP-IDF) stay as
   the fallbacks under Settings, USB speed; a board keeps the speed it has
   stored. Menuconfig: `UB_USB_TINYUSB`, `UB_USB_MIXED_DEFAULT`.
-  Isochronous devices (audio, webcams) work on none of them. Tested on the
+  Isochronous transfers (USB audio) work in Mixed only, with limits (see
+  "USB audio" below); Full and High speed refuse them. Tested on the
   board in Mixed: the Sonoff, the drive at 480 Mbit/s (2.2 MB/s read over
   the cable) and the Bluetooth dongle, alone and all at once, USB/IP and
   serial mode, 5 of 5 restarts.
@@ -288,12 +290,56 @@ Tested on the board (Rev 1.2, chip revision 3.2), against a Linux node:
 
 Devices (a Linux node, Debian 13):
 
-* HID receivers and the HID part of headsets work. Audio needs isochronous
-  transfers, which are not supported yet.
+* HID receivers and the HID part of headsets work. Audio works in Mixed,
+  with the limits below.
 * USB network adapters whose Linux driver picks another configuration need
   it set to 1 by hand on the using machine:
   `echo 1 > /sys/bus/usb/devices/BUSID/bConfigurationValue`.
 * Storage works at about 2 MB/s (read only tested).
+
+### USB audio (ESP32-P4, USB speed Mixed)
+
+Isochronous transfers, which audio devices use for their sound, are carried
+in Mixed (TinyUSB) only, on the wired network. Tested with a Poly Savi 8200
+headset base (full speed, behind a hub; 48 kHz stereo playback in 196 byte
+packets, 16 kHz stereo capture) attached to a Debian 13 node
+(snd-usb-audio). See [docs/TESTING.md](../../docs/TESTING.md) for the
+figures. What to expect:
+
+* Playback and capture work, alone and at once, and the stream starts and
+  stops cleanly (40 of 40 starts). Detaching the device in the middle of a
+  stream ends it on the using machine at once, and it plays again when
+  attached again.
+* With the board otherwise quiet, under 0.1% of packets are missed. Each
+  missed packet is reported as missed to the using machine (a 1 ms gap in
+  the sound), never as a failed transfer.
+* Linux keeps only about 18 ms of audio in flight to the device, so the
+  network round trip must stay well under that. On the test LAN the board
+  loses about 1 in 3000 incoming frames while a stream runs; Linux resends
+  them, but a resend at the end of a burst waits its minimum timeout of 200
+  ms, which is heard as a gap. On the using machine, a shorter minimum for
+  the board's address helps a lot (largest gaps 40 ms instead of 200 ms):
+  `ip route add BOARD_IP/32 dev ETH rto_min 20ms` (as root; not kept
+  across restarts).
+* A gap longer than about half a second makes ALSA give up on the stream
+  (aplay: "Input/output error"); programs with a larger buffer ride it
+  out. Heavy traffic on other devices makes this likely: with a USB drive
+  being read at 1.8 MB/s next to it, playback ran 15% slow (packets late)
+  and in a 30 minute soak with a drive, a Zigbee stick and a receiver in
+  use, capture ran the whole 30 minutes but playback stopped after 5 to 9
+  minutes. Use audio on its own, or with light devices (a Zigbee stick and
+  HID receivers made no difference in a 60 second test).
+* Limits: at most 4 isochronous endpoints on the board at once (a headset
+  uses 2), no high bandwidth endpoints (more than one packet per
+  microframe), no high speed endpoints polled more often than every 1 ms
+  (many USB 2 audio class devices and webcams), and a stream starts only
+  with 56 KB of internal RAM free. A refused setting is logged and the
+  using machine sees a stall.
+* The using machine's kernel logs "Not yet implemented" (vhci_hcd has no
+  frame number) many times a second while snd-usb-audio runs; it is
+  harmless.
+* The ESP32-S3, and the P4 at Full or High speed (ESP-IDF's host library),
+  refuse isochronous transfers, with a log line once per session.
 
 ## Serial bridge mode
 
