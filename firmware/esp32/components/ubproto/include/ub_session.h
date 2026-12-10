@@ -50,6 +50,8 @@ int ub_session_flush(ub_session_t *s);
 
 // Number of URBs submitted and not yet answered.
 int ub_session_pending(ub_session_t *s);
+// Of those, isochronous ones (an audio stream runs). Session thread only.
+int ub_session_iso_pending(ub_session_t *s);
 
 // True once the backend reported the device unplugged: end the session.
 int ub_session_device_gone(ub_session_t *s);

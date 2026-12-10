@@ -39,6 +39,7 @@
 // Hub requests: switching one port off and on.
 #include "host/hub.h"
 #include "ub_log.h"
+#include "ub_throttle.h"
 
 #define RHPORT 1          // the high speed OTG port
 // Devices TinyUSB may mount (hubs take no entry), with room for a device
@@ -65,6 +66,21 @@
 #define ISO_BYTES_MAX (512 * 1024)
 #define ISO_MIN_INTERNAL (56 * 1024)
 
+// Bulk transfers while an isochronous stream runs: limited to a rate set by
+// ub_throttle (components/ubproto) from how the stream fares, in chunks of
+// THR_CHUNK, so a drive being read never makes audio late. A chunk waits for
+// tokens at most a few tens of milliseconds at the floor rate, far inside a
+// SCSI command's timeout. Off with CONFIG_UB_USB_BULK_THROTTLE.
+#ifdef CONFIG_UB_USB_BULK_THROTTLE
+#define THR_ENABLED 1
+#else
+#define THR_ENABLED 0
+#endif
+#define THR_CHUNK 4096
+#define THR_START (512 * 1024)
+#define THR_MIN (64 * 1024)
+#define THR_MAX (8 * 1024 * 1024)
+
 typedef struct tdev tdev_t;
 
 typedef struct rec {
@@ -77,6 +93,7 @@ typedef struct rec {
     tusb_control_request_t setup;  // control: kept until the transfer ends
     int pk;                        // isochronous: the packet on the bus (or next)
     int32_t start_frame;           // isochronous: frame of its first packet, -1 before
+    int parked;                    // bulk: its next chunk waits for the throttle's tokens
 } rec_t;
 
 typedef struct {
@@ -139,6 +156,15 @@ static ub_backend_t backend;
 // (under the lock).
 static int iso_open;
 static int32_t iso_bytes;
+// For the bulk throttle (under the lock): running counts of late isochronous
+// packets and empty queues, the controller, and its token bucket.
+static uint32_t iso_late_total, iso_empty_total;
+static ub_throttle_t thr;
+static int thr_on;          // limiting now (a stream runs)
+static int64_t thr_tokens;  // bytes bulk may still move
+static int thr_parked;      // some bulk chunk waits for tokens
+static uint32_t thr_bytes;  // bulk bytes moved while limiting
+static void (*net_pressure)(uint32_t *waits, uint32_t *drops);
 
 static void lock(void) { xSemaphoreTakeRecursive(lk, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGiveRecursive(lk); }
@@ -594,6 +620,7 @@ static void iso_plan(epq_t *q, uint16_t now)
     }
     q->skip = (uint16_t)(q->skip + k < 0xffff ? q->skip + k : 0xffff);
     q->late += k;
+    iso_late_total += k;
     q->slot = (uint16_t)((next + q->ival * k) & 0x7ff);
 }
 
@@ -876,6 +903,21 @@ static int send_chunk(tdev_t *d, int qi, rec_t *r, uint8_t addr)
     ub_urb_t *urb = r->urb;
     int32_t left = urb->length - r->offset;
     r->chunk = left < CHUNK ? left : CHUNK;
+    if (thr_on && urb->type == UB_EP_BULK) {
+        // Audio streams: small chunks, each paid for with tokens; without
+        // tokens it waits (parked) for thr_tick.
+        if (r->chunk > THR_CHUNK) {
+            r->chunk = THR_CHUNK;
+        }
+        if (thr_tokens <= 0) {
+            r->parked = 1;
+            r->chunk = 0;
+            thr_parked = 1;
+            return 0;
+        }
+        thr_tokens -= r->chunk;
+        thr_bytes += (uint32_t)r->chunk;
+    }
     tuh_xfer_t x = {.daddr = d->daddr, .ep_addr = addr, .buflen = (uint32_t)r->chunk,
                     .buffer = r->chunk > 0 ? urb->buf + r->offset : NULL, .complete_cb = xfer_cb,
                     .user_data = cookie(d, qi)};
@@ -937,6 +979,7 @@ static int start(tdev_t *d, int qi, rec_t *r)
                     (addr & 0x80) ? "IN" : "OUT", addr, e->mps, q->ival);
         } else if (q->ran_empty) {
             q->empty++; // the stream had stopped for want of URBs
+            iso_empty_total++;
         }
         q->ran_empty = 0;
         r->pk = 0;
@@ -979,7 +1022,8 @@ static void pump(tdev_t *d)
         rec_t *a = q->active;
         if (a != NULL && (a->unlinked || d->closing) && qi != 0 && !d->gone) {
             uint8_t addr = (uint8_t)(a->urb->ep | (a->urb->dir == UB_DIR_IN ? 0x80 : 0));
-            if (tuh_edpt_abort_xfer(d->daddr, addr)) {
+            // A parked chunk has nothing on the bus to abort.
+            if (a->parked || tuh_edpt_abort_xfer(d->daddr, addr)) {
                 q->active = NULL;
                 q->gen++;
                 q->slot_known = 0; // an isochronous stream starts over with the next URB
@@ -1973,10 +2017,115 @@ static void restart_stack(void)
     unlock();
 }
 
+void ub_tusb_set_net_pressure(void (*counts)(uint32_t *waits, uint32_t *drops)) { net_pressure = counts; }
+
+uint32_t ub_tusb_bulk_limit(void)
+{
+    lock();
+    uint32_t r = thr_on ? thr.rate : 0;
+    unlock();
+    return r;
+}
+
+// The bulk throttle, from the task loop (at least every 10 ms while a stream
+// runs): on while an isochronous endpoint is open, tokens refilled at the
+// rate, the rate stepped every 100 ms, parked chunks sent once there are
+// tokens again (or at once when the stream has ended).
+static void thr_tick(void)
+{
+    static TickType_t last_refill, last_step, last_log;
+    static uint32_t late0, empty0, net0, drop0;          // counts at the last step
+    static uint32_t log_late, log_empty, log_net, log_drop, log_bytes; // since the last log line
+    TickType_t now = xTaskGetTickCount();
+    uint32_t net = 0, drop = 0;
+    if (net_pressure) {
+        net_pressure(&net, &drop);
+    }
+    lock();
+    int want = THR_ENABLED && iso_open > 0;
+    if (want != thr_on) {
+        thr_on = want;
+        if (want) {
+            ub_throttle_init(&thr, THR_START, THR_MIN, THR_MAX);
+            thr_tokens = THR_CHUNK;
+            last_refill = last_step = last_log = now;
+            late0 = iso_late_total;
+            empty0 = iso_empty_total;
+            net0 = net;
+            drop0 = drop;
+            log_late = log_empty = log_net = log_drop = log_bytes = thr_bytes = 0;
+            UB_LOGI("usb: audio is streaming: bulk transfers are limited so it stays on time (from %u KB/s)",
+                    (unsigned)(THR_START / 1024));
+        } else {
+            UB_LOGI("usb: no audio stream any more: bulk transfers at full speed");
+        }
+    }
+    if (thr_on) {
+        int64_t add = (int64_t)thr.rate * (int64_t)(now - last_refill) / configTICK_RATE_HZ;
+        if (add > 0) {
+            last_refill = now;
+            int64_t cap = thr.rate / 50 > THR_CHUNK ? thr.rate / 50 : THR_CHUNK; // 20 ms worth
+            thr_tokens = thr_tokens + add > cap ? cap : thr_tokens + add;
+        }
+        if (now - last_step >= pdMS_TO_TICKS(100)) {
+            ub_throttle_signals_t s = {.late = iso_late_total - late0, .empty = iso_empty_total - empty0,
+                                       .net_waits = net - net0, .net_drops = drop - drop0};
+            late0 = iso_late_total;
+            empty0 = iso_empty_total;
+            net0 = net;
+            drop0 = drop;
+            log_late += s.late;
+            log_empty += s.empty;
+            log_net += s.net_waits;
+            log_drop += s.net_drops;
+            ub_throttle_step(&thr, &s);
+            last_step = now;
+        }
+        if (now - last_log >= pdMS_TO_TICKS(10000)) {
+            log_bytes = thr_bytes;
+            thr_bytes = 0;
+            UB_LOGI("usb: audio is streaming: bulk limit now %u KB/s; last 10 s: bulk %u KB/s, %u late packets, "
+                    "queue empty %u times, %u network waits, %u dropped",
+                    (unsigned)(thr.rate / 1024), (unsigned)(log_bytes / 10240), (unsigned)log_late,
+                    (unsigned)log_empty, (unsigned)log_net, (unsigned)log_drop);
+            log_late = log_empty = log_net = log_drop = 0;
+            last_log = now;
+        }
+    }
+    if (thr_parked && (!thr_on || thr_tokens > 0)) {
+        thr_parked = 0;
+        for (int i = 0; i < MAX_DEVS; i++) {
+            tdev_t *d = &devs[i];
+            if (!d->used || !d->open) {
+                continue;
+            }
+            for (int qi = 1; qi < NQ; qi++) {
+                rec_t *r = d->q[qi].active;
+                if (r == NULL || !r->parked) {
+                    continue;
+                }
+                if (d->gone || d->closing || r->unlinked) {
+                    thr_parked = 1; // pump or close completes it
+                    continue;
+                }
+                r->parked = 0;
+                uint8_t addr = (uint8_t)(r->urb->ep | (r->urb->dir == UB_DIR_IN ? 0x80 : 0));
+                if (send_chunk(d, qi, r, addr) != 0) {
+                    d->q[qi].active = NULL;
+                    finish(d, r, -UB_LINUX_EPROTO, r->offset);
+                    pump(d);
+                }
+            }
+        }
+    }
+    unlock();
+}
+
 static void tusb_task(void *arg)
 {
     (void)arg;
     for (;;) {
+        thr_tick();
         // While a stream runs, wake at least every 10 ms for iso_watch.
         tuh_task_ext(iso_open ? 10 : 100, false);
         iso_watch();

@@ -26,8 +26,10 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "sdkconfig.h"
 #if !CONFIG_IDF_TARGET_ESP32P4
 #include "driver/spi_master.h"
@@ -248,6 +250,41 @@ static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+#if CONFIG_IDF_TARGET_ESP32P4
+// The EMAC driver refuses a frame when its transmit ring is full (it holds
+// 20 buffers of 512 bytes), and lwIP then drops it: an ACK or a reply is not
+// sent until a timer 250 ms later, and the peer resends after its own 200 ms
+// timeout. A storage transfer next to a USB audio stream filled the ring
+// often enough for gaps in the sound. A full ring empties at 100 Mbit/s in
+// about 40 microseconds per buffer, so wait for room (up to 10 ms) instead.
+static esp_err_t (*tx_orig)(esp_eth_mac_t *mac, uint8_t *buf, uint32_t length);
+static volatile uint32_t tx_waits, tx_drops;
+
+static esp_err_t tx_wait(esp_eth_mac_t *mac, uint8_t *buf, uint32_t length)
+{
+    esp_err_t r = tx_orig(mac, buf, length);
+    for (int i = 0; r == ESP_ERR_NO_MEM && i < 10; i++) {
+        if (i == 0) {
+            tx_waits++;
+        }
+        // Sleep a tick rather than spin: lwIP's task is above the EMAC's
+        // receive task, and spinning here starved it (frames missed).
+        vTaskDelay(1);
+        r = tx_orig(mac, buf, length);
+    }
+    if (r == ESP_ERR_NO_MEM) {
+        tx_drops++;
+    }
+    return r;
+}
+
+void eth_tx_counts(uint32_t *waits, uint32_t *drops)
+{
+    *waits = tx_waits;
+    *drops = tx_drops;
+}
+#endif
+
 // Frees what the driver start left (the SPI bus on the S3).
 static void free_bus(void)
 {
@@ -280,6 +317,10 @@ int eth_start(const char *board, const char *custom, const char *hostname)
     pc.phy_addr = 1;
     pc.reset_gpio_num = 51;
     mac = esp_eth_mac_new_esp32(&ec32, &mc);
+    if (mac) {
+        tx_orig = mac->transmit;
+        mac->transmit = tx_wait;
+    }
     phy = mac ? esp_eth_phy_new_ip101(&pc) : NULL;
     const char *chip = "IP101";
 #else

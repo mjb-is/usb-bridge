@@ -44,7 +44,7 @@ endfunction()
 
 add_library(ubproto STATIC
   ${C}/ubproto/ub_usbip.c ${C}/ubproto/ub_session.c ${C}/ubproto/ub_json.c
-  ${C}/ubproto/ub_wire.c ${C}/ubproto/ub_log.c)
+  ${C}/ubproto/ub_wire.c ${C}/ubproto/ub_log.c ${C}/ubproto/ub_throttle.c)
 target_include_directories(ubproto PUBLIC ${C}/ubproto/include)
 target_link_libraries(ubproto PUBLIC Threads::Threads)
 ub_target(ubproto)

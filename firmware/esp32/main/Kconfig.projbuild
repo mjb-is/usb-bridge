@@ -130,6 +130,16 @@ menu "usb-bridge"
         depends on UB_HEAP_BOOT_TRACE
         default n
 
+    config UB_USB_BULK_THROTTLE
+        bool "Limit bulk transfers (drives) while USB audio streams (Mixed)"
+        depends on UB_USB_TINYUSB
+        default y
+        help
+            While an isochronous stream runs on the TinyUSB backend, bulk
+            transfers go in small chunks at a rate that backs off when audio
+            packets are late or the network is full and recovers slowly when
+            all is clean. Without audio bulk runs at full speed.
+
     config UB_NET_DIAG
         bool "Test only: log where received frames are dropped, every 10 s"
         default n

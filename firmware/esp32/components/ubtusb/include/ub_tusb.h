@@ -4,7 +4,8 @@
 // next to high speed ones (ESP-IDF's USB host cannot do splits). Same
 // backend interface as ub_usbhost.h: devices on the port or behind hubs,
 // each with its own bus id ("1-1", "1-1.3", ...); hubs are never listed.
-// Isochronous endpoints are not supported. See components/tinyusb.
+// Isochronous endpoints (audio) are carried, see ub_tusb.c. See
+// components/tinyusb.
 #pragma once
 
 #include "ub_backend.h"
@@ -59,6 +60,15 @@ int ub_tusb_port_retry(const char *hub_busid, int port);
 
 // Short words for a port state ("" for empty or a device).
 const char *ub_tusb_port_state_name(int state);
+
+// While an isochronous stream runs, bulk transfers are limited to a rate
+// that keeps it on time (CONFIG_UB_USB_BULK_THROTTLE). The limit now in
+// bytes a second, or 0 when not limiting.
+uint32_t ub_tusb_bulk_limit(void);
+// Running counts of network sends that had to wait for room in the Ethernet
+// transmit ring, and of those dropped even so: signals for the throttle.
+// Optional.
+void ub_tusb_set_net_pressure(void (*counts)(uint32_t *waits, uint32_t *drops));
 
 #ifdef __cplusplus
 }

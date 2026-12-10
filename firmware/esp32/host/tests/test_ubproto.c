@@ -4,6 +4,7 @@
 #include "ub_fake_cdc.h"
 #include "ub_json.h"
 #include "ub_session.h"
+#include "ub_throttle.h"
 #include "ub_usbip.h"
 #include "ub_wire.h"
 
@@ -495,6 +496,45 @@ static void iso_unknown_ep(int bytewise)
     sess_close(&x);
 }
 
+// The bulk rate control while audio streams: fast back off, slow recovery,
+// bounded by min and max.
+static void test_throttle(void)
+{
+    ub_throttle_t t;
+    ub_throttle_signals_t clean = {0}, late1 = {.late = 1}, late2 = {.late = 2}, late3 = {.late = 3},
+                          empty = {.empty = 5}, waits = {.net_waits = 20}, drop = {.net_drops = 1};
+    ub_throttle_init(&t, 1000000, 64 * 1024, 4000000);
+    CHECK_EQ(t.rate, 1000000);
+    CHECK_EQ(ub_throttle_step(&t, &late3), 500000);
+    CHECK_EQ(ub_throttle_step(&t, &late2), 375000);
+    CHECK_EQ(ub_throttle_step(&t, &empty), 281250);
+    CHECK_EQ(ub_throttle_step(&t, &waits), 210937);
+    CHECK_EQ(ub_throttle_step(&t, &drop), 105468);
+    // One late packet in 100 ms (1%) is tolerated: it still grows.
+    CHECK_EQ(ub_throttle_step(&t, &late1), 105468 + 5273);
+    // Floor: never below min.
+    for (int i = 0; i < 20; i++) {
+        ub_throttle_step(&t, &late3);
+    }
+    CHECK_EQ(t.rate, 64 * 1024);
+    // Clean: plus 5%, at least 4096 a step.
+    CHECK_EQ(ub_throttle_step(&t, &clean), 64 * 1024 + 4096);
+    ub_throttle_init(&t, 1000000, 64 * 1024, 4000000);
+    CHECK_EQ(ub_throttle_step(&t, &clean), 1050000);
+    // Ceiling: never above max; clean for long reaches it.
+    for (int i = 0; i < 200; i++) {
+        ub_throttle_step(&t, &clean);
+    }
+    CHECK_EQ(t.rate, 4000000);
+    // A start outside the bounds is clamped.
+    ub_throttle_init(&t, 10, 64 * 1024, 4000000);
+    CHECK_EQ(t.rate, 64 * 1024);
+    // Four empties or 19 waits in 100 ms are not yet a reason.
+    ub_throttle_signals_t empty2 = {.empty = 4, .net_waits = 19};
+    ub_throttle_init(&t, 1000000, 64 * 1024, 4000000);
+    CHECK_EQ(ub_throttle_step(&t, &empty2), 1050000);
+}
+
 static void test_session_iso_unknown_ep(void)
 {
     iso_unknown_ep(0);
@@ -914,6 +954,7 @@ int main(int argc, char **argv)
     RUN(test_session_whole);
     RUN(test_session_bytewise);
     RUN(test_session_iso_unknown_ep);
+    RUN(test_throttle);
     RUN(test_session_malformed);
     RUN(test_session_limits);
     RUN(test_session_flow_control);

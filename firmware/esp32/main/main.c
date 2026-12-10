@@ -570,6 +570,11 @@ static void net_diag_task(void *arg)
 #endif
         char line[256];
         int o = snprintf(line, sizeof(line), "emac missed %u overflow %u", (unsigned)missed, (unsigned)ovf);
+#if CONFIG_IDF_TARGET_ESP32P4
+        uint32_t tw, td;
+        eth_tx_counts(&tw, &td);
+        o += snprintf(line + o, sizeof(line) - o, " tx waited %u dropped %u", (unsigned)tw, (unsigned)td);
+#endif
 #if LWIP_STATS
 #if LINK_STATS
         o += snprintf(line + o, sizeof(line) - o, " | link rx %u drop %u err %u mem %u", lwip_stats.link.recv,
@@ -595,6 +600,34 @@ static void net_diag_task(void *arg)
             ESP_LOGW(TAG, "net diag: %s", line);
             snprintf(last, sizeof(last), "%s", line);
         }
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS && CONFIG_FREERTOS_USE_TRACE_FACILITY
+        // CPU per task over the last 10 s (interrupt time counts to the task
+        // it interrupted): the busiest tasks and each core's idle share.
+        static TaskStatus_t prev[48], cur[48];
+        static UBaseType_t nprev;
+        static configRUN_TIME_COUNTER_TYPE tprev;
+        configRUN_TIME_COUNTER_TYPE tnow;
+        UBaseType_t n = uxTaskGetSystemState(cur, 48, &tnow);
+        configRUN_TIME_COUNTER_TYPE span = tnow - tprev;
+        if (nprev > 0 && span > 0) {
+            char cpu[256];
+            int c = 0;
+            for (UBaseType_t i = 0; i < n; i++) {
+                for (UBaseType_t j = 0; j < nprev; j++) {
+                    if (prev[j].xHandle == cur[i].xHandle) {
+                        unsigned pct = (unsigned)((cur[i].ulRunTimeCounter - prev[j].ulRunTimeCounter) * 100 / span);
+                        if (pct >= 2 && c < (int)sizeof(cpu) - 24) {
+                            c += snprintf(cpu + c, sizeof(cpu) - c, " %s %u%%", cur[i].pcTaskName, pct);
+                        }
+                    }
+                }
+            }
+            ESP_LOGW(TAG, "cpu diag:%s", c ? cpu : " all below 2%");
+        }
+        memcpy(prev, cur, sizeof(cur));
+        nprev = n;
+        tprev = tnow;
+#endif
     }
 }
 #endif
@@ -684,6 +717,9 @@ void app_main(void)
     if (strcmp(usb_speed, "mixed") == 0) {
         usb = ub_tusb_start();
         tusb = usb != NULL;
+#if CONFIG_ETH_USE_ESP32_EMAC
+        ub_tusb_set_net_pressure(eth_tx_counts);
+#endif
         if (usb == NULL) {
             ESP_LOGE(TAG, "TinyUSB did not start: falling back to the ESP-IDF USB host at full speed");
             snprintf(usb_speed, sizeof(usb_speed), "full");

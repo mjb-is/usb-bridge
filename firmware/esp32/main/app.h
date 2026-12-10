@@ -41,6 +41,11 @@ void wifi_status(ubweb_wifi_t *out);
 // and RST -1 for none; P4: "p4-builtin"). 0 when the chip answered; -1 for
 // no profile, bad pins or no chip (everything undone, Wi-Fi carries on).
 int eth_start(const char *board, const char *custom_pins, const char *hostname);
+#if CONFIG_IDF_TARGET_ESP32P4
+// Frames the EMAC took only after waiting for room in its transmit ring, and
+// frames it still refused after 10 ms (dropped).
+void eth_tx_counts(uint32_t *waits, uint32_t *drops);
+#endif
 // Fills the eth_* fields of the status.
 void eth_status(ubweb_wifi_t *out);
 // From the main loop: restarts autonegotiation, then resets the PHY, when

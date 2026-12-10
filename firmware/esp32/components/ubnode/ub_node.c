@@ -1124,6 +1124,20 @@ static void wake(void *arg)
 
 static int session_write(void *io, const uint8_t *p, size_t len) { return ub_tls_write(io, p, len); }
 
+static int64_t mono_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+// While isochronous URBs (audio) are pending, replies go out at most every
+// UB_ISO_FLUSH_US: an audio stream completes a URB every millisecond, and a
+// write each time (a TLS record, a TCP segment) cost most of a CPU core on
+// the ESP32-P4. Linux keeps about 18 ms of audio in flight, so 3 ms more is
+// harmless.
+#define UB_ISO_FLUSH_US 3000
+
 // Runs an imported device until the connection ends.
 static void run_session(ub_node_t *n, ub_tls_t *t, ub_session_t *s, int wakefd)
 {
@@ -1133,22 +1147,31 @@ static void run_session(ub_node_t *n, ub_tls_t *t, ub_session_t *s, int wakefd)
     }
     ub_tls_set_nonblock(t, 1);
     int reads = 0; // reads since the last flush
+    int64_t last_flush = 0;
+    int64_t hold_us = 0; // a flush held back this long (isochronous pacing)
     for (;;) {
         // Commands usually come in bursts (a driver resubmitting its URBs):
         // take in what is already here before answering, so the replies go
         // out in one write. Bounded, so a busy peer still gets answers.
+        hold_us = 0;
         if (reads == 0 || reads >= 32) {
-            if (ub_session_flush(s) != UB_OK) {
-                UB_LOGW("session: write failed");
-                break;
+            int64_t now = mono_us();
+            if (ub_session_iso_pending(s) > 0 && now - last_flush < UB_ISO_FLUSH_US) {
+                hold_us = UB_ISO_FLUSH_US - (now - last_flush);
+            } else {
+                if (ub_session_flush(s) != UB_OK) {
+                    UB_LOGW("session: write failed");
+                    break;
+                }
+                last_flush = now;
+                reads = 0;
             }
-            reads = 0;
         }
         if (ub_session_device_gone(s)) {
             UB_LOGI("session: device unplugged, ending");
             break;
         }
-        if (reads > 0 && ub_tls_pending(t) == 0) {
+        if (reads > 0 && hold_us == 0 && ub_tls_pending(t) == 0) {
             // Anything more already in the socket? If not, flush first.
             fd_set rfds;
             FD_ZERO(&rfds);
@@ -1164,7 +1187,13 @@ static void run_session(ub_node_t *n, ub_tls_t *t, ub_session_t *s, int wakefd)
             FD_SET(t->fd, &rfds);
             FD_SET(wakefd, &rfds);
             int maxfd = t->fd > wakefd ? t->fd : wakefd;
-            int r = select(maxfd + 1, &rfds, NULL, NULL, NULL);
+            // A held flush: wake when it is due, or earlier for input.
+            struct timeval hold = {(time_t)(hold_us / 1000000), (suseconds_t)(hold_us % 1000000)};
+            int r = select(maxfd + 1, &rfds, NULL, NULL, hold_us > 0 ? &hold : NULL);
+            if (r == 0) {
+                reads = 0; // the held flush is due
+                continue;
+            }
             if (r < 0) {
                 if (errno == EINTR) {
                     continue;

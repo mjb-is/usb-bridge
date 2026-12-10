@@ -32,6 +32,7 @@ struct ub_session {
     // URBs submitted and not yet answered, session thread only.
     ub_urb_t *pending;
     int npending;
+    int niso; // of them isochronous
 
     // Completed URBs waiting for flush, newest first.
     pthread_mutex_t lock;
@@ -102,6 +103,7 @@ static void pending_remove(ub_session_t *s, ub_urb_t *u)
         if (*pp == u) {
             *pp = u->next;
             s->npending--;
+            s->niso -= u->num_iso > 0;
             return;
         }
     }
@@ -266,6 +268,8 @@ int ub_session_flush(ub_session_t *s)
 
 int ub_session_pending(ub_session_t *s) { return s->npending; }
 
+int ub_session_iso_pending(ub_session_t *s) { return s->niso; }
+
 int ub_session_device_gone(ub_session_t *s)
 {
     pthread_mutex_lock(&s->lock);
@@ -301,6 +305,7 @@ static void dispatch_submit(ub_session_t *s, ub_urb_t *u)
     u->next = s->pending;
     s->pending = u;
     s->npending++;
+    s->niso += u->num_iso > 0;
     if (s->npending > UB_SESSION_MAX_PENDING) {
         fail_urb(s, u, -UB_LINUX_ENOMEM);
         return;
