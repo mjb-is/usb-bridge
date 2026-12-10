@@ -72,6 +72,7 @@ static volatile int eth_link, eth_up;
 // down since the start, what it negotiated, and the recovery step reached
 // while it stays down (0 none, 1 autonegotiation restarted, 2 PHY reset).
 #define NO_LINK_S 20
+#define PHY_RESETS_MORE 4 // PHY resets after the first, a minute apart
 static int64_t eth_started_us;
 static volatile int64_t no_link_since_us; // for the recovery steps
 static volatile int64_t down_since_us;    // for the log
@@ -228,7 +229,21 @@ static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
         no_link_since_us = down_since_us = esp_timer_get_time();
         set_ip("");
         set_state("no cable");
-        ESP_LOGI(TAG, "Ethernet: cable out (%d since the start)", link_drops);
+        char regs[96] = "";
+#if CONFIG_IDF_TARGET_ESP32P4
+        // What the PHY says (standard MII registers): BMCR 0, BMSR 1 (read
+        // twice: link down is latched), ANAR 4, ANLPAR 5, ANER 6.
+        uint32_t v[6] = {0};
+        static const uint8_t rn[] = {0, 1, 1, 4, 5, 6};
+        for (int i = 0; i < 6; i++) {
+            esp_eth_phy_reg_rw_data_t rd = {.reg_addr = rn[i], .reg_value_p = &v[i]};
+            esp_eth_ioctl(eth_h, ETH_CMD_READ_PHY_REG, &rd);
+        }
+        snprintf(regs, sizeof(regs), "; PHY BMCR %04x BMSR %04x/%04x ANAR %04x ANLPAR %04x ANER %04x",
+                 (unsigned)v[0], (unsigned)v[1], (unsigned)v[2], (unsigned)v[3], (unsigned)v[4], (unsigned)v[5]);
+#endif
+        ESP_LOGI(TAG, "Ethernet: cable out (%d since the start, %.1f s after the start)%s", link_drops,
+                 (double)(esp_timer_get_time() - eth_started_us) / 1e6, regs);
     } else if (base == IP_EVENT && id == IP_EVENT_ETH_GOT_IP) {
         ip_event_got_ip_t *e = data;
         char ip[16];
@@ -474,11 +489,14 @@ void eth_tick(void)
         test_power_down();
     }
 #endif
-    if (eth_h == NULL || eth_phy == NULL || eth_link || recover_step >= 2) {
+    if (eth_h == NULL || eth_phy == NULL || eth_link || recover_step >= 2 + PHY_RESETS_MORE) {
         return;
     }
     int64_t now = esp_timer_get_time();
-    if (now - no_link_since_us < (int64_t)NO_LINK_S * 1000000) {
+    // After the first PHY reset, more of them a minute apart: a link that
+    // came up and dropped at once after a restart stayed down through one.
+    int wait_s = recover_step >= 2 ? 60 : NO_LINK_S;
+    if (now - no_link_since_us < (int64_t)wait_s * 1000000) {
         return;
     }
     no_link_since_us = now;
@@ -488,7 +506,7 @@ void eth_tick(void)
         esp_err_t e = eth_phy->autonego_ctrl(eth_phy, ESP_ETH_PHY_AUTONEGO_RESTART, &st);
         ESP_LOGI(TAG, "Ethernet: no link for %d s: restarting autonegotiation (%s)", NO_LINK_S, esp_err_to_name(e));
     } else {
-        ESP_LOGW(TAG, "Ethernet: still no link: resetting the PHY");
+        ESP_LOGW(TAG, "Ethernet: still no link: resetting the PHY (%d of %d)", recover_step - 1, 1 + PHY_RESETS_MORE);
 #if CONFIG_IDF_TARGET_ESP32P4 && CONFIG_UB_ETH_TEST_PHY_POWER_DOWN
         test_over = 1;
 #endif

@@ -1020,7 +1020,9 @@ static void pump(tdev_t *d)
         epq_t *q = &d->q[qi];
         // The transfer on the bus, if it is to go.
         rec_t *a = q->active;
-        if (a != NULL && (a->unlinked || d->closing) && qi != 0 && !d->gone) {
+        // (A parked chunk of a device that is gone is finished here too:
+        // no callback will ever come for it.)
+        if (a != NULL && (a->unlinked || d->closing) && qi != 0 && (!d->gone || a->parked)) {
             uint8_t addr = (uint8_t)(a->urb->ep | (a->urb->dir == UB_DIR_IN ? 0x80 : 0));
             // A parked chunk has nothing on the bus to abort.
             if (a->parked || tuh_edpt_abort_xfer(d->daddr, addr)) {

@@ -360,24 +360,46 @@ static void mdns_announce(ub_node_t *n, const char *fqdn)
 // ---- firmware update check ----
 
 // After an update the new image runs once "pending": it must show that it
-// works, else the device restarts into the previous image. Works means on
-// the network and the page answered an API call (the page polls after an
-// upload, so the update path is proven), or, without a network set, still
-// running after a minute.
+// works, else the device restarts into the previous image. Works means:
+// * on the network and the page answered an API call (the page polls after
+//   an upload, so the update path is proven); or
+// * healthy on its own: after a minute, the USB stack is up and some network
+//   path (the cable or Wi-Fi, whichever) has had an address for the last
+//   30 s. A cable link that dropped after the restart (seen on the P4: the
+//   link came up and fell 1 s later, and stayed down through a PHY reset)
+//   no longer rolls back a good build while Wi-Fi carries on;
+// * without a network set, still running after a minute.
+// Otherwise it goes back after 5 minutes (the Ethernet manager meanwhile
+// resets the PHY again every minute).
 static int pending_verify;
 
-static void check_update(int sta_configured, int sta_up)
+static void check_update(int sta_configured, int sta_up, int usb_ok)
 {
+    static int64_t net_since; // seconds since the start the network has been up from, 0: down
     if (!pending_verify) {
         return;
     }
     int64_t up = esp_timer_get_time() / 1000000;
-    if ((sta_up && up >= 15 && ubweb_answered()) || (!sta_configured && up >= 60)) {
+    if (!sta_up) {
+        net_since = 0;
+    } else if (net_since == 0) {
+        net_since = up > 0 ? up : 1;
+    }
+    const char *why = NULL;
+    if (sta_up && up >= 15 && ubweb_answered()) {
+        why = "the page answered";
+    } else if (usb_ok && up >= 60 && net_since && up - net_since >= 30) {
+        why = "USB up and a network address for 30 s";
+    } else if (!sta_configured && up >= 60) {
+        why = "running a minute with no network set";
+    }
+    if (why) {
         esp_ota_mark_app_valid_cancel_rollback();
         pending_verify = 0;
-        ESP_LOGI(TAG, "new firmware works: kept");
-    } else if (up >= 180) {
-        ESP_LOGE(TAG, "new firmware not confirmed (network and page) in 3 minutes: going back to the previous one");
+        ESP_LOGI(TAG, "new firmware works (%s): kept", why);
+    } else if (up >= 300) {
+        ESP_LOGE(TAG, "new firmware not confirmed in 5 minutes (no network, USB down or the page never answered): "
+                      "going back to the previous one");
         esp_ota_mark_app_invalid_rollback_and_reboot();
     }
 }
@@ -560,7 +582,8 @@ static void net_diag_task(void *arg)
 {
     (void)arg;
     uint32_t missed = 0, ovf = 0;
-    char last[256] = "";
+    // 512: the longest line (every counter at 10 digits) is under 400.
+    static char last[512], line[512];
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10000));
 #if CONFIG_ETH_USE_ESP32_EMAC
@@ -568,7 +591,6 @@ static void net_diag_task(void *arg)
         missed += v & 0xffff;
         ovf += (v >> 17) & 0x7ff;
 #endif
-        char line[256];
         int o = snprintf(line, sizeof(line), "emac missed %u overflow %u", (unsigned)missed, (unsigned)ovf);
 #if CONFIG_IDF_TARGET_ESP32P4
         uint32_t tw, td;
@@ -717,7 +739,7 @@ void app_main(void)
     if (strcmp(usb_speed, "mixed") == 0) {
         usb = ub_tusb_start();
         tusb = usb != NULL;
-#if CONFIG_ETH_USE_ESP32_EMAC
+#if CONFIG_IDF_TARGET_ESP32P4
         ub_tusb_set_net_pressure(eth_tx_counts);
 #endif
         if (usb == NULL) {
@@ -914,7 +936,7 @@ void app_main(void)
         ha_mqtt_tick();
         // A network is needed to keep new firmware when Wi-Fi is set up or a
         // cable is in.
-        check_update(w.sta_configured || (eth_ok && w.eth_link), net_up(&w));
+        check_update(w.sta_configured || (eth_ok && w.eth_link), net_up(&w), usb != NULL);
 #if CONFIG_IDF_TARGET_ESP32P4
         if (t >= 10 && t % 10 == 0 && (!coproc_ver[0] || strcmp(coproc_ver, "unknown") == 0) && t <= 120) {
             coproc_version(coproc_ver, sizeof(coproc_ver));

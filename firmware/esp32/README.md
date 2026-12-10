@@ -894,8 +894,13 @@ with a login cookie). It goes into the other slot and the device restarts
 into it. The new image is on probation: it confirms itself once it has been
 on the network for 15 seconds and its page has answered an API call (the
 page keeps asking after an upload, so the way to the next update is proven
-to work), or after 60 seconds when no network is set. A crash, or 3 minutes
-without both, makes the device go back to the previous image. With `curl`,
+to work); or, on its own health, after a minute with the USB stack up and
+a network address (cable or Wi-Fi) held for 30 seconds; or after 60
+seconds when no network is set. A crash, or 5 minutes without any of
+these, makes the device go back to the previous image. The health rule is
+there for the P4, whose cable link sometimes came up and dropped again
+1 second after a restart: the board then carried on over Wi-Fi, but the
+page was never asked there and a good build was rolled back. With `curl`,
 call `api/GetOverview` once after the restart. Rollback needs the bootloader built with
 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` (in `sdkconfig.defaults`), so a
 board flashed before that needs one serial flash of the bootloader.
