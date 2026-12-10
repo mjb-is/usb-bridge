@@ -68,11 +68,20 @@ func addRouteMsg(seq uint32, dst netip.Addr, via Route, min time.Duration) []byt
 		at = attr(at, unix.RTA_GATEWAY, g[:])
 		rt.scope = unix.RT_SCOPE_UNIVERSE
 	}
+	if via.Prefsrc.Is4() {
+		// The same source address as before: nothing else changes.
+		s := via.Prefsrc.As4()
+		at = attr(at, unix.RTA_PREFSRC, s[:])
+	}
 	ms := min.Milliseconds()
 	if ms < 1 {
 		ms = 1
 	}
-	at = attr(at, unix.RTA_METRICS, attr(nil, unix.RTAX_RTO_MIN, u32(uint32(ms))))
+	// TCP uses a route's rto_min only when the metric is locked
+	// (tcp_rto_min: dst_metric_locked), as `ip route ... rto_min` does.
+	metrics := attr(nil, unix.RTAX_LOCK, u32(1<<unix.RTAX_RTO_MIN))
+	metrics = attr(metrics, unix.RTAX_RTO_MIN, u32(uint32(ms)))
+	at = attr(at, unix.RTA_METRICS, metrics)
 	return message(unix.RTM_NEWROUTE, unix.NLM_F_REQUEST|unix.NLM_F_ACK|unix.NLM_F_CREATE|unix.NLM_F_EXCL, seq, rt, at)
 }
 
@@ -153,6 +162,10 @@ func parseRoute(body []byte) (Route, bool) {
 		case unix.RTA_GATEWAY:
 			if a, ok := netip.AddrFromSlice(data); ok {
 				r.Gateway = a
+			}
+		case unix.RTA_PREFSRC:
+			if a, ok := netip.AddrFromSlice(data); ok {
+				r.Prefsrc = a
 			}
 		case unix.RTA_OIF:
 			if len(data) >= 4 {

@@ -46,6 +46,12 @@ func TestAddRouteMessage(t *testing.T) {
 	if !contains(b, want) {
 		t.Fatalf("no rto_min 20 ms metric in %x", b)
 	}
+	// Locked, or TCP ignores it: RTAX_LOCK with the RTAX_RTO_MIN bit.
+	lock := append(nativeEndian.AppendUint16(nil, 8), nativeEndian.AppendUint16(nil, unix.RTAX_LOCK)...)
+	lock = nativeEndian.AppendUint32(lock, 1<<unix.RTAX_RTO_MIN)
+	if !contains(b, lock) {
+		t.Fatalf("rto_min not locked in %x", b)
+	}
 	// On link: scope link, no gateway.
 	b = addRouteMsg(9, dst, Route{Oif: 7}, 20*time.Millisecond)
 	if b[16+6] != unix.RT_SCOPE_LINK {

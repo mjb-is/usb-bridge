@@ -57,6 +57,7 @@ type Route struct {
 	Proto     int
 	Oif       int
 	Gateway   netip.Addr // invalid when the destination is on the link
+	Prefsrc   netip.Addr // the source address route get chose, if any
 }
 
 // Kernel is the operating system side. The real one is in rto_linux.go; tests
