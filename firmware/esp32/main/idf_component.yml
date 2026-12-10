@@ -3,6 +3,12 @@ dependencies:
   # mDNS: the device answers as usb-bridge-xxxxxx.local and advertises
   # _usb-bridge._tcp (its listener) and _https._tcp (its page).
   espressif/mdns: "~1.15.0"
+  # USB Host Library from esp-usb in place of the one in ESP-IDF 5.5: 1.6.1
+  # adds usb_host_endpoint_reset_data_toggle(). Without it a pipe cleared
+  # after a STALL keeps its old data toggle while the device starts again at
+  # DATA0, and the next transfer is lost (a storage device then hangs 30 s
+  # and is reset).
+  espressif/usb: "~1.6.1"
   # ESP32-P4: no radio of its own. Wi-Fi comes from the ESP32-C6 on the
   # board over SDIO; esp_wifi_remote keeps the esp_wifi API.
   espressif/esp_wifi_remote:

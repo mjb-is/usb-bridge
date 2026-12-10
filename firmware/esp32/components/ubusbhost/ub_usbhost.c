@@ -721,7 +721,7 @@ static void release_all(uh_t *u, udev_t *d, usb_device_handle_t dev, uint32_t cl
     }
 }
 
-static void reset_endpoint(usb_device_handle_t dev, uint8_t addr);
+static void reset_endpoint(usb_device_handle_t dev, uint8_t addr, int toggle);
 static int ep_claimed(udev_t *d, const ep_t *e);
 
 // A control request without a data stage, waited for (up to 1 s). 0 or -1.
@@ -799,7 +799,7 @@ static void reset_toggles(uh_t *u, udev_t *d, usb_device_handle_t dev)
     unlock(u);
     for (int k = 0; k < n; k++) {
         if (ctrl_nodata(u, dev, 0x02, 1, 0, list[k]) == 0) {
-            reset_endpoint(dev, list[k]);
+            reset_endpoint(dev, list[k], 1);
         } else {
             UB_LOGW("usb: CLEAR_FEATURE(ENDPOINT_HALT) of endpoint 0x%02x failed", list[k]);
         }
@@ -1028,13 +1028,24 @@ static void complete_now(udev_t *d, ub_urb_t *urb, int32_t status, int32_t actua
     d->done(d->done_arg, urb);
 }
 
-// Clears a halted endpoint on the host side (after a STALL, or before a
-// CLEAR_FEATURE(ENDPOINT_HALT) is passed to the device); also resets its
-// data toggle. Lock not held.
-static void reset_endpoint(usb_device_handle_t dev, uint8_t addr)
+// Halts, flushes and clears an endpoint on the host side. With toggle set it
+// also sets our data toggle back to DATA0: only where the device does the
+// same, after CLEAR_FEATURE(ENDPOINT_HALT) or SET_INTERFACE (USB 2.0 9.4.5,
+// 9.1.1.5). A cancelled transfer leaves the device's toggle where it was, so
+// ours stays too. Lock not held.
+static void reset_endpoint(usb_device_handle_t dev, uint8_t addr, int toggle)
 {
     usb_host_endpoint_halt(dev, addr);
     usb_host_endpoint_flush(dev, addr);
+#ifdef USB_HOST_RESET_ENDPOINT_PID_SUPPORTED
+    // Clearing the pipe alone keeps the toggle it had (ESP-IDF 5.5 had no
+    // way to reset it; esp-usb 1.6.1 adds this call).
+    if (toggle) {
+        usb_host_endpoint_reset_data_toggle(dev, addr);
+    }
+#else
+    (void)toggle;
+#endif
     usb_host_endpoint_clear(dev, addr);
 }
 
@@ -1108,7 +1119,7 @@ static int uh_submit(ub_backend_t *b, void *h, ub_urb_t *urb)
         if (rt == 0x02 && req == 1 && value == 0 && find_ep(d, (uint8_t)index)) {
             // CLEAR_FEATURE(ENDPOINT_HALT): reset the host side pipe too.
             unlock(u);
-            reset_endpoint(dev, (uint8_t)index);
+            reset_endpoint(dev, (uint8_t)index, 1);
             lock(u);
         }
         if (rt == 0x01 && req == 11) {
@@ -1136,7 +1147,7 @@ static int uh_submit(ub_backend_t *b, void *h, ub_urb_t *urb)
                     }
                     unlock(u);
                     for (int k = 0; k < nl; k++) {
-                        reset_endpoint(dev, list[k]);
+                        reset_endpoint(dev, list[k], 1);
                     }
                     lock(u);
                 }
@@ -1193,7 +1204,7 @@ static int uh_submit(ub_backend_t *b, void *h, ub_urb_t *urb)
     if (err != ESP_OK && !control && err == ESP_ERR_INVALID_STATE) {
         // The endpoint halted after a STALL: clear it and try once more.
         unlock(u);
-        reset_endpoint(dev, addr);
+        reset_endpoint(dev, addr, 0);
         lock(u);
         err = usb_host_transfer_submit(x);
     }
@@ -1238,7 +1249,7 @@ static void uh_unlink(ub_backend_t *b, void *h, ub_urb_t *urb)
     unlock(u);
     // The library cancels every transfer queued on the endpoint; the others
     // come back as deferred and are submitted again below or in xfer_cb.
-    reset_endpoint(dev, addr);
+    reset_endpoint(dev, addr, 0);
     lock(u);
     d->flushing &= ~bit;
     for (rec_t *it = d->inflight, *next; it; it = next) {
@@ -1283,7 +1294,7 @@ static void uh_close(ub_backend_t *b, void *h)
     unlock(u);
     if (!gone) {
         for (int i = 0; i < neps; i++) {
-            reset_endpoint(dev, eps[i]);
+            reset_endpoint(dev, eps[i], 0);
         }
     }
     for (int waited = 0; waited < CLOSE_WAIT_MS; waited += 10) {
