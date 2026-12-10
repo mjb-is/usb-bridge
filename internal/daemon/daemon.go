@@ -1318,7 +1318,7 @@ func (d *Daemon) ShareWith(spec string, o ShareOpts) (string, error) {
 		// does not have. One bound to usbip-host has no port to look for, so
 		// only a device that does not look like an adapter is refused.
 		if sh, ok := d.Host.(SerialHost); ok {
-			if _, err := sh.SerialName(*hit); err != nil && !SerialLikely(hit.VID, hit.Class) {
+			if _, err := sh.SerialName(*hit); err != nil && !errors.Is(err, errPortRemembered) && !SerialLikely(hit.VID, hit.Class) {
 				return "", fmt.Errorf("%q does not look like a USB serial adapter and has no serial port on this computer, so it can only be shared over USB/IP", spec)
 			}
 		}

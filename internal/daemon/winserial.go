@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -79,8 +80,13 @@ func winComPort(r winRegistry, instance string) (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("%s is not present now (is the device still bound to usbipd-win? it must be unbound for serial mode)", ports[0])
+	return "", fmt.Errorf("%w: %s is not present now (is the device still bound to usbipd-win? it must be unbound for serial mode)", errPortRemembered, ports[0])
 }
+
+// errPortRemembered is wrapped when Windows remembers a COM port for the device
+// but the port is not there now. That is how an adapter looks while usbipd-win
+// has it bound for USB/IP, so it still counts as a serial adapter.
+var errPortRemembered = errors.New("Windows remembers a COM port for this device")
 
 // findSub returns the subkey of path equal to name ignoring case, or name.
 func findSub(r winRegistry, path, name string) string {

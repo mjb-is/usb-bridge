@@ -64,7 +64,7 @@ func (h *winHost) SerialName(dev HostDevice) (string, error) {
 	}
 	name, err := winComPort(hklm{}, dev.Instance)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrNoSerialPort, err)
+		return "", fmt.Errorf("%w: %w", ErrNoSerialPort, err)
 	}
 	return name, nil
 }
