@@ -302,8 +302,8 @@ Devices (a Linux node, Debian 13):
 Isochronous transfers, which audio devices use for their sound, are carried
 in Mixed (TinyUSB) only, on the wired network. Tested with a Poly Savi 8200
 headset base (full speed, behind a hub; 48 kHz stereo playback in 196 byte
-packets, 16 kHz stereo capture) attached to a Debian 13 node
-(snd-usb-audio). See [docs/TESTING.md](../../docs/TESTING.md) for the
+packets, 16 kHz stereo capture) and a Yealink CP700 speakerphone (high
+speed, a packet every 1 ms) attached to a Debian 13 node (snd-usb-audio). See [docs/TESTING.md](../../docs/TESTING.md) for the
 figures. What to expect:
 
 * Playback and capture work, alone and at once, and the stream starts and
