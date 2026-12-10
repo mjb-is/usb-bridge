@@ -349,10 +349,12 @@ figures. What to expect:
   with 56 KB of internal RAM free. A refused setting is logged and the
   using machine sees a stall.
 * Known problem: in the first minute or two after the board starts,
-  attaching another device while a stream runs sometimes makes every USB
-  device on the board drop and come back (2 of 12 tries with a card
-  reader); sessions end and the using machine attaches them again. Later
-  it was not seen (11 of 11 attaches during a stream). Under investigation.
+  attaching another device while a stream runs twice made every USB device
+  on the board drop and come back (2 of 18 tries with a card reader, none
+  in the last 14); sessions end and the using machine attaches them again.
+  Both drops came about 53 s after the start, near the time the Ethernet
+  manager resets the PHY when the cable link has not come up; whether that
+  is the cause is not proven.
 * The using machine's kernel logs "Not yet implemented" (vhci_hcd has no
   frame number) many times a second while snd-usb-audio runs; it is
   harmless.
