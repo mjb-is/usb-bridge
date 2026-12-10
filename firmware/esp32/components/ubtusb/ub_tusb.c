@@ -94,7 +94,8 @@ typedef struct {
     uint16_t mps;
     uint16_t skip;       // packets found missed, to report before the next one goes
     int nurbs;           // URBs queued or on the bus
-    uint32_t pkts, late, errs, empty; // for the log when it closes
+    TickType_t since;    // when the packet on the bus was handed to TinyUSB
+    uint32_t pkts, late, errs, empty, stuck; // for the log when it closes
 } epq_t;
 
 typedef struct {
@@ -565,7 +566,8 @@ static int iso_alt_ok(tdev_t *d, uint8_t ifnum, uint8_t alt, char *why, size_t c
         return 0;
     }
     size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    if (free_int < ISO_MIN_INTERNAL) {
+    if (free_int < ISO_MIN_INTERNAL && alt != cur_alt(d, ifnum)) {
+        // (The setting already in use again only resets toggles: allowed.)
         snprintf(why, cap, "only %u KB of internal RAM free, a stream starts with %d KB free", (unsigned)(free_int / 1024),
                  ISO_MIN_INTERNAL / 1024);
         return 0;
@@ -618,6 +620,7 @@ static int iso_next(tdev_t *d, int qi, rec_t *r)
                         .buffer = p->length > 0 ? u->buf + p->offset : NULL, .complete_cb = xfer_cb,
                         .user_data = cookie(d, qi)};
         if (tuh_edpt_xfer(&x)) {
+            q->since = xTaskGetTickCount();
             if (r->start_frame < 0) {
                 r->start_frame = q->slot_known ? q->slot : (uframe_now() >> 3) & 0x7ff;
             }
@@ -672,6 +675,56 @@ static void iso_done(tdev_t *d, int qi, rec_t *r, const tuh_xfer_t *x)
     pump(d);
 }
 
+// An isochronous packet ends within a few frames. One that has not ended
+// after ISO_STUCK_MS (its completion was lost, or the transfer never went)
+// would hold the whole stream (the using machine gives up after 10 s): it
+// is taken off the bus, reported failed, and the stream goes on. TinyUSB
+// task, from its loop.
+#define ISO_STUCK_MS 50
+static void iso_watch(void)
+{
+    if (iso_open == 0) {
+        return;
+    }
+    lock();
+    TickType_t now = xTaskGetTickCount();
+    for (int i = 0; i < MAX_DEVS; i++) {
+        tdev_t *d = &devs[i];
+        if (!d->used || !d->open || d->gone || d->closing) {
+            continue;
+        }
+        for (int qi = 1; qi < NQ; qi++) {
+            epq_t *q = &d->q[qi];
+            rec_t *r = q->active;
+            if (!q->iso || r == NULL || now - q->since < pdMS_TO_TICKS(ISO_STUCK_MS)) {
+                continue;
+            }
+            ub_urb_t *u = r->urb;
+            uint8_t addr = (uint8_t)(u->ep | (u->dir == UB_DIR_IN ? 0x80 : 0));
+            tuh_edpt_abort_xfer(d->daddr, addr);
+            q->gen++; // a completion that still comes is ignored
+            if (q->stuck++ < 5) {
+                UB_LOGW("usb: %s: isochronous packet on endpoint 0x%02x did not end in %d ms: dropped, the stream "
+                        "goes on",
+                        d->info.dev.busid, addr, ISO_STUCK_MS);
+            }
+            u->iso[r->pk].status = -UB_LINUX_EPROTO;
+            u->iso[r->pk].actual_length = 0;
+            q->errs++;
+            r->pk++;
+            q->slot_known = 0;
+            q->skip = 0;
+            if (!r->unlinked && r->pk < u->num_iso && iso_next(d, qi, r) == 0) {
+                continue;
+            }
+            q->active = NULL;
+            finish(d, r, r->unlinked ? -UB_LINUX_ECONNRESET : 0, 0);
+            pump(d);
+        }
+    }
+    unlock();
+}
+
 // The queue's endpoint is closed (or went with its device): forget it, and
 // for an isochronous one say what its stream went through. Lock held.
 static void q_forget(tdev_t *d, int qi)
@@ -679,10 +732,10 @@ static void q_forget(tdev_t *d, int qi)
     epq_t *q = &d->q[qi];
     if (q->opened && q->iso) {
         iso_open--;
-        UB_LOGI("usb: %s: isochronous endpoint 0x%02x stopped: %u packets, %u missed (late), %u failed, queue ran "
-                "empty %u times",
+        UB_LOGI("usb: %s: isochronous endpoint 0x%02x stopped: %u packets, %u missed (late), %u failed, %u never "
+                "ended, queue ran empty %u times",
                 d->info.dev.busid, d->eps[q->ep_i].addr, (unsigned)q->pkts, (unsigned)q->late, (unsigned)q->errs,
-                (unsigned)q->empty);
+                (unsigned)q->stuck, (unsigned)q->empty);
     }
     q->opened = 0;
     q->iso = 0;
@@ -850,7 +903,9 @@ static int start(tdev_t *d, int qi, rec_t *r)
     }
     uint8_t addr = (uint8_t)(urb->ep | (urb->dir == UB_DIR_IN ? 0x80 : 0));
     const ep_t *e = find_ep(d, addr);
-    if (e == NULL) {
+    if (e == NULL || e->type != urb->type) {
+        // Gone with a SET_INTERFACE since the URB was read, or the address
+        // has another type in the new setting.
         return -UB_LINUX_EPIPE;
     }
     if (urb->type == UB_EP_ISO) {
@@ -877,7 +932,7 @@ static int start(tdev_t *d, int qi, rec_t *r)
             q->ival = iso_ival(d, e);
             q->slot_known = 0;
             q->skip = 0;
-            q->pkts = q->late = q->errs = q->empty = 0;
+            q->pkts = q->late = q->errs = q->empty = q->stuck = 0;
             UB_LOGI("usb: %s: isochronous %s endpoint 0x%02x started: up to %u bytes every %u ms", d->info.dev.busid,
                     (addr & 0x80) ? "IN" : "OUT", addr, e->mps, q->ival);
         } else if (q->ran_empty) {
@@ -948,6 +1003,12 @@ static void pump(tdev_t *d)
             } else {
                 pp = &r->next;
             }
+        }
+        if (q->active == NULL && q->head == NULL) {
+            // Nothing left of an isochronous stream: the next URB starts a
+            // new one (its slot is found when its first packet completes).
+            q->slot_known = 0;
+            q->skip = 0;
         }
         // The next one. Control transfers: one at a time for all devices
         // (TinyUSB has one control slot and a short queue behind it).
@@ -1051,7 +1112,16 @@ static int t_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_com
     d->done = done;
     d->done_arg = arg;
     d->inflight = 0;
+    // The generations carry on: a late callback of the last session's
+    // transfer must not match this session's first one.
+    uint16_t gens[NQ];
+    for (int i = 0; i < NQ; i++) {
+        gens[i] = (uint16_t)(d->q[i].gen + 1);
+    }
     memset(d->q, 0, sizeof(d->q));
+    for (int i = 0; i < NQ; i++) {
+        d->q[i].gen = gens[i];
+    }
     // As the using machine sees a new device: every interface in setting 0
     // (its SET_CONFIGURATION, passed to the device, makes that true there).
     memset(d->alt, 0, sizeof(d->alt));
@@ -1217,7 +1287,10 @@ static void late_close_cb(void *arg)
     uintptr_t v = (uintptr_t)arg;
     lock();
     tdev_t *d = by_addr((uint8_t)(v >> 8));
-    if (d != NULL && !d->open) {
+    // Also when a new session has the device: it is queued ahead of that
+    // session's first transfer, and an open of its own would be a second
+    // entry (and for a split isochronous endpoint a second reservation).
+    if (d != NULL) {
         tuh_edpt_close(d->daddr, (uint8_t)v);
     }
     unlock();
@@ -1904,7 +1977,9 @@ static void tusb_task(void *arg)
 {
     (void)arg;
     for (;;) {
-        tuh_task_ext(100, false);
+        // While a stream runs, wake at least every 10 ms for iso_watch.
+        tuh_task_ext(iso_open ? 10 : 100, false);
+        iso_watch();
         cyc_tick();
         off_tick();
         if (restarting) {
