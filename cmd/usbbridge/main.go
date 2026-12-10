@@ -26,6 +26,7 @@ import (
 	"github.com/mjb-is/usb-bridge/internal/identity"
 	"github.com/mjb-is/usb-bridge/internal/mdns"
 	"github.com/mjb-is/usb-bridge/internal/paths"
+	"github.com/mjb-is/usb-bridge/internal/rto"
 	"github.com/mjb-is/usb-bridge/internal/ui"
 	"github.com/mjb-is/usb-bridge/internal/wire"
 )
@@ -38,7 +39,7 @@ Usage: usbbridge [--dir DIR] <command> [arguments]
 
 Run on every machine:
   daemon [--listen ADDR] [--name NAME] [--link-timeout SECONDS] [--debug]
-         [--paired-only on|off] [--no-mdns]
+         [--paired-only on|off] [--no-mdns] [--rto-min MS|off|default]
          [--web ADDR [--web-allow IP,CIDR,..|any] [--web-login on|off|auto]
           [--web-tls on|off|auto] [--web-cert FILE --web-key FILE]]
                                run the node (normally started as a service);
@@ -78,6 +79,9 @@ Other:
   unpair PEER                  forget a peer
   paired-only on|off           on (default): only paired machines can connect,
                                new ones only while a pairing code is shown
+  rto-cleanup                  Linux: remove host routes an earlier run added to
+                               shorten TCP's retransmit timeout (run as root,
+                               with the daemon stopped; packages do it on removal)
   web reset-password           web page password back to the default (admin)
   web set-password             set it from standard input (8 characters or more)
   service install [DAEMON OPTIONS] | uninstall | start | stop
@@ -118,6 +122,10 @@ func main() {
 		err = runDiscover(rest)
 	case "web":
 		err = webCommand(p, rest)
+	case "rto-cleanup":
+		// Used by the package removal scripts: remove the host routes this
+		// node's earlier runs added (Linux), then exit.
+		rto.New(rto.NewKernel(), rto.Options{Min: rto.DefaultMin, StatePath: filepath.Join(p.Dir, rto.StateName), Log: slog.Default()}).Cleanup()
 	case "tui":
 		err = runTUI(p)
 	case "version", "--version", "-v":
@@ -159,8 +167,26 @@ func runDaemon(p paths.Paths, args []string) error {
 	noShare := fs.Bool("no-share", false, "do not share this computer's devices (set by the Windows setup program when sharing is not chosen); devices shared before are given back")
 	pairedOnly := fs.String("paired-only", "", "on: only paired keys finish the connection, new keys only while a pairing code is active (default); off: any key (saved)")
 	noMDNS := fs.Bool("no-mdns", false, "do not announce this node on the local network (mDNS)")
+	rtoMin := fs.String("rto-min", "", "minimum TCP retransmit timeout in milliseconds for connections used to attach a peer's device (Linux), off, or default (20) (saved)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var rtoMinVal **int // nil: leave the saved setting; else the value to save
+	if *rtoMin != "" {
+		var v *int
+		switch *rtoMin {
+		case "default":
+		case "off", "no", "false":
+			z := 0
+			v = &z
+		default:
+			n, err := strconv.Atoi(*rtoMin)
+			if err != nil || n < 1 || n > config.MaxRTOMinMs {
+				return fmt.Errorf("--rto-min must be off, default, or 1 to %d (milliseconds)", config.MaxRTOMinMs)
+			}
+			v = &n
+		}
+		rtoMinVal = &v
 	}
 	var pairedOnlyVal *bool
 	switch *pairedOnly {
@@ -249,6 +275,11 @@ func runDaemon(p paths.Paths, args []string) error {
 			return err
 		}
 	}
+	if rtoMinVal != nil {
+		if err := store.Update(func(c *config.Config) error { c.RTOMinMs = *rtoMinVal; return nil }); err != nil {
+			return err
+		}
+	}
 	wire.SetLinkTimeout(time.Duration(store.Get().LinkTimeoutSeconds()) * time.Second)
 	id, replaced, err := identity.LoadOrCreateReport(p.Dir, store.Get().Name)
 	if err != nil {
@@ -264,6 +295,13 @@ func runDaemon(p paths.Paths, args []string) error {
 		host = daemon.SharingOff(host)
 	}
 	d := daemon.New(store, id, host, daemon.NewClientBackend(), log)
+	d.RTO = rto.New(rto.NewKernel(), rto.Options{
+		Min:       time.Duration(store.Get().RTOMin()) * time.Millisecond,
+		StatePath: filepath.Join(p.Dir, rto.StateName),
+		Log:       log,
+	})
+	d.RTO.Cleanup() // routes an earlier run left behind
+	defer d.RTO.Close()
 	if m := d.ShareMissing(); m != "" {
 		log.Warn("sharing local devices is not available now", "why", m)
 	}

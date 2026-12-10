@@ -62,6 +62,9 @@ remove)
   if systemd_up; then
     systemctl disable --now "$unit" >/dev/null 2>&1
   fi
+  # The daemon removes its host routes when it stops; this catches any a
+  # crash left (only routes it recorded and marked as its own).
+  [ -x /usr/bin/usbbridge ] && /usr/bin/usbbridge rto-cleanup >/dev/null 2>&1
   ;;
 *)
   warn "unknown action $action"

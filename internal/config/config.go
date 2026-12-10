@@ -89,10 +89,14 @@ type Config struct {
 	// paired nodes, and for new keys only while a pairing code is active.
 	// Unset means on (the default); false lets any key complete the handshake
 	// and be refused afterwards, as before.
-	PairedOnly *bool        `json:"paired_only,omitempty"`
-	Shares     []Share      `json:"shares"`
-	Peers      []Peer       `json:"peers"`
-	Attach     []Attachment `json:"attach"`
+	PairedOnly *bool `json:"paired_only,omitempty"`
+	// RTOMinMs is the minimum TCP retransmit timeout, in milliseconds, this
+	// node sets on its connections to peers it attaches devices from (Linux
+	// only). Absent: 20. 0: off. Range 1 to 200.
+	RTOMinMs *int         `json:"rto_min_ms,omitempty"`
+	Shares   []Share      `json:"shares"`
+	Peers    []Peer       `json:"peers"`
+	Attach   []Attachment `json:"attach"`
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
@@ -136,7 +140,24 @@ func Open(path, defaultName string) (*Store, error) {
 	if s.c.LinkTimeout != 0 && (s.c.LinkTimeout < 20 || s.c.LinkTimeout > 900) {
 		return nil, fmt.Errorf("%s: link_timeout %d out of range 20 to 900 seconds", path, s.c.LinkTimeout)
 	}
+	if v := s.c.RTOMinMs; v != nil && (*v < 0 || *v > MaxRTOMinMs) {
+		return nil, fmt.Errorf("%s: rto_min_ms %d out of range 0 to %d", path, *v, MaxRTOMinMs)
+	}
 	return s, nil
+}
+
+// Limits of RTOMinMs.
+const (
+	DefaultRTOMinMs = 20
+	MaxRTOMinMs     = 200
+)
+
+// RTOMin returns the minimum TCP retransmit timeout in milliseconds; 0 means off.
+func (c Config) RTOMin() int {
+	if c.RTOMinMs == nil {
+		return DefaultRTOMinMs
+	}
+	return *c.RTOMinMs
 }
 
 // LinkTimeoutSeconds returns the effective link timeout.
@@ -193,6 +214,10 @@ func clone(c Config) Config {
 	if c.PairedOnly != nil {
 		v := *c.PairedOnly
 		out.PairedOnly = &v
+	}
+	if c.RTOMinMs != nil {
+		v := *c.RTOMinMs
+		out.RTOMinMs = &v
 	}
 	out.Peers = slices.Clone(c.Peers)
 	out.Attach = slices.Clone(c.Attach)
