@@ -320,7 +320,12 @@ figures. What to expect:
   ms, which is heard as a gap. On the using machine, a shorter minimum for
   the board's address helps a lot (largest gaps 40 ms instead of 200 ms):
   `ip route add BOARD_IP/32 dev ETH rto_min 20ms` (as root; not kept
-  across restarts).
+  across restarts). The usb-bridge Linux node now does this itself when it
+  attaches a device from a board: with the socket option `TCP_RTO_MIN_US` on
+  kernel 6.15 and later, otherwise with that same host route, added while the
+  device is attached and removed afterwards. It is on by default; see
+  `rto_min_ms` and `--rto-min` in docs/manual/configuration.md. Nothing is
+  needed by hand on a node running this version.
 * A gap longer than about half a second makes ALSA give up on the stream
   (aplay: "Input/output error"); programs with a larger buffer ride it
   out. Heavy traffic on other devices makes this likely: with a USB drive

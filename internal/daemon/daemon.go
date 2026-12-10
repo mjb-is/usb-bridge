@@ -19,6 +19,7 @@ import (
 	"github.com/mjb-is/usb-bridge/internal/config"
 	"github.com/mjb-is/usb-bridge/internal/identity"
 	"github.com/mjb-is/usb-bridge/internal/pairing"
+	"github.com/mjb-is/usb-bridge/internal/rto"
 	"github.com/mjb-is/usb-bridge/internal/usbip"
 	"github.com/mjb-is/usb-bridge/internal/wire"
 )
@@ -44,6 +45,9 @@ type Daemon struct {
 	Host   HostBackend   // nil when this platform cannot share
 	Client ClientBackend // nil when this platform cannot attach
 	Log    *slog.Logger
+	// RTO shortens TCP's minimum retransmit timeout on connections used to
+	// attach a peer's USB/IP device. Nil: not done.
+	RTO *rto.Manager
 
 	codes    *pairing.Codes
 	ref      *refusals
@@ -1095,7 +1099,12 @@ func (d *Daemon) attachFor(ctx context.Context, self *attachLoop, peer, device s
 	if err != nil {
 		return nil, "", err
 	}
+	// A short minimum retransmit timeout, so a lost frame at the end of a
+	// burst (an ESP32 board drops a few) is resent in tens of milliseconds,
+	// not 200. Released when the attachment ends.
+	releaseRTO := d.RTO.Apply(c, peer)
 	if _, err := wire.RequestContext(ctx, c, wire.Hello{Op: wire.OpUsbip}); err != nil {
+		releaseRTO()
 		c.Close()
 		return nil, "", err
 	}
@@ -1103,6 +1112,14 @@ func (d *Daemon) attachFor(ctx context.Context, self *attachLoop, peer, device s
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	a, err := d.Client.Attach(ctx, c, busid)
 	stop()
+	if err != nil {
+		releaseRTO()
+		return a, busid, err
+	}
+	go func() {
+		<-a.Done()
+		releaseRTO()
+	}()
 	return a, busid, err
 }
 

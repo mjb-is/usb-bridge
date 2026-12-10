@@ -40,6 +40,7 @@ daemon first.
 | `name` | Node name shown to peers. |
 | `listen` | Where to accept peers. `:3241` is all interfaces; `192.168.1.5:3241` limits it to one. |
 | `link_timeout` | Seconds a stalled link is kept (20 to 900, default 120). See below. |
+| `rto_min_ms` | Linux only. Minimum TCP retransmit timeout in milliseconds that this node sets on its connections when it attaches a peer's USB/IP device (1 to 200). Absent: 20. `0`: off. See [Quick resends to an ESP32 board](#quick-resends-to-an-esp32-board). Set with `daemon --rto-min MS\|off\|default`. |
 | `paired_only` | Absent or `true` (the default): only paired keys finish the TLS handshake, new keys only while a pairing code is active. `false`: any key finishes it and unpaired ones are refused afterwards. Set with `usbbridge paired-only on\|off` or `daemon --paired-only on\|off`. See [Security](security.md#paired-only-listener-on-by-default). |
 | `shares[].device` | Key (`vid:pid:serial`), `vid:pid` or busid. |
 | `shares[].allow` | Peer names allowed to use it. Absent: all trusted peers. |
@@ -62,6 +63,36 @@ The link timeout is how long the tunnel survives when nothing gets through.
 
 Tested: a 4G link that drops for about a minute every five minutes, with the
 default of 120 s: a Zigbee coordinator stayed attached for the whole test.
+
+## Quick resends to an ESP32 board
+
+An ESP32 board drops a small share of the frames it receives (about one in
+3000 while a USB audio stream runs). Linux resends them, but when the lost
+frame ends a burst nothing later triggers a fast retransmit, so the sender waits
+for TCP's retransmission timer, which is never shorter than 200 ms. For USB
+audio that is an audible gap. With a minimum of 20 ms the worst gaps measured
+fell from about 210 ms to about 43 ms.
+
+On Linux the node sets the shorter minimum itself, on the connections it uses to
+attach a peer's USB/IP device, when the peer has a private IPv4 address:
+
+1. Kernel 6.15 and later: the socket option `TCP_RTO_MIN_US` on that
+   connection. Nothing else changes.
+2. Older kernels (Debian 13 has 6.12): a /32 route to the peer with the
+   `rto_min` metric, the same as `ip route add BOARD_IP/32 dev ETH rto_min 20ms`,
+   copying the interface and gateway the kernel already uses for that address.
+   It is added when the first connection to the peer starts and removed when
+   the last one ends. It needs root; without it the node logs one line and
+   skips this. A /32 route to the peer that already exists is left alone. The
+   node marks its routes with routing protocol number 201 and records them in
+   `rto-routes.json` in its state directory, and deletes only those. Routes a
+   crash left behind are removed at the next start, and by `usbbridge
+   rto-cleanup`, which the package removal scripts run.
+
+The log says which method was used and for which peer. To turn it off, set
+`"rto_min_ms": 0` or start the daemon with `--rto-min off`; `--rto-min 50`
+changes the value (saved in `config.json`; restart the daemon for a change in
+the file to apply). On Windows and macOS nothing is changed.
 
 ## Ports
 

@@ -90,6 +90,8 @@ install)
   ;;
 uninstall)
   systemctl disable --now usb-bridge.service 2>/dev/null || true
+  # routes a crashed daemon left behind (only ones it recorded as its own)
+  [ -x /usr/bin/usbbridge ] && /usr/bin/usbbridge rto-cleanup >/dev/null 2>&1 || true
   rm -f /etc/systemd/system/usb-bridge.service /usr/bin/usbbridge /etc/modules-load.d/usb-bridge.conf "$defaults"
   systemctl daemon-reload
   echo "usb-bridge removed; state kept in /var/lib/usb-bridge (delete it to forget keys and pairings)"

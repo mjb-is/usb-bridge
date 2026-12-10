@@ -7,6 +7,23 @@ All notable changes are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Quick resends to ESP32 boards on the Linux node: when it attaches a device
+  from a peer on a private IPv4 address, the node shortens TCP's minimum
+  retransmit timeout for that connection to 20 ms (the kernel's is 200 ms), so
+  a frame the board drops at the end of a burst is resent at once instead of
+  being heard as a gap in USB audio. It uses the socket option
+  `TCP_RTO_MIN_US` on kernel 6.15 and later; on older kernels (Debian 13 has
+  6.12) it adds a /32 host route with the `rto_min` metric for the peer's
+  address while the device is attached, copying the existing interface and
+  gateway. The routes are marked with routing protocol 201 and recorded in
+  `rto-routes.json`, and only those are ever deleted: at the end of the last
+  session, when the daemon stops, at the next start after a crash, and by
+  `usbbridge rto-cleanup`, which the package removal scripts and
+  `install.sh uninstall` run. A /32 route that already exists is left alone,
+  and without root the node logs one line and skips the route. Set the value
+  with `rto_min_ms` in `config.json` or `daemon --rto-min MS|off|default`.
+  Pure Go (rtnetlink through golang.org/x/sys), so the Linux build stays
+  static. Windows has no per connection setting, see docs/windows-tcp-rto.md.
 - Desktop app for Linux arm64 (Raspberry Pi 4 and 5 with a 64 bit desktop):
   release asset `usbbridge-gui-VERSION-linux-arm64`, built natively on an
   arm64 runner because the app needs cgo (GTK 3 and WebKitGTK 4.1). Tested on a
