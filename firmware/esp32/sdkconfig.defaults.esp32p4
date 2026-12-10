@@ -26,3 +26,10 @@ CONFIG_USB_HOST_EXT_PORT_CUSTOM_POWER_ON_DELAY_MS=500
 
 # Wired network: the P4's EMAC with an IP101 PHY (RMII).
 CONFIG_ETH_USE_ESP32_EMAC=y
+# Transmit DMA buffers of 512 bytes: the default 10 hold only 3 full frames.
+# With a USB audio stream (many small replies and ACKs) the ring filled, the
+# frame (often an ACK or a ping reply) was not sent, and the using machine
+# waited its 200 ms resend timeout: about 30 resends a minute and gaps in
+# the sound. With 20: no resend and no lost ping in a 60 s stream with a
+# 500 per second ping flood. Costs 5 KB of internal RAM.
+CONFIG_ETH_DMA_TX_BUFFER_NUM=20

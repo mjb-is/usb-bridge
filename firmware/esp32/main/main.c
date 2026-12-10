@@ -547,10 +547,65 @@ static void heap_trace_task(void *arg)
 }
 #endif
 
+#if CONFIG_UB_NET_DIAG
+// Test only: where received frames are lost. The Ethernet DMA counts frames
+// it dropped for want of a receive buffer (missed) and for a full receive
+// FIFO (overflow), cleared when read; lwIP (with LWIP_STATS) counts drops
+// and errors per layer. Logged every 10 s when anything changed.
+#include "lwip/stats.h"
+#if CONFIG_ETH_USE_ESP32_EMAC
+#include "soc/emac_dma_struct.h"
+#endif
+static void net_diag_task(void *arg)
+{
+    (void)arg;
+    uint32_t missed = 0, ovf = 0;
+    char last[256] = "";
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(10000));
+#if CONFIG_ETH_USE_ESP32_EMAC
+        uint32_t v = EMAC_DMA.dmamissedfr.val;
+        missed += v & 0xffff;
+        ovf += (v >> 17) & 0x7ff;
+#endif
+        char line[256];
+        int o = snprintf(line, sizeof(line), "emac missed %u overflow %u", (unsigned)missed, (unsigned)ovf);
+#if LWIP_STATS
+#if LINK_STATS
+        o += snprintf(line + o, sizeof(line) - o, " | link rx %u drop %u err %u mem %u", lwip_stats.link.recv,
+                      lwip_stats.link.drop, lwip_stats.link.err, lwip_stats.link.memerr);
+#endif
+#if IP_STATS
+        o += snprintf(line + o, sizeof(line) - o, " | ip drop %u", lwip_stats.ip.drop);
+#endif
+#if TCP_STATS
+        o += snprintf(line + o, sizeof(line) - o, " | tcp rx %u tx %u drop %u err %u mem %u proto %u opt %u",
+                      lwip_stats.tcp.recv, lwip_stats.tcp.xmit, lwip_stats.tcp.drop, lwip_stats.tcp.err,
+                      lwip_stats.tcp.memerr, lwip_stats.tcp.proterr, lwip_stats.tcp.opterr);
+#endif
+#if MEM_STATS
+        o += snprintf(line + o, sizeof(line) - o, " | mem err %u", lwip_stats.mem.err);
+#endif
+#if SYS_STATS
+        o += snprintf(line + o, sizeof(line) - o, " | mbox err %u", lwip_stats.sys.mbox.err);
+#endif
+#endif
+        (void)o;
+        if (strcmp(line, last) != 0) {
+            ESP_LOGW(TAG, "net diag: %s", line);
+            snprintf(last, sizeof(last), "%s", line);
+        }
+    }
+}
+#endif
+
 // ---- main ----
 
 void app_main(void)
 {
+#if CONFIG_UB_NET_DIAG
+    xTaskCreate(net_diag_task, "netdiag", 4096, NULL, 3, NULL);
+#endif
 #if CONFIG_ETH_USE_ESP32_EMAC
     esp_register_shutdown_handler(emac_quiet);
 #endif

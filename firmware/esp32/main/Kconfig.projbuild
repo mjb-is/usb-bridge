@@ -130,6 +130,13 @@ menu "usb-bridge"
         depends on UB_HEAP_BOOT_TRACE
         default n
 
+    config UB_NET_DIAG
+        bool "Test only: log where received frames are dropped, every 10 s"
+        default n
+        help
+            The Ethernet DMA's missed frame counters and, with LWIP_STATS,
+            lwIP's drop and error counters, as changes since the last line.
+
     config UB_USB_AUTO_RETRY_S
         int "Seconds before a port refused for a limit is tried again"
         depends on UB_USB_TINYUSB
