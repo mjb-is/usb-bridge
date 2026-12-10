@@ -8,6 +8,18 @@
 // TinyUSB runs one transfer per endpoint at a time, while USB/IP keeps
 // several URBs in flight per endpoint (cdc_acm queues 16 bulk IN URBs): each
 // endpoint has a queue here and the next URB starts when one finishes.
+//
+// Isochronous endpoints (audio): TinyUSB moves one packet per transfer, in
+// the endpoint's service interval. An isochronous URB carries several
+// packets (snd-usb-audio sends a few milliseconds' worth, and keeps several
+// URBs in flight), so its packets go one after another from the completion
+// callback, and the next URB of the queue follows the last packet the same
+// way, so the stream has no gap while URBs are queued. A packet that could
+// not go in its frame (the callback came too late) is reported as missed
+// (-EXDEV) in the URB, as Linux host controllers do, and the stream keeps to
+// the device's clock. The alternate setting picks the endpoints:
+// SET_INTERFACE closes the old setting's endpoints and the new ones open on
+// their first URB.
 #include "ub_tusb.h"
 
 #include <stdio.h>
@@ -22,6 +34,8 @@
 #include "tusb.h"
 // After tusb.h, which it needs: usbh_defer_func, usbh_edpt_clear_stall.
 #include "host/usbh_pvt.h"
+// The (micro)frame number, for isochronous timing.
+#include "host/hcd.h"
 // Hub requests: switching one port off and on.
 #include "host/hub.h"
 #include "ub_log.h"
@@ -30,7 +44,7 @@
 // Devices TinyUSB may mount (hubs take no entry), with room for a device
 // being set up again while its old entry is still in use.
 #define MAX_DEVS (CFG_TUH_DEVICE_MAX + 4)
-#define MAX_EPS 32
+#define MAX_EPS 64        // of every alternate setting
 #define MAX_IFACES 16
 #define NQ 32             // queues: control (0), OUT 1..15, IN 16..31
 #define CFG_MAX CFG_TUH_ENUMERATION_BUFSIZE
@@ -39,6 +53,17 @@
 // usb-storage sends 120 KiB and more per command: longer URBs go in chunks
 // of whole packets.
 #define CHUNK 32768
+
+// Isochronous streams, for the whole board: endpoints streaming at once,
+// URBs queued per endpoint (snd-usb-audio keeps up to 12 in flight), and
+// bytes queued (in PSRAM). A stream only starts (SET_INTERFACE to a setting
+// with isochronous endpoints) while internal RAM has the 48 KB the node
+// keeps for new sessions (UB_SESSION_MIN_INTERNAL) and some to spare: its
+// URBs and buffers are in PSRAM, but its traffic uses network buffers.
+#define ISO_EPS_MAX 4
+#define ISO_QUEUE_MAX 24
+#define ISO_BYTES_MAX (512 * 1024)
+#define ISO_MIN_INTERNAL (56 * 1024)
 
 typedef struct tdev tdev_t;
 
@@ -50,6 +75,8 @@ typedef struct rec {
     int32_t offset;                // bytes of the URB done by earlier chunks
     int32_t chunk;                 // bytes of the chunk on the bus
     tusb_control_request_t setup;  // control: kept until the transfer ends
+    int pk;                        // isochronous: the packet on the bus (or next)
+    int32_t start_frame;           // isochronous: frame of its first packet, -1 before
 } rec_t;
 
 typedef struct {
@@ -57,10 +84,22 @@ typedef struct {
     rec_t *active;       // on the bus
     uint16_t gen;        // bumped when the active transfer is abandoned
     int opened;          // tuh_edpt_open done
+    int8_t ep_i;         // the eps[] entry it was opened with
+    // Isochronous only.
+    uint8_t iso;         // opened as isochronous (counted in iso_open)
+    uint8_t slot_known;  // slot holds the frame of the packet on the bus
+    uint8_t ran_empty;   // the last URB ended with none waiting
+    uint16_t slot;       // that frame (11 bits)
+    uint16_t ival;       // frames between packets
+    uint16_t mps;
+    uint16_t skip;       // packets found missed, to report before the next one goes
+    int nurbs;           // URBs queued or on the bus
+    uint32_t pkts, late, errs, empty; // for the log when it closes
 } epq_t;
 
 typedef struct {
-    uint8_t addr, type, iface;
+    uint8_t addr, type, iface, alt;
+    uint8_t interval;    // bInterval
     uint16_t mps;
     uint16_t desc_off;   // the endpoint descriptor in cfg
 } ep_t;
@@ -77,6 +116,7 @@ struct tdev {
     int neps;
     uint8_t ifaces[MAX_IFACES];
     uint8_t has_iso[MAX_IFACES];
+    uint8_t alt[MAX_IFACES];     // the alternate setting in use
     int nifaces;
     // strings, read one after another after mount
     uint8_t strbuf[256];
@@ -94,6 +134,10 @@ static SemaphoreHandle_t lk;
 // About 30 KB: in PSRAM, and only when this backend is chosen.
 static tdev_t *devs;
 static ub_backend_t backend;
+// Isochronous endpoints open and bytes of isochronous URBs held, board wide
+// (under the lock).
+static int iso_open;
+static int32_t iso_bytes;
 
 static void lock(void) { xSemaphoreTakeRecursive(lk, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGiveRecursive(lk); }
@@ -110,10 +154,27 @@ static tdev_t *by_addr(uint8_t daddr)
     return NULL;
 }
 
+static int iface_slot(const tdev_t *d, uint8_t ifnum)
+{
+    for (int i = 0; i < d->nifaces; i++) {
+        if (d->ifaces[i] == ifnum) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static uint8_t cur_alt(const tdev_t *d, uint8_t ifnum)
+{
+    int s = iface_slot(d, ifnum);
+    return s >= 0 ? d->alt[s] : 0;
+}
+
+// The endpoint at addr in the alternate setting now in use of its interface.
 static const ep_t *find_ep(tdev_t *d, uint8_t addr)
 {
     for (int i = 0; i < d->neps; i++) {
-        if (d->eps[i].addr == addr) {
+        if (d->eps[i].addr == addr && d->eps[i].alt == cur_alt(d, d->eps[i].iface)) {
             return &d->eps[i];
         }
     }
@@ -166,22 +227,34 @@ static void parse_config(tdev_t *d)
         if (type == TUSB_DESC_INTERFACE && len >= 9) {
             cur_if = p[o + 2];
             cur_alt = p[o + 3];
-            if (cur_alt == 0 && d->nifaces < MAX_IFACES) {
+            slot = iface_slot(d, (uint8_t)cur_if);
+            if (cur_alt == 0 && slot < 0 && d->nifaces < MAX_IFACES) {
                 slot = d->nifaces++;
                 d->ifaces[slot] = (uint8_t)cur_if;
                 d->has_iso[slot] = 0;
+                d->alt[slot] = 0;
                 int k = d->info.dev.num_interfaces;
                 if (k < UB_MAX_INTERFACES) {
                     d->info.dev.interfaces[k] = (ub_interface_t){p[o + 5], p[o + 6], p[o + 7]};
                     d->info.dev.num_interfaces++;
                 }
             }
-        } else if (type == TUSB_DESC_ENDPOINT && len >= 7 && cur_alt == 0 && d->neps < MAX_EPS) {
+        } else if (type == TUSB_DESC_ENDPOINT && len >= 7) {
+            // Every alternate setting's endpoints: audio and video streams
+            // have theirs only in settings 1 and up.
+            if (d->neps >= MAX_EPS) {
+                UB_LOGW("usb: device at address %u has more than %d endpoints in all its settings: the rest are "
+                        "not used",
+                        d->daddr, MAX_EPS);
+                break;
+            }
             ep_t *e = &d->eps[d->neps++];
             e->addr = p[o + 2];
             e->type = p[o + 3] & 3;
             e->mps = (uint16_t)((p[o + 4] | p[o + 5] << 8) & 0x7ff);
+            e->interval = p[o + 6];
             e->iface = (uint8_t)cur_if;
+            e->alt = (uint8_t)cur_alt;
             e->desc_off = (uint16_t)o;
             if (e->type == UB_EP_ISO && slot >= 0) {
                 d->has_iso[slot] = 1;
@@ -391,7 +464,8 @@ static void ctrl_release(tdev_t *d)
 static void finish(tdev_t *d, rec_t *r, int32_t status, int32_t actual)
 {
     ub_urb_t *urb = r->urb;
-    if (status == 0 && urb->dir == UB_DIR_IN && actual < urb->length && (urb->transfer_flags & UB_URB_SHORT_NOT_OK)) {
+    if (status == 0 && urb->type != UB_EP_ISO && urb->dir == UB_DIR_IN && actual < urb->length &&
+        (urb->transfer_flags & UB_URB_SHORT_NOT_OK)) {
         status = -UB_LINUX_EREMOTEIO;
     }
     if (d->closing && status == 0) {
@@ -400,6 +474,20 @@ static void finish(tdev_t *d, rec_t *r, int32_t status, int32_t actual)
     urb->status = status;
     urb->actual_length = actual;
     urb->error_count = 0;
+    if (urb->type == UB_EP_ISO) {
+        // Each packet carries its own result (those never sent still have
+        // -EXDEV from t_submit); the URB's status is 0 unless it was
+        // cancelled.
+        int32_t total = 0;
+        for (int i = 0; i < urb->num_iso; i++) {
+            total += (int32_t)urb->iso[i].actual_length;
+            urb->error_count += urb->iso[i].status != 0;
+        }
+        urb->actual_length = total;
+        urb->start_frame = r->start_frame >= 0 ? r->start_frame : 0;
+        iso_bytes -= urb->length;
+        d->q[qindex((uint8_t)(urb->ep | (urb->dir == UB_DIR_IN ? 0x80 : 0)))].nurbs--;
+    }
     d->inflight--;
     free(r);
     if (d->done) {
@@ -408,6 +496,245 @@ static void finish(tdev_t *d, rec_t *r, int32_t status, int32_t actual)
 }
 
 static uintptr_t cookie(tdev_t *d, int qi) { return (uintptr_t)((d - devs) << 24 | qi << 16 | d->q[qi].gen); }
+
+static void xfer_cb(tuh_xfer_t *x);
+
+// ---- isochronous (TinyUSB task) ----
+
+// The microframe counter: 14 bits, 8 per 1 ms frame.
+static uint16_t uframe_now(void)
+{
+    uint32_t f = hcd_frame_number(RHPORT);
+    return (uint16_t)((hcd_port_speed_get(RHPORT) == TUSB_SPEED_HIGH ? f : f << 3) & 0x3fff);
+}
+
+// Frames between an isochronous endpoint's packets.
+static uint16_t iso_ival(const tdev_t *d, const ep_t *e)
+{
+    uint8_t b = e->interval < 1 ? 1 : e->interval > 16 ? 16 : e->interval;
+    uint32_t n = 1u << (b - 1);
+    if (d->info.dev.speed == UB_SPEED_HIGH) {
+        n /= 8; // microframes
+    }
+    return (uint16_t)(n < 1 ? 1 : n > 1024 ? 1024 : n);
+}
+
+// Why this isochronous endpoint cannot be served, or NULL.
+static const char *iso_unsupported(const tdev_t *d, const ep_t *e)
+{
+    uint16_t raw = (uint16_t)(d->cfg[e->desc_off + 4] | d->cfg[e->desc_off + 5] << 8);
+    if ((raw >> 11) & 3) {
+        return "it sends more than one packet per microframe (high bandwidth), which this host does not do";
+    }
+    if (d->info.dev.speed == UB_SPEED_HIGH && e->interval < 4) {
+        // Every packet is started from the completion of the one before:
+        // 1 ms apart works, 125 microseconds does not.
+        return "it wants a packet more often than every 1 ms, faster than this bridge serves";
+    }
+    return NULL;
+}
+
+// Whether alternate setting alt of interface ifnum can be served; writes why
+// not into why. Lock held.
+static int iso_alt_ok(tdev_t *d, uint8_t ifnum, uint8_t alt, char *why, size_t cap)
+{
+    int need = 0, have = 0;
+    for (int i = 0; i < d->neps; i++) {
+        const ep_t *e = &d->eps[i];
+        if (e->iface != ifnum || e->alt != alt || e->type != UB_EP_ISO) {
+            continue;
+        }
+        const char *no = iso_unsupported(d, e);
+        if (no != NULL) {
+            snprintf(why, cap, "endpoint 0x%02x: %s", e->addr, no);
+            return 0;
+        }
+        need++;
+    }
+    if (need == 0) {
+        return 1;
+    }
+    for (int qi = 1; qi < NQ; qi++) {
+        if (d->q[qi].opened && d->q[qi].iso && d->eps[d->q[qi].ep_i].iface == ifnum) {
+            have++; // closed by this request
+        }
+    }
+    if (iso_open - have + need > ISO_EPS_MAX) {
+        snprintf(why, cap, "too many audio or video streams on the board at once (at most %d endpoints)",
+                 ISO_EPS_MAX);
+        return 0;
+    }
+    size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (free_int < ISO_MIN_INTERNAL) {
+        snprintf(why, cap, "only %u KB of internal RAM free, a stream starts with %d KB free", (unsigned)(free_int / 1024),
+                 ISO_MIN_INTERNAL / 1024);
+        return 0;
+    }
+    return 1;
+}
+
+// After a packet completed, at microframe now: whether the next one can
+// still go in the slot after it. If that slot's frame has passed, TinyUSB
+// sends the packet in a later service interval (it keeps the endpoint's
+// phase), and the slots in between are reported as missed (q->skip). A slot
+// is only counted as gone once the last microframe of its frame has started:
+// counting one too many would put a gap into data that has none.
+static void iso_plan(epq_t *q, uint16_t now)
+{
+    uint16_t next = (uint16_t)((q->slot + q->ival) & 0x7ff);
+    uint16_t du = (uint16_t)((now - (uint16_t)(next * 8 + 7)) & 0x3fff);
+    uint32_t k = 0;
+    if (du < 0x2000) {
+        k = du / (q->ival * 8u) + 1;
+    }
+    if (k > 4096) {
+        k = 4096;
+    }
+    q->skip = (uint16_t)(q->skip + k < 0xffff ? q->skip + k : 0xffff);
+    q->late += k;
+    q->slot = (uint16_t)((next + q->ival * k) & 0x7ff);
+}
+
+// Reports the packets found missed, then puts the next packet of r on the
+// bus. 0 when one is on the bus, 1 when none is left. Lock held.
+static int iso_next(tdev_t *d, int qi, rec_t *r)
+{
+    epq_t *q = &d->q[qi];
+    ub_urb_t *u = r->urb;
+    uint8_t addr = (uint8_t)(u->ep | (u->dir == UB_DIR_IN ? 0x80 : 0));
+    for (; r->pk < u->num_iso; r->pk++) {
+        ub_iso_desc_t *p = &u->iso[r->pk];
+        if (q->skip > 0) {
+            q->skip--;
+            p->status = -UB_LINUX_EXDEV; // its frame went by
+            continue;
+        }
+        if (p->length > q->mps) {
+            p->status = -UB_LINUX_EMSGSIZE;
+            q->errs++;
+            continue;
+        }
+        tuh_xfer_t x = {.daddr = d->daddr, .ep_addr = addr, .buflen = p->length,
+                        .buffer = p->length > 0 ? u->buf + p->offset : NULL, .complete_cb = xfer_cb,
+                        .user_data = cookie(d, qi)};
+        if (tuh_edpt_xfer(&x)) {
+            if (r->start_frame < 0) {
+                r->start_frame = q->slot_known ? q->slot : (uframe_now() >> 3) & 0x7ff;
+            }
+            return 0;
+        }
+        p->status = -UB_LINUX_EPROTO;
+        q->errs++;
+    }
+    return 1;
+}
+
+// A packet of the queue's active URB completed: note it and put the next
+// packet, or the next URB's first, on the bus. Lock held.
+static void iso_done(tdev_t *d, int qi, rec_t *r, const tuh_xfer_t *x)
+{
+    epq_t *q = &d->q[qi];
+    ub_urb_t *u = r->urb;
+    ub_iso_desc_t *p = &u->iso[r->pk];
+    int32_t st = map_result(x->result);
+    uint32_t got = x->actual_len < p->length ? x->actual_len : p->length;
+    p->status = st;
+    p->actual_length = st == 0 ? got : 0;
+    q->pkts++;
+    q->errs += st != 0;
+    r->pk++;
+    uint16_t now = uframe_now();
+    if (!q->slot_known) {
+        q->slot = (uint16_t)((now >> 3) & 0x7ff); // the frame it went in, or the one after
+        q->slot_known = 1;
+    }
+    int unlinked = r->unlinked;
+    int stop = d->closing || d->gone;
+    int planned = 0;
+    if (!stop && !unlinked && r->pk < u->num_iso) {
+        iso_plan(q, now);
+        planned = 1;
+        if (iso_next(d, qi, r) == 0) {
+            return;
+        }
+    }
+    q->active = NULL;
+    finish(d, r, unlinked ? -UB_LINUX_ECONNRESET : 0, 0);
+    if (q->head != NULL && !stop) {
+        if (!planned) {
+            iso_plan(q, now); // the next URB's first packet follows at once
+        }
+    } else {
+        q->slot_known = 0;
+        q->skip = 0;
+        q->ran_empty = !stop && !unlinked;
+    }
+    pump(d);
+}
+
+// The queue's endpoint is closed (or went with its device): forget it, and
+// for an isochronous one say what its stream went through. Lock held.
+static void q_forget(tdev_t *d, int qi)
+{
+    epq_t *q = &d->q[qi];
+    if (q->opened && q->iso) {
+        iso_open--;
+        UB_LOGI("usb: %s: isochronous endpoint 0x%02x stopped: %u packets, %u missed (late), %u failed, queue ran "
+                "empty %u times",
+                d->info.dev.busid, d->eps[q->ep_i].addr, (unsigned)q->pkts, (unsigned)q->late, (unsigned)q->errs,
+                (unsigned)q->empty);
+    }
+    q->opened = 0;
+    q->iso = 0;
+    q->slot_known = 0;
+    q->skip = 0;
+    q->ran_empty = 0;
+}
+
+// Closes the queue's endpoint and fails what it holds. TinyUSB task, lock held.
+static void q_close(tdev_t *d, int qi, int32_t status)
+{
+    epq_t *q = &d->q[qi];
+    if (!d->gone) {
+        tuh_edpt_close(d->daddr, d->eps[q->ep_i].addr); // also stops what is on the bus
+    }
+    q->gen++;
+    rec_t *a = q->active;
+    q->active = NULL;
+    if (a != NULL) {
+        finish(d, a, status, 0);
+    }
+    while (q->head) {
+        rec_t *r = q->head;
+        q->head = r->next;
+        finish(d, r, status, 0);
+    }
+    q->tail = NULL;
+    q_forget(d, qi);
+}
+
+// SET_INTERFACE went through: a new setting closes the old one's endpoints
+// (their URBs fail), and its own open with their first URB. The same
+// setting again only resets the data toggles, as the device does. Lock held.
+static void set_alt(tdev_t *d, uint8_t ifnum, uint8_t alt)
+{
+    int si = iface_slot(d, ifnum);
+    uint8_t old = si >= 0 ? d->alt[si] : 0;
+    for (int qi = 1; qi < NQ; qi++) {
+        epq_t *q = &d->q[qi];
+        if (!q->opened || d->eps[q->ep_i].iface != ifnum) {
+            continue;
+        }
+        if (alt == old) {
+            usbh_edpt_clear_stall(d->daddr, d->eps[q->ep_i].addr);
+        } else {
+            q_close(d, qi, -UB_LINUX_ESHUTDOWN);
+        }
+    }
+    if (si >= 0) {
+        d->alt[si] = alt;
+    }
+}
 
 static void xfer_cb(tuh_xfer_t *x)
 {
@@ -427,6 +754,11 @@ static void xfer_cb(tuh_xfer_t *x)
         return;
     }
     ub_urb_t *urb = r->urb;
+    if (urb->type == UB_EP_ISO) {
+        iso_done(d, qi, r, x);
+        unlock();
+        return;
+    }
     int32_t status = map_result(x->result);
     if (urb->type != UB_EP_CONTROL && r->chunk > 0) {
         // A chunk ended: take it in, and go on while the URB wants more and
@@ -461,16 +793,16 @@ static void xfer_cb(tuh_xfer_t *x)
         if (status == 0 && s[0] == 0x02 && s[1] == 1 && s[2] == 0 && s[3] == 0) {
             usbh_edpt_clear_stall(d->daddr, s[4]);
         } else if (status == 0 && s[0] == 0x01 && s[1] == 11) {
-            for (int k = 0; k < d->neps; k++) {
-                if (d->eps[k].iface == s[4] && d->q[qindex(d->eps[k].addr)].opened) {
-                    usbh_edpt_clear_stall(d->daddr, d->eps[k].addr);
-                }
-            }
+            set_alt(d, s[4], s[2]);
         } else if (status == 0 && s[0] == 0x00 && s[1] == 9) {
-            // SET_CONFIGURATION (the active one, see t_submit): every endpoint.
-            for (int k = 0; k < d->neps; k++) {
-                if (d->q[qindex(d->eps[k].addr)].opened) {
-                    usbh_edpt_clear_stall(d->daddr, d->eps[k].addr);
+            // SET_CONFIGURATION (the active one, see t_submit): every
+            // interface is back in setting 0, every endpoint at DATA0.
+            for (int k = 0; k < d->nifaces; k++) {
+                set_alt(d, d->ifaces[k], 0);
+            }
+            for (int k = 1; k < NQ; k++) {
+                if (d->q[k].opened) {
+                    usbh_edpt_clear_stall(d->daddr, d->eps[d->q[k].ep_i].addr);
                 }
             }
         }
@@ -521,11 +853,52 @@ static int start(tdev_t *d, int qi, rec_t *r)
     if (e == NULL) {
         return -UB_LINUX_EPIPE;
     }
+    if (urb->type == UB_EP_ISO) {
+        if (!q->opened) {
+            const char *no = iso_unsupported(d, e);
+            if (no != NULL || iso_open >= ISO_EPS_MAX) {
+                UB_LOGW("usb: %s: isochronous endpoint 0x%02x refused: %s", d->info.dev.busid, addr,
+                        no ? no : "too many streams on the board at once");
+                return -UB_LINUX_ENOSPC;
+            }
+            if (!tuh_edpt_open(d->daddr, (const tusb_desc_endpoint_t *)&d->cfg[e->desc_off])) {
+                // The DWC2 driver keeps room on the hub's transaction
+                // translator for each full speed stream behind it.
+                UB_LOGW("usb: %s: isochronous endpoint 0x%02x (%u bytes) could not be opened: no room left in the "
+                        "frame on its hub, or no endpoint slot",
+                        d->info.dev.busid, addr, e->mps);
+                return -UB_LINUX_ENOSPC;
+            }
+            q->opened = 1;
+            q->ep_i = (int8_t)(e - d->eps);
+            q->iso = 1;
+            iso_open++;
+            q->mps = e->mps;
+            q->ival = iso_ival(d, e);
+            q->slot_known = 0;
+            q->skip = 0;
+            q->pkts = q->late = q->errs = q->empty = 0;
+            UB_LOGI("usb: %s: isochronous %s endpoint 0x%02x started: up to %u bytes every %u ms", d->info.dev.busid,
+                    (addr & 0x80) ? "IN" : "OUT", addr, e->mps, q->ival);
+        } else if (q->ran_empty) {
+            q->empty++; // the stream had stopped for want of URBs
+        }
+        q->ran_empty = 0;
+        r->pk = 0;
+        r->start_frame = -1;
+        q->active = r;
+        if (iso_next(d, qi, r) != 0) {
+            q->active = NULL;
+            finish(d, r, 0, 0); // every packet already reported (missed or refused)
+        }
+        return 0;
+    }
     if (!q->opened) {
         if (!tuh_edpt_open(d->daddr, (const tusb_desc_endpoint_t *)&d->cfg[e->desc_off])) {
             return -UB_LINUX_EPROTO;
         }
         q->opened = 1;
+        q->ep_i = (int8_t)(e - d->eps);
     }
     r->zlp = urb->dir == UB_DIR_OUT && (urb->transfer_flags & UB_URB_ZERO_PACKET) && urb->length > 0 && e->mps &&
              urb->length % e->mps == 0;
@@ -554,6 +927,9 @@ static void pump(tdev_t *d)
             if (tuh_edpt_abort_xfer(d->daddr, addr)) {
                 q->active = NULL;
                 q->gen++;
+                q->slot_known = 0; // an isochronous stream starts over with the next URB
+                q->skip = 0;
+                q->ran_empty = 0;
                 finish(d, a, d->closing ? -UB_LINUX_ESHUTDOWN : -UB_LINUX_ECONNRESET, 0);
             }
         }
@@ -676,6 +1052,9 @@ static int t_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_com
     d->done_arg = arg;
     d->inflight = 0;
     memset(d->q, 0, sizeof(d->q));
+    // As the using machine sees a new device: every interface in setting 0
+    // (its SET_CONFIGURATION, passed to the device, makes that true there).
+    memset(d->alt, 0, sizeof(d->alt));
     *info = d->info;
     *h = d;
     unlock();
@@ -703,22 +1082,38 @@ static int t_submit(ub_backend_t *b, void *h, ub_urb_t *urb)
         return -UB_LINUX_ENODEV;
     }
     int control = urb->type == UB_EP_CONTROL;
-    if (urb->type == UB_EP_ISO) {
-        unlock();
-        return -UB_LINUX_EINVAL; // isochronous: not supported
-    }
+    int iso = urb->type == UB_EP_ISO;
     if (!control && find_ep(d, (uint8_t)(urb->ep | (urb->dir == UB_DIR_IN ? 0x80 : 0))) == NULL) {
         unlock();
         return -UB_LINUX_EPIPE;
     }
-    rec_t *r = calloc(1, sizeof(*r));
+    if (iso) {
+        // Bounded per endpoint and for the board, so a stream never grows
+        // without end while the device or the network falls behind.
+        epq_t *q = &d->q[qindex((uint8_t)(urb->ep | (urb->dir == UB_DIR_IN ? 0x80 : 0)))];
+        if (urb->num_iso <= 0 || q->nurbs >= ISO_QUEUE_MAX || iso_bytes + urb->length > ISO_BYTES_MAX) {
+            unlock();
+            return -UB_LINUX_ENOMEM;
+        }
+    }
+    // Isochronous records come and go a few hundred times a second: PSRAM.
+    rec_t *r = iso ? ub_list_calloc(1, sizeof(*r)) : calloc(1, sizeof(*r));
     if (r == NULL) {
         unlock();
         return -UB_LINUX_ENOMEM;
     }
     r->urb = urb;
+    r->start_frame = -1;
     urb->backend_priv = r;
     d->inflight++;
+    if (iso) {
+        for (int i = 0; i < urb->num_iso; i++) {
+            urb->iso[i].actual_length = 0;
+            urb->iso[i].status = -UB_LINUX_EXDEV; // until it is sent or received
+        }
+        iso_bytes += urb->length;
+        d->q[qindex((uint8_t)(urb->ep | (urb->dir == UB_DIR_IN ? 0x80 : 0)))].nurbs++;
+    }
     if (control) {
         const uint8_t *s = urb->setup;
         uint16_t value = (uint16_t)(s[2] | s[3] << 8);
@@ -742,11 +1137,19 @@ static int t_submit(ub_backend_t *b, void *h, ub_urb_t *urb)
             unlock();
             return 0;
         }
-        if (s[0] == 0x01 && s[1] == 11 && value != 0) { // SET_INTERFACE to another alternate setting
-            UB_LOGW("usb: alternate setting %u of interface %u not supported yet", value, s[4]);
-            finish(d, r, -UB_LINUX_EPIPE, 0);
-            unlock();
-            return 0;
+        if (s[0] == 0x01 && s[1] == 11) {
+            // SET_INTERFACE goes to the device; xfer_cb then closes the old
+            // setting's endpoints (set_alt). A setting with isochronous
+            // endpoints the board cannot serve now is refused here, before
+            // the device starts a stream: the using machine sees a stall.
+            char why[128];
+            if (!iso_alt_ok(d, s[4], (uint8_t)value, why, sizeof(why))) {
+                UB_LOGW("usb: %s: alternate setting %u of interface %u refused: %s", d->info.dev.busid, value, s[4],
+                        why);
+                finish(d, r, -UB_LINUX_EPIPE, 0);
+                unlock();
+                return 0;
+            }
         }
     }
     int qi = control ? 0 : qindex((uint8_t)(urb->ep | (urb->dir == UB_DIR_IN ? 0x80 : 0)));
@@ -795,14 +1198,27 @@ static void close_cb(void *arg)
     tdev_t *d = arg;
     lock();
     pump(d); // aborts and completes everything, as closing is set
-    if (!d->gone) {
-        for (int k = 0; k < d->neps; k++) {
-            epq_t *q = &d->q[qindex(d->eps[k].addr)];
-            if (q->opened && q->active == NULL) {
-                tuh_edpt_close(d->daddr, d->eps[k].addr);
-                q->opened = 0;
+    for (int qi = 1; qi < NQ; qi++) {
+        epq_t *q = &d->q[qi];
+        if (q->opened && q->active == NULL) {
+            if (!d->gone) {
+                tuh_edpt_close(d->daddr, d->eps[q->ep_i].addr);
             }
+            q_forget(d, qi);
         }
+    }
+    unlock();
+}
+
+// An endpoint t_close could not close (its transfer never ended): closed
+// now, unless a new session has the device. TinyUSB task.
+static void late_close_cb(void *arg)
+{
+    uintptr_t v = (uintptr_t)arg;
+    lock();
+    tdev_t *d = by_addr((uint8_t)(v >> 8));
+    if (d != NULL && !d->open) {
+        tuh_edpt_close(d->daddr, (uint8_t)v);
     }
     unlock();
 }
@@ -855,6 +1271,14 @@ static void t_close(ub_backend_t *b, void *h)
             finish(d, r, -UB_LINUX_ESHUTDOWN, 0);
         }
         q->tail = NULL;
+        if (qi != 0 && q->opened) {
+            if (!d->gone) {
+                // From the TinyUSB task: a held isochronous endpoint would
+                // keep its share of the hub's frame.
+                defer(late_close_cb, (void *)(uintptr_t)(d->daddr << 8 | d->eps[q->ep_i].addr));
+            }
+            q_forget(d, qi);
+        }
     }
     d->done = NULL;
     d->open = 0;

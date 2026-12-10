@@ -448,6 +448,59 @@ static void session_flow(int bytewise)
 static void test_session_whole(void) { session_flow(0); }
 static void test_session_bytewise(void) { session_flow(1); }
 
+// An isochronous URB for an endpoint not in the current setting (it can race
+// with SET_INTERFACE): its packet descriptors are read all the same, so the
+// stream stays in step, and the reply carries them back failed.
+static void iso_unknown_ep(int bytewise)
+{
+    sess_t x;
+    sess_open(&x);
+    uint8_t cmd[256];
+    ub_urb_header_t h;
+    // OUT, endpoint 5 (the fake device has none), 2 packets of 2 bytes.
+    submit_cmd(cmd, 1, x.devid, UB_DIR_OUT, 5, 4, NULL);
+    ub_urb_header_decode(cmd, 48, &h);
+    h.u.submit.number_of_packets = 2;
+    h.u.submit.transfer_flags = UB_URB_ISO_ASAP;
+    ub_urb_header_encode(cmd, 48, &h);
+    memcpy(cmd + 48, "abcd", 4);
+    ub_iso_desc_t d0 = {.offset = 0, .length = 2}, d1 = {.offset = 2, .length = 2};
+    ub_iso_desc_encode(cmd + 52, 16, &d0);
+    ub_iso_desc_encode(cmd + 68, 16, &d1);
+    // Then an ordinary GET_DESCRIPTOR, which must still parse.
+    const uint8_t gd[8] = {0x80, 6, 0, 1, 0, 0, 18, 0};
+    submit_cmd(cmd + 84, 2, x.devid, UB_DIR_IN, 0, 18, gd);
+    CHECK_EQ(feed(&x, cmd, 132, bytewise), UB_OK);
+    CHECK_EQ(ub_session_flush(x.s), UB_OK);
+    // RET_SUBMIT for the iso URB: header and two descriptors (OUT: no data).
+    CHECK(x.sink.len >= 48 + 32);
+    CHECK_EQ(ub_urb_header_decode(x.sink.buf, x.sink.len, &h), 48);
+    CHECK_EQ(h.seqnum, 1);
+    CHECK_EQ(h.u.ret_submit.status, -UB_LINUX_EPIPE);
+    CHECK_EQ(h.u.ret_submit.number_of_packets, 2);
+    CHECK_EQ(h.u.ret_submit.error_count, 2);
+    ub_iso_desc_t r1;
+    CHECK_EQ(ub_iso_desc_decode(x.sink.buf + 64, 16, &r1), 16);
+    CHECK_EQ(r1.offset, 2);
+    CHECK_EQ(r1.actual_length, 0);
+    CHECK_EQ(r1.status, -UB_LINUX_EPIPE);
+    memmove(x.sink.buf, x.sink.buf + 80, x.sink.len - 80);
+    x.sink.len -= 80;
+    uint8_t data[64];
+    size_t dl;
+    CHECK_EQ(pop_reply(&x.sink, &h, data, sizeof(data), &dl, 1), 0);
+    CHECK_EQ(h.seqnum, 2);
+    CHECK_EQ(dl, 18);
+    CHECK_EQ(x.sink.len, 0);
+    sess_close(&x);
+}
+
+static void test_session_iso_unknown_ep(void)
+{
+    iso_unknown_ep(0);
+    iso_unknown_ep(1);
+}
+
 static void test_session_malformed(void)
 {
     uint8_t cmd[64];
@@ -860,6 +913,7 @@ int main(int argc, char **argv)
     RUN(test_urb_headers);
     RUN(test_session_whole);
     RUN(test_session_bytewise);
+    RUN(test_session_iso_unknown_ep);
     RUN(test_session_malformed);
     RUN(test_session_limits);
     RUN(test_session_flow_control);

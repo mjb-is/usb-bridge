@@ -99,6 +99,7 @@ struct udev {
     rec_t *inflight;
     int ninflight;
     uint32_t flushing;    // bit per endpoint index being flushed
+    int iso_told;         // the isochronous refusal was logged in this session
 };
 
 typedef struct uh {
@@ -740,6 +741,7 @@ static int uh_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_co
     }
     d->open = 1; // reserved while claiming
     d->closing = 0;
+    d->iso_told = 0;
     usb_device_handle_t dev = d->dev;
     unlock(u);
     // Every endpoint of a claimed interface takes one of the 8 host channels
@@ -978,9 +980,21 @@ static int uh_submit(ub_backend_t *b, void *h, ub_urb_t *urb)
         unlock(u);
         return -UB_LINUX_EPIPE;
     }
-    if (urb->type == UB_EP_ISO || (!control && !ep_claimed(d, e))) {
+    if (urb->type == UB_EP_ISO) {
+        // Isochronous (audio, video): only the ESP32-P4's TinyUSB backend
+        // (USB speed Mixed) carries it. Said once per session, not per URB.
+        if (!d->iso_told) {
+            d->iso_told = 1;
+            UB_LOGW("usb: %s: isochronous transfers (audio, video) are refused with this USB backend; the "
+                    "ESP32-P4 with USB speed Mixed carries them",
+                    d->info.dev.busid);
+        }
         unlock(u);
-        return -UB_LINUX_EINVAL; // isochronous: not supported yet
+        return -UB_LINUX_EINVAL;
+    }
+    if (!control && !ep_claimed(d, e)) {
+        unlock(u);
+        return -UB_LINUX_EINVAL;
     }
     if (control) {
         const uint8_t *s = urb->setup;
@@ -1019,7 +1033,9 @@ static int uh_submit(ub_backend_t *b, void *h, ub_urb_t *urb)
                     continue;
                 }
                 if (value != d->alt[i]) {
-                    UB_LOGW("usb: alternate setting %u of interface %u not supported yet", value, index);
+                    UB_LOGW("usb: alternate setting %u of interface %u refused: this USB backend keeps setting 0 "
+                            "(audio and video need the ESP32-P4 with USB speed Mixed)",
+                            value, index);
                     complete_now(d, urb, -UB_LINUX_EPIPE, 0);
                     unlock(u);
                     return 0;

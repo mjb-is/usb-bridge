@@ -64,12 +64,15 @@ extern "C" {
 // numbers, not the C library's: newlib differs (EOVERFLOW is 139 there).
 #define UB_LINUX_ENOENT 2
 #define UB_LINUX_ENOMEM 12
+#define UB_LINUX_EXDEV 18      // an isochronous packet that was not sent or received in its frame
 #define UB_LINUX_ENODEV 19
 #define UB_LINUX_EINVAL 22
+#define UB_LINUX_ENOSPC 28     // no room for the endpoint's bandwidth
 #define UB_LINUX_EPIPE 32
 #define UB_LINUX_ETIME 62
 #define UB_LINUX_EPROTO 71
 #define UB_LINUX_EOVERFLOW 75
+#define UB_LINUX_EMSGSIZE 90
 #define UB_LINUX_ECONNRESET 104
 #define UB_LINUX_ESHUTDOWN 108
 #define UB_LINUX_EREMOTEIO 121

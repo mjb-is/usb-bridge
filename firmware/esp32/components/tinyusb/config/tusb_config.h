@@ -42,6 +42,11 @@
 // backend itself keeps at most one control transfer in TinyUSB's hands.
 #define CFG_TUH_CONTROL_PENDING_QUEUE_SZ 8
 
+// Events for the TinyUSB task (transfer completions, our deferred calls).
+// Each isochronous packet is one completion, up to 1000 a second per
+// stream: twice the default 16, so a burst never makes a caller wait.
+#define CFG_TUH_TASK_QUEUE_SZ 32
+
 #define CFG_TUH_CDC 0
 #define CFG_TUH_HID 0
 #define CFG_TUH_MSC 0

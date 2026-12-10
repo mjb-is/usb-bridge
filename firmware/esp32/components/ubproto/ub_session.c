@@ -159,7 +159,9 @@ static int send_ret_unlink(ub_session_t *s, uint32_t seqnum, int32_t status)
 
 static int send_ret_submit(ub_session_t *s, ub_urb_t *u)
 {
-    int iso = u->type == UB_EP_ISO;
+    // Packet descriptors go back whenever they came (also for an iso URB
+    // failed here because its endpoint is not in the current setting).
+    int iso = u->num_iso > 0;
     int32_t actual = u->actual_length;
     if (actual < 0) {
         actual = 0;
@@ -278,6 +280,11 @@ static void fail_urb(ub_session_t *s, ub_urb_t *u, int32_t status)
 {
     u->status = status;
     u->actual_length = 0;
+    for (int i = 0; i < u->num_iso; i++) {
+        u->iso[i].actual_length = 0;
+        u->iso[i].status = status;
+    }
+    u->error_count = u->num_iso;
     ub_session_complete(s, u);
 }
 
@@ -376,8 +383,18 @@ static int begin_command(ub_session_t *s)
         if (np <= 0 || np > UB_MAX_ISO_PACKETS) {
             return UB_ERR_RANGE;
         }
+    } else if (type < 0 && h.ep != 0 && h.u.submit.number_of_packets > 0 &&
+               h.u.submit.number_of_packets <= UB_MAX_ISO_PACKETS) {
+        // An isochronous URB for an endpoint not in the current alternate
+        // setting (it races with SET_INTERFACE): its packet descriptors
+        // follow on the wire all the same, so read them, then fail it.
+        np = h.u.submit.number_of_packets;
     }
-    ub_urb_t *u = calloc(1, sizeof(*u));
+    // Isochronous URBs (audio) come many times a second and stay queued: in
+    // PSRAM, whatever their size (on the P4 malloc keeps up to 16 KB in
+    // internal RAM, which the network needs).
+    void *(*alloc)(size_t, size_t) = np > 0 ? ub_list_calloc : calloc;
+    ub_urb_t *u = alloc(1, sizeof(*u));
     if (u == NULL) {
         return UB_ERR_NOMEM;
     }
@@ -391,14 +408,14 @@ static int begin_command(ub_session_t *s)
     u->interval = h.u.submit.interval;
     memcpy(u->setup, h.u.submit.setup, 8);
     if (len > 0) {
-        u->buf = malloc((size_t)len);
+        u->buf = np > 0 ? ub_list_calloc(1, (size_t)len) : malloc((size_t)len);
         if (u->buf == NULL) {
             urb_free(u);
             return UB_ERR_NOMEM;
         }
     }
     if (np > 0) {
-        u->iso = calloc((size_t)np, sizeof(ub_iso_desc_t));
+        u->iso = ub_list_calloc((size_t)np, sizeof(ub_iso_desc_t));
         if (u->iso == NULL) {
             urb_free(u);
             return UB_ERR_NOMEM;
