@@ -82,6 +82,11 @@ bad = 0
 for i in range(reopens):
     s = open_port()
     p, _ = request(s, 0x21, 0x01, 0x61, 0x01, 3.0)
+    if p is None:
+        # The dongle resets when the port is opened or closed on some systems
+        # (Windows with the CP210x driver does this even with no usb-bridge in
+        # the way), and a ping sent while it restarts is lost: ask again.
+        p, _ = request(s, 0x21, 0x01, 0x61, 0x01, 3.0)
     s.close()
     if p is None:
         bad += 1

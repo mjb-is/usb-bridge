@@ -145,10 +145,43 @@ Serial mode on a Linux node (`test/lab/serial-live.sh`, Debian 13, three daemons
 | a shares in serial mode, b and c attach, pyserial over `rfc2217://` and `socket://` | CDC ACM gadget (dummy_hcd + g_serial) | 21/21 checks: every byte value both ways, 256 KiB each way and both at once (24 MiB/s to the device, 52 MiB/s back over a socket), 9600 7E2, 57600 8O1 and mark parity seen on the adapter, DTR and RTS on the wire (usbmon), modem lines match the adapter, takeover by the same node, another node refused then served, unplug (client told at once) and replug (attached again), `--usbip` binds usbip-host and `--serial` gives the device back to cdc_acm |
 | the same through a second daemon sharing the Sonoff ZBDongle-P (CP210x) the ESP32-P4 shared over USB/IP | real Sonoff ZBDongle-P | `rfc2217://`: Z-Stack SYS_VERSION 2.7.1, 50 of 50 SYS_PING (median 6.1 ms), 10 of 10 reopens; `socket://`: 50 of 50, 5 of 5 (`test/lab/zstack-url.py`) |
 
-Windows: the serial port code, the registry lookup and the share logic are
-cross compiled and unit tested; not yet run on a Windows machine.
+Serial mode on a Windows node (09/12/2026, Windows Server 2022 VM, usbipd-win 5.3.0,
+Silicon Labs CP210x driver 11.5.0.417 from the Microsoft Update Catalog). The
+real Sonoff ZBDongle-P sits on the ESP32-P4, reaches a Debian VM over USB/IP,
+and from there reaches the Windows VM through QEMU `usb-redir` (`usbredirect`
+on the Debian side), so Windows sees a real CP210x on a virtual xHCI controller
+and loads its real driver (COM3); this is not a direct pass through, and it adds
+about 30 ms to every round trip. The Windows node shared it with `--serial`; two
+Linux nodes (b and c) attached it. The echo device is Z-Stack's own MT
+UTIL_LOOPBACK (`test/lab/zstack-loopback.py`), since the dongle cannot be wired
+to loop back.
+
+| What | Result |
+|---|---|
+| Z-Stack SYS_VERSION and SYS_PING (`zstack-url.py`) | `rfc2217://` 50 of 50 (median 31.7 ms), 10 of 10 reopens; `socket://` 50 of 50, 5 of 5 |
+| every byte value, there and back, over `rfc2217://` and `socket://` | unchanged (1175 bytes in 8 frames each) |
+| 400 frames of 249 random bytes both ways over `rfc2217://` | all identical (97 KiB each way; the dongle answers a loopback request in 400 ms, so this says nothing about speed) |
+| baud rate 9600 and 57600 set over RFC 2217 | the dongle stops answering (115200 only), and answers again at 115200 |
+| DTR and RTS | DTR off with RTS on holds the dongle in reset (no answer), both off runs it; the reset indication arrives |
+| takeover by the same node, another node refused, then served | pass |
+| unplug and replug the adapter (QEMU redirect removed and added) | the client is closed within seconds, a new connection while it is gone closes at once, the share and the client's attachment come back by themselves |
+| `--usbip` then `--serial` again | usbipd-win binds then releases the device, the COM port is back, a USB/IP import turns into a serial port by itself |
+
+Found and fixed: `share --serial` was refused for a device that usbipd-win held
+for USB/IP, because Windows gives no device class and the COM port is not
+there while the device is bound. A remembered COM port now counts as an adapter.
+
+Also seen: on Windows the CP210x driver resets a Sonoff ZBDongle-P every time
+its port is opened, with or without usb-bridge (a plain .NET SerialPort does it
+too), so a request sent in the first moments after an open can be lost; clients
+that ask again after a second or two are not affected.
+
+Not run: Windows service mode with a serial share, a CH340 or FTDI adapter on
+Windows, a composite CDC ACM device on Windows (the registry rule is unit tested
+only), a direct pass through of a physical adapter, Windows 10 or 11 as the
+node.
 
 Test scripts: `ub.sh` (isolated test node as a transient systemd unit),
-`serial-live.sh`, `serial-live.py`, `zstack-url.py`,
+`serial-live.sh`, `serial-live.py`, `zstack-url.py`, `zstack-loopback.py`,
 `disk-integrity.sh`, `serial-echo.py`, `zstack-ping.py`, `link-drop.sh`,
 `stock-usbipd.sh` (control experiment), `vfat-hash.sh`, `check-modules.sh`.
