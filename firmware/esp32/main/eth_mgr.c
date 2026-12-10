@@ -300,6 +300,15 @@ void eth_tx_counts(uint32_t *waits, uint32_t *drops)
 }
 #endif
 
+// Before a restart: stop the driver, so its receive DMA writes nothing more
+// into memory the next firmware will use (shutdown handler, main.c).
+void eth_stop_for_restart(void)
+{
+    if (eth_h != NULL) {
+        esp_eth_stop(eth_h);
+    }
+}
+
 // Frees what the driver start left (the SPI bus on the S3).
 static void free_bus(void)
 {

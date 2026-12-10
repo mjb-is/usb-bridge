@@ -313,27 +313,35 @@ figures. What to expect:
 * With the board otherwise quiet, under 0.1% of packets are missed. Each
   missed packet is reported as missed to the using machine (a 1 ms gap in
   the sound), never as a failed transfer.
-* Linux keeps only about 18 ms of audio in flight to the device, so the
-  network round trip must stay well under that. On the test LAN the board
-  loses about 1 in 3000 incoming frames while a stream runs; Linux resends
-  them, but a resend at the end of a burst waits its minimum timeout of 200
-  ms, which is heard as a gap. On the using machine, a shorter minimum for
-  the board's address helps a lot (largest gaps 40 ms instead of 200 ms):
-  `ip route add BOARD_IP/32 dev ETH rto_min 20ms` (as root; not kept
-  across restarts). The usb-bridge Linux node now does this itself when it
-  attaches a device from a board: with the socket option `TCP_RTO_MIN_US` on
-  kernel 6.15 and later, otherwise with that same host route, added while the
-  device is attached and removed afterwards. It is on by default; see
-  `rto_min_ms` and `--rto-min` in docs/manual/configuration.md. Nothing is
-  needed by hand on a node running this version.
-* A gap longer than about half a second makes ALSA give up on the stream
-  (aplay: "Input/output error"); programs with a larger buffer ride it
-  out. Heavy traffic on other devices makes this likely: with a USB drive
-  being read at 1.8 MB/s next to it, playback ran 15% slow (packets late)
-  and in a 30 minute soak with a drive, a Zigbee stick and a receiver in
-  use, capture ran the whole 30 minutes but playback stopped after 5 to 9
-  minutes. Use audio on its own, or with light devices (a Zigbee stick and
-  HID receivers made no difference in a 60 second test).
+* Linux keeps only about 18 ms of audio in flight to the device, so a
+  network resend that waits Linux's minimum timeout of 200 ms is heard as
+  a gap, and a gap over about half a second makes ALSA give up on the
+  stream (aplay: "Input/output error"). Two things keep resends rare and
+  short. The board's Ethernet has 20 transmit buffers (the default 10 hold
+  3 full frames: a stream's many small replies filled them and ACKs were
+  lost) and waits up to 10 ms for room rather than dropping a frame. And the
+  usb-bridge Linux node shortens the minimum resend timeout for its
+  connections to boards to 20 ms: with the socket option `TCP_RTO_MIN_US`
+  on kernel 6.15 and later, otherwise with a host route to the board
+  (`rto_min lock 20ms`, routing protocol 201) added while a device is
+  attached and removed afterwards. It is on by default; see `rto_min_ms`
+  and `--rto-min` in docs/manual/configuration.md. On another machine,
+  `ip route add BOARD_IP/32 dev ETH rto_min lock 20ms` (as root) does the
+  same by hand.
+* While audio streams, replies on its session go out at most every 3 ms
+  (several URBs per TLS record), which took the session's CPU from 86% to
+  about 65% of a core.
+* A drive next to the stream: while any isochronous stream runs, bulk
+  transfers (drives, network adapters) are limited by a control loop that
+  backs off when audio packets come late or the network is short of room,
+  and recovers slowly when all is clean (CONFIG_UB_USB_BULK_THROTTLE, on
+  by default; the log shows the limit every 10 s). Without audio bulk runs
+  at full speed. Measured with a SATA drive read continuously next to the
+  Savi playing and recording: 30 minutes of playback in 30 min 10 s (0.6%
+  slow), no aplay error, largest gap 84 ms; the drive got about 90 KB/s
+  meanwhile (1.8 to 1.9 MB/s without audio). Without the throttle the same
+  playback ran 10 to 15% slow and stopped after a few minutes. A Zigbee
+  stick and HID receivers next to the stream made no difference.
 * Limits: at most 4 isochronous endpoints on the board at once (a headset
   uses 2), no high bandwidth endpoints (more than one packet per
   microframe), no high speed endpoints polled more often than every 1 ms

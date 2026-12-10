@@ -414,10 +414,10 @@ static char coproc_ver[16];
 // CPU only). Left running, its receive DMA keeps writing frames and
 // descriptors into the old firmware's buffers, which the new firmware has
 // given to its heap: about one start in 25 then failed with a corrupt heap
-// ("block must be free"), and a firmware update could roll back. So the MAC
-// is reset before every restart and again first thing at every start (a
-// restart after a crash runs no shutdown handlers). Ethernet sets it up again
-// when it starts.
+// ("block must be free"), and a firmware update could roll back. So the
+// driver is stopped before every restart (app_main) and the MAC is reset
+// first thing at every start (a restart after a crash runs no shutdown
+// handlers). Ethernet sets it up again when it starts.
 #include "esp_private/periph_ctrl.h"
 #include "esp_private/startup_internal.h"
 #include "hal/emac_ll.h"
@@ -662,7 +662,12 @@ void app_main(void)
     xTaskCreate(net_diag_task, "netdiag", 4096, NULL, 3, NULL);
 #endif
 #if CONFIG_ETH_USE_ESP32_EMAC
-    esp_register_shutdown_handler(emac_quiet);
+    // Before a restart the driver is stopped (its DMA stops), not the MAC
+    // reset: the EMAC's receive task can still be running on the other core,
+    // and a reset under it was a store fault (seen once in 22 updates, and
+    // the "crash" reset reasons after some updates). The reset at the start
+    // (above) still covers a restart after a crash.
+    esp_register_shutdown_handler(eth_stop_for_restart);
 #endif
 #if CONFIG_UB_HEAP_BOOT_TRACE
     xTaskCreate(heap_trace_task, "heaptrace", 3072, NULL, 20, NULL);

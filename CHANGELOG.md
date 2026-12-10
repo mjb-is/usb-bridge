@@ -60,8 +60,21 @@ All notable changes are recorded here. The format follows
   stream); gaps under network resends and heavy traffic on other devices,
   see the firmware README. The ESP32-S3 and the P4 at Full or High speed
   still refuse isochronous transfers, now with a log line.
+- ESP32-P4: while USB audio streams, bulk transfers (a drive next to it) are
+  limited by a control loop (halve on late audio packets or a dropped network
+  send, plus 5% each 100 ms when clean, at least 64 KB/s), so the audio stays
+  on time; without audio bulk runs at full speed. `CONFIG_UB_USB_BULK_THROTTLE`
+  turns it off. Measured: 30 minutes of playback next to a drive being read,
+  0.6% slow and no stop (the drive got about 90 KB/s meanwhile); before, 10 to
+  15% slow and stopped after a few minutes.
+- ESP32 firmware: test only `CONFIG_UB_NET_DIAG` logs the Ethernet DMA's
+  missed frame counters, lwIP's drop counters (with LWIP_STATS), the waiting
+  sends and, with FreeRTOS run time stats, the CPU per task every 10 s.
 
 ### Changed
+- ESP32 firmware: while isochronous URBs (audio) are pending on a session, its
+  replies go out at most every 3 ms, several to a TLS record: the audio
+  session's CPU fell from 86% to about 65% of a core on the P4.
 - ESP32-P4: a hub port whose device was not set up for lack of room (too many
   devices or hubs, or a too long configuration descriptor) is switched on
   again by itself every 5 minutes (`CONFIG_UB_USB_AUTO_RETRY_S`, 300 s), so
@@ -77,6 +90,19 @@ All notable changes are recorded here. The format follows
   refused with that reason.
 
 ### Fixed
+- ESP32-P4: Ethernet frames (ACKs, ping replies) were lost when the transmit
+  ring (10 buffers of 512 bytes, 3 full frames) was full, as it often was with
+  a USB audio stream's many small replies; the peer then waited 200 ms to
+  resend, a gap in the sound. Now 20 buffers, and a send waits up to 10 ms
+  for room. With a stream and a 500 per second ping flood: no resend, no ping
+  lost (before: about 30 resends a minute).
+- ESP32-P4: a good firmware update could roll back when the cable link
+  dropped right after the restart (it came up and fell 1 s later) while
+  Wi-Fi carried on: the new image confirms itself also on its own health
+  (after a minute, USB up and a network address for 30 s), goes back only
+  after 5 minutes without that, and the PHY is reset again every minute while
+  there is no link. The log now shows the PHY's registers when the link
+  drops.
 - ESP32 firmware: an isochronous URB for an endpoint not in the current
   alternate setting left its packet descriptors unread and the USB/IP stream
   out of step; they are read and the URB fails with -EPIPE.
