@@ -74,6 +74,17 @@ All notable changes are recorded here. The format follows
   sends and, with FreeRTOS run time stats, the CPU per task every 10 s.
 
 ### Changed
+- ESP32 firmware: a new board is called `usb-bridge` and answers as
+  `usb-bridge.local` (before: `esp-xxxxxx` and `usb-bridge-xxxxxx.local`, with
+  digits from the MAC that nobody could know). If another device on the
+  network has that name, mDNS answers as `usb-bridge-2.local` (then `-3`, and
+  so on). The first login asks for a name of the board's own together with
+  the new page password (`FirstSetup`); pairing is refused until both are
+  done. Saving a name (also Settings, Device name, `SetName`) looks for
+  usb-bridge boards and the host name on the network first and refuses one
+  another device has, offering a free one. The mDNS host name follows the
+  name. Boards set up before keep `esp-xxxxxx` and `usb-bridge-xxxxxx.local`
+  until renamed.
 - ESP32 firmware: while isochronous URBs (audio) are pending on a session, its
   replies go out at most every 3 ms, several to a TLS record: the audio
   session's CPU fell from 86% to about 65% of a core on the P4.
@@ -109,6 +120,32 @@ All notable changes are recorded here. The format follows
   full transmit ring is waited out in short spins before whole ticks. Audio
   packets missed next to a drive read: 0.5% before, 0.27% after (0.08% with
   audio alone).
+- ESP32 firmware (ESP-IDF backend, the S3): a crash in the network stack
+  (assert in `prvNotifyQueueSetContainer`, from lwIP closing a connection)
+  after a few sessions with a device that had stopped answering. A session's
+  end reported every request still out, including ones an earlier session
+  had already given up on, whose memory had been freed and reused since (here
+  by the next session's network semaphore). Requests from earlier sessions
+  are now left alone, and a session's end no longer waits 3 s for them.
+- ESP32 firmware (ESP-IDF backend): a USB stick detached while the using
+  machine still had a command out (a read under way, or the regular "is a
+  disk in" check) stayed in that command, and the next session's first
+  command never got through: no disk until it was unplugged. The using
+  machine's port reset never reaches the board, so the board now switches
+  its USB port off and on (a real bus reset) when a session ends with a
+  storage command cut short or with requests never answered, and when a
+  device does not answer at all at the start of a session (the session then
+  goes on with the fresh device). Only while no other device is in use, at
+  most 3 times in a row. A command counts as cut short from its Bulk-Only
+  command block until its status has been read, so a detach between a
+  command's stages is caught too. Each session's start and end are logged in
+  one line each. Tested on the S3 with an Alcor stick: 6 of 6 rounds, and 4
+  of 4 whole reads after a read cut short on purpose (before: no disk from
+  the third round on, and two crashes).
+- ESP32 firmware (ESP-IDF backend): data toggles set back at the start of a
+  session and when a stall is cleared, with esp-usb 1.6.1's
+  `usb_host_endpoint_reset_data_toggle` (ESP-IDF 5.5 could not), so the
+  first transfer after an earlier session or a cleared stall is not lost.
 - ESP32-P4: Ethernet frames (ACKs, ping replies) were lost when the transmit
   ring (10 buffers of 512 bytes, 3 full frames) was full, as it often was with
   a USB audio stream's many small replies; the peer then waited 200 ms to

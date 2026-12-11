@@ -69,10 +69,12 @@ Why, on the ESP32-S3:
   other devices, so a card reader sits on the dock's USB 3 lanes only. The
   P4 has USB 2 only, so a USB 3 only card reader is never seen.)
 * 5 V out. The native USB port must supply 5 V to the device. On the
-  GoouuuTech ESP32-S3 N16R8 board that means bridging the IN-OUT pads; on
-  other boards use a powered OTG arrangement (an OTG Y cable or a powered
-  hub that feeds the device). Without it a hub's light blinks and nothing
-  is seen.
+  GoouuuTech ESP32-S3 N16R8 board that means bridging the USB-OTG pads on
+  the underside (the IN-OUT pads only bypass the diode on the 5 V input
+  pin, and do not feed the port); on other boards use a powered OTG
+  arrangement (an OTG Y cable or a powered hub that feeds the device).
+  Without it a hub's light blinks and nothing is seen. With USB-OTG bridged
+  the board's 5 V points are joined: power it from one place only.
 
 | Suits (both boards) | Does not work, or barely on the S3 (the P4 does better, see its section) |
 |---|---|
@@ -80,6 +82,22 @@ Why, on the ESP32-S3:
 | Zigbee coordinator sticks (tested on the P4) | USB drives, card readers, SSDs (a USB 2 drive works on the P4) |
 | 433/868 MHz radio sticks, Thread and Matter sticks, Z-Wave sticks (expected to work, not tested on either board); Bluetooth dongles (tested on the P4, expected on the S3) | Webcams and capture cards (isochronous; the P4 in Mixed carries a full speed headset, with limits) |
 | S3: one simple hub with 2 or 3 of the above. P4: hubs and docks | HDMI and display adapters; S3: USB-C docks |
+
+### A device that stops answering (ESP-IDF backend: the S3, and the P4 at full or high speed)
+
+The using machine's own port reset never reaches the board over USB/IP, so
+a device keeps whatever state the last session left it in. A USB stick
+detached while the using machine still had a command out (a read under
+way, or the regular "is a disk in" check) stays in that command, and the
+next session's first command never gets through: no disk appears. So when
+a session ends with a storage command cut short, or with requests the
+device never answered, the board switches its USB port off and on and the
+device is set up afresh, with a real bus reset (log: "restarting the USB
+port so it is set up afresh"). The same happens when a device does not
+answer at all at the start of a session; the session then goes on with the
+fresh device. Every device on the port goes and comes back, so it is only
+done while no other device is in use, and at most 3 times in a row; else
+the log says to unplug the device and plug it in again.
 
 ## Suitable boards
 
@@ -682,12 +700,16 @@ the link through one (see Throughput).
    (Scan), enter its password and optionally a name for the device. Save:
    the device restarts and joins the network. Routers list it under its
    name.
-4. Open `https://ITS-ADDRESS/` from the home network (plain `http://` is
-   sent on to HTTPS) and accept the browser's warning about the
-   self-signed certificate (see [HTTPS](#https)). Log in. An amber banner
-   asks for a new page password while `admin` is in use: change it under
-   Settings (8 characters or more). Pairing is refused until then. Then
-   pair (Pairing tab):
+4. Open `https://ITS-ADDRESS/` (or `https://usb-bridge.local/`, see
+   [Finding the board](#finding-the-board-mdns)) from the home network
+   (plain `http://` is sent on to HTTPS) and accept the browser's warning
+   about the self-signed certificate (see [HTTPS](#https)). Log in. Status
+   then asks for a name for the device and a new page password (8
+   characters or more; `admin` cannot stay), in one form. The name is
+   offered already filled in (`usb-bridge`, or `usb-bridge-2` when another
+   device on the network has that), and is refused while another device on
+   the network uses it. Pairing is refused until both are done. Then pair
+   (Pairing tab):
    * **This device connects to the node** (works whenever the node is
      reachable from the ESP): run `usbbridge pair-code` on the node, enter
      the node's address and the code on the page.
@@ -823,8 +845,8 @@ is no second key to store. It is made once, when the device first has an
 address on the network, and kept in NVS: restarts, address changes and
 firmware updates keep the same certificate and fingerprint, so a browser
 that accepted it once does not warn again. Only a new device name or
-erased NVS makes a new one. The certificate names the device (`NAME`,
-`NAME.local` and `usb-bridge-xxxxxx.local`) and the addresses known when it
+erased NVS makes a new one. The certificate names the device (`NAME` and
+its mDNS host name, `NAME.local`) and the addresses known when it
 was made (on the home network, and `192.168.4.1` on the setup network) and
 is valid for server use only. Browsers warn once, because no authority
 signed it; the Status tab shows the certificate's SHA-256 so it can be
@@ -877,14 +899,33 @@ first setup.
 
 ## Finding the board (mDNS)
 
-The board answers as `usb-bridge-xxxxxx.local` (the last six hex digits of
-its Wi-Fi MAC, lower case) and advertises two services: `_usb-bridge._tcp`
-on port 3241 (its listener; TXT `name`, `fp` the key fingerprint,
-`role=share`, `ver`, `web=https`) and `_https._tcp` on 443 (its page). So
-`https://usb-bridge-xxxxxx.local/` opens the page from a phone or PC that
-resolves `.local` names, and `usbbridge discover` on a node lists the
-board with the address to pair with. The certificate names this host
-name too.
+The board answers as `NAME.local`, its name with any `.` or `_` made a
+`-`, and advertises two services: `_usb-bridge._tcp` on port 3241 (its
+listener; TXT `name`, `fp` the key fingerprint, `role=share`, `ver`,
+`web=https`) and `_https._tcp` on 443 (its page). So `https://NAME.local/`
+opens the page from a phone or PC that resolves `.local` names, and
+`usbbridge discover` on a node lists the board with the address to pair
+with. The certificate names this host name too.
+
+A new board is called `usb-bridge`, so the first one is at
+`https://usb-bridge.local/` without knowing anything about it. If another
+device on the network already answers to that name, the board answers as
+`usb-bridge-2.local` instead (then `-3`, and so on: mDNS asks before it
+takes a name). The first login asks for a name of the board's own (see
+[Setting up a board](#setting-up-a-board)), offered filled in with the name
+it answers to now. Saving looks for usb-bridge boards and for that host
+name on the network (about 3 seconds) and refuses a name another device
+has, with a free one to use instead; the board then restarts under the
+new name. Renaming later (Settings, Device name, or `SetName(name)`) does
+the same check. API: `FirstSetup(name, newPassword)`; GetOverview gives
+`esp.mdnsNow` (the name answered to now) and, logged in,
+`esp.nameChosen`. Checking only covers devices that are on when the name
+is saved; one that comes later with the same name is answered with `-2`
+by whichever starts second.
+
+Boards set up before this (no name of their own stored) keep the names
+they had, `esp-xxxxxx` and `usb-bridge-xxxxxx.local` (last six hex digits
+of the MAC), until they are renamed.
 
 ## Light and button
 

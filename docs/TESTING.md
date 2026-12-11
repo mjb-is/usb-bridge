@@ -125,6 +125,10 @@ Unit and in-process tests cover:
 | same, the drop after a start (again) | 6 more restarts with the Savi streaming and the card reader attached mid stream, current build | 0 of 6 drops (2 of 18 in all). After most restarts the cable link dropped, so the headset was attached 70 to 240 s after the start, later than in the first tries; both earlier drops came about 53 s after the start, near the PHY reset the Ethernet manager does after 40 s without a link (a link to it is a guess, not shown) |
 | same, regression after the round (final build) | Sonoff, MOSART receiver, SATA DOM, card reader, CP700 | with the Savi streaming: 1,500 of 1,500 Sonoff pings (median 7.4 ms), MOSART fine, 30 s of playback in 30.3 to 30.5 s; DOM alone 3 identical reads at 1.6 to 1.7 MB/s; card reader listed with no medium, no reset; CP700 5 s of playback in 5.15 s |
 | same, limits and other backends | an S3 build | compiles; the ESP-IDF backend refuses isochronous URBs and other alternate settings with a log line (not run on an S3) |
+| ESP32-S3 (GoouuuTech N16R8 style, USB-OTG pads bridged, Wi-Fi), USB stick in its own USB port, 11 December 2026 | Alcor 058f:6387 16 GB stick, full speed; rounds of attach, read 16 MiB direct, md5, detach, from the Debian 13 node; board console on its COM port | before: on two boards, rounds 1 and 2 good, then no disk in every later round (the board's console: from round 3 the stick did not even answer CLEAR_FEATURE on its control endpoint), and twice the board crashed after the third such round (assert `prvNotifyQueueSetContainer`, lwIP closing a connection). usbmon showed why the stick stopped: each bad round followed a session detached while Linux still had a command out (a 112 KiB READ under way; a TEST UNIT READY sent), and nothing ever resets the stick (the node's port reset never reaches the board). The crash: a session's end reported requests an earlier session had already given up on, writing into freed memory |
+| same, with the fixes | same stick, 6 rounds; then 4 pairs of a read cut short on purpose (detach 10 s into it) followed by a whole read | 6 of 6 rounds good, identical data (two of them ended with a storage command cut short: port restarted at the end, "set up afresh", next round good); no crash. Cut short pairs: 4 of 4 whole reads good (disk in 2 to 4 s, identical data, no reset or error in the node's log), every cut session logged "a storage command was cut short" and restarted the port. An earlier build that only looked for transfers still out at the end missed a cut between a command's stages (nothing out, the drive still in the command): 1 of 2 whole reads found no disk, so the board now follows the Bulk-Only command and its status |
+| same, the ESP32-P4 (TinyUSB backend, Mixed) for comparison | SATA DOM 174c:225c, 3 pairs, detach 3 s into a 16 MiB read | 3 of 3 whole reads good; Linux reset the drive once each time and the reset reached it: no change needed there |
+| ESP32-S3 board names (11 December) | second S3 board with the page password still admin; the node machine answering mDNS for `usb-bridge.local` (a test responder) | the board, unnamed, came up as `usb-bridge` and answered as `usb-bridge-2.local`; pairing code refused (password); `FirstSetup` with the name of the other S3 board refused ("already used by usb-bridge node esp-8966bc at 192.168.0.85 ... esp-8966bc-2 is free"); with `usb-bridge` refused ("a device at 192.168.0.187 (usb-bridge.local) ... usb-bridge-2 is free"); with a free name: restart, name and `NAME.local` in use, password set, pairing code given, still connected to its node. The first S3 board (set up before, no name stored) kept `esp-8966bc` and `usb-bridge-8966bc.local` |
 
 ### ESP32-P4 hub stress setup
 
@@ -156,9 +160,10 @@ this setup: TinyUSB stopping all setup when a hub or address limit was hit
 the VIA 2109:2817 hub, our device table leak, the 8 device list cap, the 5
 session limit, and internal RAM per attached device.
 
-Not yet tested on hardware: the ESP32-S3 with real USB sticks (the ESP32-P4
-rows above cover real Zigbee, Bluetooth and storage; 433 MHz and Z-Wave are
-untested on either), the ESP32-S3 wired network with a real W5500 module,
+Not yet tested on hardware: the ESP32-S3 with radio sticks (USB storage on
+the S3 is in the rows above; the ESP32-P4 rows cover real Zigbee, Bluetooth
+and storage; 433 MHz and Z-Wave are untested on either), the ESP32-S3 wired
+network with a real W5500 module,
 Windows on ARM64, audio devices other than the Poly Savi 8200 (isochronous
 rows above; no webcam or high speed audio device was at hand), USB network
 adapters with a cable, and the Home Assistant app with a real Zigbee coordinator in
