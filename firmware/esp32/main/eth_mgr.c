@@ -29,6 +29,7 @@
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 #if !CONFIG_IDF_TARGET_ESP32P4
@@ -320,26 +321,33 @@ typedef struct {
     const eth_esp32_emac_config_t *ec;
     const eth_mac_config_t *mc;
     esp_eth_mac_t *mac;
-    TaskHandle_t caller;
+    SemaphoreHandle_t done;
 } mac_new_job_t;
 
 static void mac_new_task(void *arg)
 {
     mac_new_job_t *j = arg;
     j->mac = esp_eth_mac_new_esp32(j->ec, j->mc);
-    xTaskNotifyGive(j->caller);
+    xSemaphoreGive(j->done);
     vTaskDelete(NULL);
 }
 
 static esp_eth_mac_t *mac_new_on_core1(const eth_esp32_emac_config_t *ec, eth_mac_config_t *mc)
 {
+    // A semaphore of its own (not a task notification, which something else
+    // could have left pending): j lives on this stack until the task is done.
+    mac_new_job_t j = {.ec = ec, .mc = mc, .done = xSemaphoreCreateBinary()};
     mc->flags |= ETH_MAC_FLAG_PIN_TO_CORE;
-    mac_new_job_t j = {.ec = ec, .mc = mc, .caller = xTaskGetCurrentTaskHandle()};
-    if (xTaskCreatePinnedToCore(mac_new_task, "emac_new", 4096, &j, uxTaskPriorityGet(NULL), NULL, 1) != pdPASS) {
+    if (j.done == NULL ||
+        xTaskCreatePinnedToCore(mac_new_task, "emac_new", 4096, &j, uxTaskPriorityGet(NULL), NULL, 1) != pdPASS) {
+        if (j.done != NULL) {
+            vSemaphoreDelete(j.done);
+        }
         mc->flags &= ~ETH_MAC_FLAG_PIN_TO_CORE;
         return esp_eth_mac_new_esp32(ec, mc); // here, then
     }
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    xSemaphoreTake(j.done, portMAX_DELAY);
+    vSemaphoreDelete(j.done);
     return j.mac;
 }
 #endif

@@ -327,7 +327,14 @@ figures. What to expect:
   attached and removed afterwards. It is on by default; see `rto_min_ms`
   and `--rto-min` in docs/manual/configuration.md. On another machine,
   `ip route add BOARD_IP/32 dev ETH rto_min lock 20ms` (as root) does the
-  same by hand.
+  same by hand. The board sends its delayed ACKs within 50 ms (lwIP's TCP
+  timer, `CONFIG_LWIP_TCP_TMR_INTERVAL`; 250 ms by default), so a quiet
+  session (a drive waiting for the throttle) is not resent needlessly: 1
+  resend in 2 minutes with the 20 ms minimum (85 with the old 250 ms timer),
+  none with 60 ms or Linux's own 200 ms.
+* The P4 runs lwIP's task and the Ethernet interrupt and receive task on
+  core 1 and TinyUSB on core 0: on one core, network bursts above TinyUSB's
+  priority made audio packets miss their frame.
 * While audio streams, replies on its session go out at most every 3 ms
   (several URBs per TLS record), which took the session's CPU from 86% to
   about 65% of a core.
@@ -340,7 +347,11 @@ figures. What to expect:
   Savi playing and recording: 30 minutes of playback in 30 min 10 s (0.6%
   slow), no aplay error, largest gap 84 ms; the drive got about 90 KB/s
   meanwhile (1.8 to 1.9 MB/s without audio). Without the throttle the same
-  playback ran 10 to 15% slow and stopped after a few minutes. A Zigbee
+  playback ran 10 to 15% slow and stopped after a few minutes. With the
+  network on core 1 (above): 0.27% of audio packets missed at the
+  throttle's floor (0.08% with audio alone); without the throttle the drive
+  read 1.5 MB/s but audio missed 6 to 7% of its packets, so the throttle
+  stays. A Zigbee
   stick and HID receivers next to the stream made no difference.
 * Limits: at most 4 isochronous endpoints on the board at once (a headset
   uses 2), no high bandwidth endpoints (more than one packet per

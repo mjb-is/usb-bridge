@@ -89,6 +89,12 @@ attach a peer's USB/IP device, when the peer has a private IPv4 address:
    crash left behind are removed at the next start, and by `usbbridge
    rto-cleanup`, which the package removal scripts run.
 
+A short minimum also means Linux resends sooner when the board is only slow to
+ACK. ESP32 firmware from this release sends its delayed ACKs within 50 ms
+(earlier firmware took up to 250 ms: with 20 ms, a P4 resent 85 segments in 2
+minutes on a drive's session waiting next to an audio stream; now 1, and none
+with `--rto-min 60`).
+
 The log says which method was used and for which peer. To turn it off, set
 `"rto_min_ms": 0` or start the daemon with `--rto-min off`; `--rto-min 50`
 changes the value (saved in `config.json`; restart the daemon for a change in
