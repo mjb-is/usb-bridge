@@ -97,9 +97,11 @@ struct udev {
     ub_complete_fn done;
     void *done_arg;
     rec_t *inflight;
-    int ninflight;
+    int ninflight;        // records in inflight, orphans included
+    int norphans;         // of those, left by an ended session (never answered)
     uint32_t flushing;    // bit per endpoint index being flushed
     int iso_told;         // the isochronous refusal was logged in this session
+    int bot_busy;         // a storage command was sent and its status not yet read
 };
 
 typedef struct uh {
@@ -107,6 +109,7 @@ typedef struct uh {
     SemaphoreHandle_t lock;
     usb_host_client_handle_t client;
     udev_t d[MAX_DEVS];
+    int restarts;         // port restarts in a row without a device answering again
     // Events from the callback, handled after usb_host_client_handle_events
     // returns (client task only, so no lock).
     uint8_t new_q[EVQ];
@@ -723,13 +726,28 @@ static void release_all(uh_t *u, udev_t *d, usb_device_handle_t dev, uint32_t cl
 
 static void reset_endpoint(usb_device_handle_t dev, uint8_t addr, int toggle);
 static int ep_claimed(udev_t *d, const ep_t *e);
+static int storage_ep(udev_t *d, uint8_t addr);
 
-// A control request without a data stage, waited for (up to 1 s). 0 or -1.
-// The request lives on the heap: one that never finishes keeps it.
+// A control request without a data stage, waited for (up to 1 s): 0, -1
+// when the device refused it, CTRL_SILENT when it did not answer at all.
+// The request lives on the heap with two references, the caller's and the
+// transfer's: whichever lets go second frees it, so a request that finishes
+// after the caller gave up still has somewhere to write.
+#define CTRL_SILENT (-2)
+
 typedef struct {
     SemaphoreHandle_t done;
     int status;
+    int refs; // let go of so far (atomic): the second one frees
 } nodata_req_t;
+
+static void nodata_put(nodata_req_t *q)
+{
+    if (__atomic_add_fetch(&q->refs, 1, __ATOMIC_ACQ_REL) == 2) {
+        vSemaphoreDelete(q->done);
+        free(q);
+    }
+}
 
 static void nodata_cb(usb_transfer_t *x)
 {
@@ -737,6 +755,7 @@ static void nodata_cb(usb_transfer_t *x)
     q->status = x->status;
     usb_host_transfer_free(x);
     xSemaphoreGive(q->done);
+    nodata_put(q);
 }
 
 static int ctrl_nodata(uh_t *u, usb_device_handle_t dev, uint8_t rt, uint8_t req, uint16_t val, uint16_t idx)
@@ -772,11 +791,11 @@ static int ctrl_nodata(uh_t *u, usb_device_handle_t dev, uint8_t rt, uint8_t req
         return -1;
     }
     if (xSemaphoreTake(q->done, pdMS_TO_TICKS(1000)) != pdTRUE) {
-        return -1; // q stays with the transfer
+        nodata_put(q); // the transfer frees it if it ever ends
+        return CTRL_SILENT;
     }
     int ok = q->status == USB_TRANSFER_STATUS_COMPLETED;
-    vSemaphoreDelete(q->done);
-    free(q);
+    nodata_put(q);
     return ok ? 0 : -1;
 }
 
@@ -786,29 +805,144 @@ static int ctrl_nodata(uh_t *u, usb_device_handle_t dev, uint8_t rt, uint8_t req
 // machine's SET_CONFIGURATION, which would do the same, is answered here and
 // not passed on; without this, after an earlier session the toggles differ
 // and the first bulk transfer is lost. Lock not held.
-static void reset_toggles(uh_t *u, udev_t *d, usb_device_handle_t dev)
+//
+// (A Bulk-Only Mass Storage Reset here as well was tried on 10 and 11/12:
+// it did not bring back a drive stopped in the middle of a read, one drive
+// then returned part of the old read's data, and another stopped answering
+// altogether. A drive cut short is now set up afresh by a port restart at
+// the end of its session instead: see uh_close.)
+//
+// Returns 1 when the device did not answer at all (its control endpoint is
+// silent: only a port reset brings it back), else 0. Logs one line.
+static int reset_toggles(uh_t *u, udev_t *d, usb_device_handle_t dev)
 {
     uint8_t list[MAX_EPS];
     int n = 0;
+    char busid[sizeof(d->info.dev.busid)];
     lock(u);
+    snprintf(busid, sizeof(busid), "%s", d->info.dev.busid);
     for (int k = 0; k < d->neps && n < MAX_EPS; k++) {
         if (d->eps[k].type != UB_EP_ISO && ep_claimed(d, &d->eps[k])) {
             list[n++] = d->eps[k].addr;
         }
     }
     unlock(u);
-    for (int k = 0; k < n; k++) {
-        if (ctrl_nodata(u, dev, 0x02, 1, 0, list[k]) == 0) {
+    char text[160];
+    size_t o = 0;
+    int silent = 0;
+    TickType_t t0 = xTaskGetTickCount();
+    for (int k = 0; k < n && !silent && o < sizeof(text); k++) {
+        int r = ctrl_nodata(u, dev, 0x02, 1, 0, list[k]);
+        if (r == 0) {
             reset_endpoint(dev, list[k], 1);
-        } else {
-            UB_LOGW("usb: CLEAR_FEATURE(ENDPOINT_HALT) of endpoint 0x%02x failed", list[k]);
         }
+        silent = r == CTRL_SILENT;
+        o += (size_t)snprintf(text + o, sizeof(text) - o, " clear 0x%02x %s,", list[k],
+                              r == 0 ? "ok" : silent ? "no answer" : "refused");
     }
+    if (o > 0 && o < sizeof(text)) {
+        text[o - 1] = 0; // the last comma
+    }
+    unsigned ms = (unsigned)((xTaskGetTickCount() - t0) * portTICK_PERIOD_MS);
+    if (silent) {
+        UB_LOGW("usb: %s session start:%s (%u ms): the device does not answer", busid, o ? text : " nothing to reset", ms);
+    } else {
+        UB_LOGI("usb: %s session start:%s (%u ms)", busid, o ? text : " nothing to reset", ms);
+    }
+    return silent;
 }
 
-static int uh_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_complete_fn done, void *arg, void **h)
+// Powers the USB port off and on, so every device on it is set up afresh
+// with a real bus reset: the only cure for a device that stopped answering
+// even on its control endpoint (the using machine's port reset is answered
+// here and never reaches it). Every device on the port goes and comes back,
+// so only when no other device is in use. 0 when done, -1 when not.
+// Lock not held.
+#define MAX_RESTARTS 3
+
+static int restart_port(uh_t *u, udev_t *d, const char *why)
 {
-    uh_t *u = (uh_t *)b;
+    char busid[sizeof(d->info.dev.busid)];
+    lock(u);
+    snprintf(busid, sizeof(busid), "%s", d->info.dev.busid);
+    uint16_t vid = d->info.dev.id_vendor, pid = d->info.dev.id_product;
+    int busy = 0;
+    for (int i = 0; i < MAX_DEVS; i++) {
+        busy |= &u->d[i] != d && u->d[i].used && u->d[i].open;
+    }
+    int tries = u->restarts;
+    if (!busy && tries < MAX_RESTARTS) {
+        u->restarts++;
+    }
+    unlock(u);
+    if (busy) {
+        UB_LOGW("usb: %s %04x:%04x %s; another device is in use, so the port is not restarted: unplug it and plug it "
+                "in again",
+                busid, vid, pid, why);
+        return -1;
+    }
+    if (tries >= MAX_RESTARTS) {
+        UB_LOGW("usb: %s %04x:%04x %s, also after %d port restarts: unplug it and plug it in again", busid, vid, pid,
+                why, MAX_RESTARTS);
+        return -1;
+    }
+    UB_LOGW("usb: %s %04x:%04x %s: restarting the USB port so it is set up afresh", busid, vid, pid, why);
+#if CONFIG_IDF_TARGET_ESP32P4
+    // Let go of the hubs the watchdog holds: an open handle would keep a
+    // hub from being freed.
+    for (int i = 0; i < MAX_HUBS; i++) {
+        lock(u);
+        usb_device_handle_t h = hubc[i].dev;
+        hubc[i].dev = NULL;
+        unlock(u);
+        if (h) {
+            usb_host_device_close(u->client, h);
+        }
+    }
+#endif
+    if (usb_host_lib_set_root_port_power(false) != ESP_OK) {
+        UB_LOGW("usb: the port could not be switched off");
+        return -1;
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
+#if CONFIG_IDF_TARGET_ESP32P4
+    force_full_speed();
+#endif
+    if (usb_host_lib_set_root_port_power(true) != ESP_OK) {
+        UB_LOGW("usb: the port could not be switched on again");
+        return -1;
+    }
+    return 0;
+}
+
+// After restart_port: waits up to 8 s for the old entry (old, with handle
+// was) to go and a device with the same bus id, vendor and product to be
+// set up again. Lock not held.
+static udev_t *wait_back(uh_t *u, udev_t *old, usb_device_handle_t was, const char *busid, uint16_t vid, uint16_t pid)
+{
+    for (int waited = 0; waited < 8000; waited += 100) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        lock(u);
+        if (old->used && old->dev == was) {
+            unlock(u); // not gone yet
+            continue;
+        }
+        for (int i = 0; i < MAX_DEVS; i++) {
+            udev_t *e = &u->d[i];
+            if (e->used && !e->gone && !e->open && !e->is_hub && e->info.dev.id_vendor == vid &&
+                e->info.dev.id_product == pid && strcmp(e->info.dev.busid, busid) == 0) {
+                unlock(u);
+                return e;
+            }
+        }
+        unlock(u);
+    }
+    return NULL;
+}
+
+static int open_dev(uh_t *u, const char *busid, ub_devinfo_t *info, ub_complete_fn done, void *arg, void **h,
+                    int may_restart)
+{
     lock(u);
     udev_t *d = NULL;
     for (int i = 0; i < MAX_DEVS; i++) {
@@ -871,8 +1005,42 @@ static int uh_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_co
     *info = d->info;
     *h = d;
     unlock(u);
-    reset_toggles(u, d, dev);
-    return UB_ST_OK;
+    if (reset_toggles(u, d, dev) == 0) {
+        lock(u);
+        u->restarts = 0;
+        unlock(u);
+        return UB_ST_OK;
+    }
+    // The device does not answer: give it back, restart the port, and open
+    // it again once it is set up afresh (once; the requests reset_toggles
+    // gave up on stay with the library until the port goes off).
+    uint16_t vid = d->info.dev.id_vendor, pid = d->info.dev.id_product;
+    char bid[sizeof(d->info.dev.busid)];
+    snprintf(bid, sizeof(bid), "%s", d->info.dev.busid);
+    lock(u);
+    d->done = NULL;
+    d->claimed = 0;
+    unlock(u);
+    release_all(u, d, dev, claimed);
+    lock(u);
+    d->open = 0;
+    snprintf(d->reason, sizeof(d->reason), "it does not answer: unplug it and plug it in again");
+    unlock(u);
+    if (!may_restart || restart_port(u, d, "does not answer at the start of a session") != 0) {
+        return UB_ST_DEV_ERR;
+    }
+    udev_t *e = wait_back(u, d, dev, bid, vid, pid);
+    if (e == NULL) {
+        UB_LOGW("usb: %s %04x:%04x did not come back after the port restart", bid, vid, pid);
+        return UB_ST_NODEV;
+    }
+    UB_LOGI("usb: %s %04x:%04x set up again after the port restart", bid, vid, pid);
+    return open_dev(u, busid, info, done, arg, h, 0);
+}
+
+static int uh_open(ub_backend_t *b, const char *busid, ub_devinfo_t *info, ub_complete_fn done, void *arg, void **h)
+{
+    return open_dev((uh_t *)b, busid, info, done, arg, h, 1);
 }
 
 static int uh_ep_type(ub_backend_t *b, void *h, uint8_t ep, uint8_t dir)
@@ -886,12 +1054,16 @@ static int uh_ep_type(ub_backend_t *b, void *h, uint8_t ep, uint8_t dir)
     return t;
 }
 
+// Takes r off the device's list; an orphan also off its count. (A record
+// may outlive its device's entry: the entry is reused once the device goes,
+// so one not on the list changes nothing.)
 static void remove_rec(udev_t *d, rec_t *r)
 {
     for (rec_t **pp = &d->inflight; *pp; pp = &(*pp)->next) {
         if (*pp == r) {
             *pp = r->next;
             d->ninflight--;
+            d->norphans -= r->orphan != 0;
             return;
         }
     }
@@ -951,6 +1123,10 @@ static void finish(udev_t *d, rec_t *r, int32_t status)
         }
         if (status == 0 && urb->dir == UB_DIR_IN && actual < urb->length && (urb->transfer_flags & UB_URB_SHORT_NOT_OK)) {
             status = -UB_LINUX_EREMOTEIO;
+        }
+        if (status == 0 && !r->control && urb->dir == UB_DIR_IN && actual == 13 && memcmp(urb->buf, "USBS", 4) == 0 &&
+            storage_ep(d, r->epaddr)) {
+            d->bot_busy = 0; // the command's status (Bulk-Only CSW) has been read
         }
         if (d->closing) {
             status = -UB_LINUX_ESHUTDOWN;
@@ -1047,6 +1223,19 @@ static void reset_endpoint(usb_device_handle_t dev, uint8_t addr, int toggle)
     (void)toggle;
 #endif
     usb_host_endpoint_clear(dev, addr);
+}
+
+// Is this an endpoint of a USB storage interface (class 8: Bulk-Only or
+// UAS)? Lock held.
+static int storage_ep(udev_t *d, uint8_t addr)
+{
+    const ep_t *e = find_ep(d, addr);
+    for (int i = 0; e && i < d->nifaces && i < d->info.dev.num_interfaces; i++) {
+        if (d->ifaces[i] == e->iface) {
+            return d->info.dev.interfaces[i].cls == 0x08;
+        }
+    }
+    return 0;
 }
 
 // Is this endpoint's interface claimed (so it has a pipe)?
@@ -1196,6 +1385,10 @@ static int uh_submit(ub_backend_t *b, void *h, ub_urb_t *urb)
     } else {
         prepare_chunk(d, r);
     }
+    if (!control && urb->dir == UB_DIR_OUT && urb->length == 31 && memcmp(urb->buf, "USBC", 4) == 0 &&
+        storage_ep(d, addr)) {
+        d->bot_busy = 1; // a storage command (Bulk-Only CBW) goes out
+    }
     urb->backend_priv = r;
     r->next = d->inflight;
     d->inflight = r;
@@ -1283,6 +1476,15 @@ static void uh_close(ub_backend_t *b, void *h)
             eps[neps++] = d->eps[i].addr;
         }
     }
+    // A storage command cut short (the using machine detached in the middle
+    // of a read, or with a command sent, also between its stages when no
+    // transfer is out): the drive stays in that command, and the next
+    // session's first command never gets through (seen with two USB
+    // sticks). A real port reset is what ends it.
+    int cut = d->bot_busy;
+    for (rec_t *it = d->inflight; it; it = it->next) {
+        cut |= !it->control && !it->orphan && !it->deferred && storage_ep(d, it->epaddr);
+    }
     // Deferred transfers are not on the bus: finish them now.
     for (rec_t *it = d->inflight, *next; it; it = next) {
         next = it->next;
@@ -1297,9 +1499,10 @@ static void uh_close(ub_backend_t *b, void *h)
             reset_endpoint(dev, eps[i], 0);
         }
     }
+    // Orphans of an earlier session are not waited for: they belong to no one.
     for (int waited = 0; waited < CLOSE_WAIT_MS; waited += 10) {
         lock(u);
-        int left = d->ninflight;
+        int left = d->ninflight - d->norphans;
         unlock(u);
         if (left == 0) {
             break;
@@ -1308,9 +1511,19 @@ static void uh_close(ub_backend_t *b, void *h)
     }
     lock(u);
     // Anything still out (a control transfer the device never answers) must
-    // not touch the session's URBs once we return.
+    // not touch the session's URBs once we return. An orphan of an earlier
+    // session is skipped: its URB was freed with that session, and writing
+    // to it (or handing it to this session) corrupted whatever had taken
+    // that memory since (a crash in the network stack, 11/12).
+    int left = 0;
     for (rec_t *it = d->inflight; it; it = it->next) {
+        if (it->orphan) {
+            left++;
+            continue;
+        }
         it->orphan = 1;
+        d->norphans++;
+        left++;
         it->urb->status = -UB_LINUX_ESHUTDOWN;
         d->done(d->done_arg, it->urb);
     }
@@ -1318,8 +1531,18 @@ static void uh_close(ub_backend_t *b, void *h)
     uint32_t claimed = d->claimed;
     d->claimed = 0;
     gone = d->gone;
+    char busid[sizeof(d->info.dev.busid)];
+    snprintf(busid, sizeof(busid), "%s", d->info.dev.busid);
     unlock(u);
     release_all(u, d, dev, claimed);
+    if (left > 0) {
+        UB_LOGW("usb: %s session end: %d request%s never answered (left with the USB library)", busid, left,
+                left == 1 ? "" : "s");
+    } else if (cut) {
+        UB_LOGI("usb: %s session end: a storage command was cut short", busid);
+    } else {
+        UB_LOGI("usb: %s session end: every request answered", busid);
+    }
     lock(u);
     d->open = 0;
     // Channels came free: devices refused for lack of them may try again.
@@ -1336,6 +1559,12 @@ static void uh_close(ub_backend_t *b, void *h)
     unlock(u);
     if (gone) {
         usb_host_device_close(u->client, dev);
+    } else if (left > 0 || cut) {
+        // Its control endpoint is stuck, or a drive is in the middle of a
+        // command: set it up afresh now, while no session wants it, so the
+        // next one finds it working.
+        restart_port(u, d, left > 0 ? "left requests unanswered at the end of a session"
+                                    : "was detached in the middle of a storage command");
     }
 }
 
