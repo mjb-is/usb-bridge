@@ -148,7 +148,7 @@ func Open(path, defaultName string) (*Store, error) {
 
 // Limits of RTOMinMs.
 const (
-	DefaultRTOMinMs = 20
+	DefaultRTOMinMs = 60
 	MaxRTOMinMs     = 200
 )
 

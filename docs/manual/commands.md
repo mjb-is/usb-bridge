@@ -36,7 +36,7 @@ Runs the node in the foreground. Normally started by the service.
 | `--listen ADDR` | Address and port to accept peers on, saved to the config. Default `:3241`. |
 | `--name NAME` | Node name on first start (default: host name). Letters, digits, `.`, `_`, `-`; up to 63 characters. |
 | `--link-timeout SECONDS` | How long a stalled link is kept before reconnecting (20 to 900, default 120). Saved. |
-| `--rto-min MS\|off\|default` | Linux: the minimum TCP retransmit timeout, in milliseconds (1 to 200), that the node sets on connections it uses to attach a peer's device. `off` turns it off, `default` means 20. Saved. See [Quick resends to an ESP32 board](configuration.md#quick-resends-to-an-esp32-board). |
+| `--rto-min MS\|off\|default` | Linux: the minimum TCP retransmit timeout, in milliseconds (1 to 200), that the node sets on connections it uses to attach a peer's device. `off` turns it off, `default` means 60. Saved. See [Quick resends to an ESP32 board](configuration.md#quick-resends-to-an-esp32-board). |
 | `--debug` | More detailed log (including each refused connection). |
 | `--no-mdns` | Do not answer `discover` (mDNS) questions about this node. |
 | `--no-share` | Do not share this computer's devices, and give back any shared before. The Windows setup program sets it when sharing is not chosen. |

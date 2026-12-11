@@ -9,7 +9,9 @@ All notable changes are recorded here. The format follows
 ### Added
 - Quick resends to ESP32 boards on the Linux node: when it attaches a device
   from a peer on a private IPv4 address, the node shortens TCP's minimum
-  retransmit timeout for that connection to 20 ms (the kernel's is 200 ms), so
+  retransmit timeout for that connection to 60 ms (the kernel's is 200 ms;
+  60 ms stays above the board firmware's 50 ms delayed ACK timer, so a board
+  that is only slow to ACK is not resent to), so
   a frame the board drops at the end of a burst is resent at once instead of
   being heard as a gap in USB audio. It uses the socket option
   `TCP_RTO_MIN_US` on kernel 6.15 and later; on older kernels (Debian 13 has

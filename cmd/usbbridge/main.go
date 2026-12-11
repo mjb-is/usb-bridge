@@ -167,7 +167,7 @@ func runDaemon(p paths.Paths, args []string) error {
 	noShare := fs.Bool("no-share", false, "do not share this computer's devices (set by the Windows setup program when sharing is not chosen); devices shared before are given back")
 	pairedOnly := fs.String("paired-only", "", "on: only paired keys finish the connection, new keys only while a pairing code is active (default); off: any key (saved)")
 	noMDNS := fs.Bool("no-mdns", false, "do not announce this node on the local network (mDNS)")
-	rtoMin := fs.String("rto-min", "", "minimum TCP retransmit timeout in milliseconds for connections used to attach a peer's device (Linux), off, or default (20) (saved)")
+	rtoMin := fs.String("rto-min", "", "minimum TCP retransmit timeout in milliseconds for connections used to attach a peer's device (Linux), off, or default (60) (saved)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

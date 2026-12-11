@@ -40,7 +40,7 @@ daemon first.
 | `name` | Node name shown to peers. |
 | `listen` | Where to accept peers. `:3241` is all interfaces; `192.168.1.5:3241` limits it to one. |
 | `link_timeout` | Seconds a stalled link is kept (20 to 900, default 120). See below. |
-| `rto_min_ms` | Linux only. Minimum TCP retransmit timeout in milliseconds that this node sets on its connections when it attaches a peer's USB/IP device (1 to 200). Absent: 20. `0`: off. See [Quick resends to an ESP32 board](#quick-resends-to-an-esp32-board). Set with `daemon --rto-min MS\|off\|default`. |
+| `rto_min_ms` | Linux only. Minimum TCP retransmit timeout in milliseconds that this node sets on its connections when it attaches a peer's USB/IP device (1 to 200). Absent: 60. `0`: off. See [Quick resends to an ESP32 board](#quick-resends-to-an-esp32-board). Set with `daemon --rto-min MS\|off\|default`. |
 | `paired_only` | Absent or `true` (the default): only paired keys finish the TLS handshake, new keys only while a pairing code is active. `false`: any key finishes it and unpaired ones are refused afterwards. Set with `usbbridge paired-only on\|off` or `daemon --paired-only on\|off`. See [Security](security.md#paired-only-listener-on-by-default). |
 | `shares[].device` | Key (`vid:pid:serial`), `vid:pid` or busid. |
 | `shares[].allow` | Peer names allowed to use it. Absent: all trusted peers. |
@@ -92,8 +92,9 @@ attach a peer's USB/IP device, when the peer has a private IPv4 address:
 A short minimum also means Linux resends sooner when the board is only slow to
 ACK. ESP32 firmware from this release sends its delayed ACKs within 50 ms
 (earlier firmware took up to 250 ms: with 20 ms, a P4 resent 85 segments in 2
-minutes on a drive's session waiting next to an audio stream; now 1, and none
-with `--rto-min 60`).
+minutes on a drive's session waiting next to an audio stream; now 1 with 20 ms,
+and none with 60 ms). The default is therefore 60 ms: above the board's 50 ms
+ACK timer, and still well under the kernel's 200 ms.
 
 The log says which method was used and for which peer. To turn it off, set
 `"rto_min_ms": 0` or start the daemon with `--rto-min off`; `--rto-min 50`

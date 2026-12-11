@@ -35,7 +35,7 @@ import (
 )
 
 // DefaultMin is the minimum retransmission timeout used unless configured.
-const DefaultMin = 20 * time.Millisecond
+const DefaultMin = 60 * time.Millisecond
 
 // MaxMin is the largest setting: the kernel's own default is 200 ms.
 const MaxMin = 200 * time.Millisecond
