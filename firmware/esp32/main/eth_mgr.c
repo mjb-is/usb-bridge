@@ -271,19 +271,28 @@ static void handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 // sent until a timer 250 ms later, and the peer resends after its own 200 ms
 // timeout. A storage transfer next to a USB audio stream filled the ring
 // often enough for gaps in the sound. A full ring empties at 100 Mbit/s in
-// about 40 microseconds per buffer, so wait for room (up to 10 ms) instead.
+// about 40 microseconds per buffer, so wait for room instead: first a few
+// short spins (a buffer's worth of time each), then a tick at a time up to
+// 10 ms. A whole tick (1 ms) at once held up lwIP's task, and every
+// connection with it, for 25 buffers' worth of time to free one.
+#define TX_SPIN_US 40
+#define TX_SPINS 8
 static esp_err_t (*tx_orig)(esp_eth_mac_t *mac, uint8_t *buf, uint32_t length);
 static volatile uint32_t tx_waits, tx_drops;
 
 static esp_err_t tx_wait(esp_eth_mac_t *mac, uint8_t *buf, uint32_t length)
 {
     esp_err_t r = tx_orig(mac, buf, length);
+    if (r == ESP_ERR_NO_MEM) {
+        tx_waits++;
+    }
+    // Bounded to TX_SPINS x TX_SPIN_US: lwIP's task is above the EMAC's
+    // receive task, and a long spin starved it (frames missed).
+    for (int i = 0; r == ESP_ERR_NO_MEM && i < TX_SPINS; i++) {
+        esp_rom_delay_us(TX_SPIN_US);
+        r = tx_orig(mac, buf, length);
+    }
     for (int i = 0; r == ESP_ERR_NO_MEM && i < 10; i++) {
-        if (i == 0) {
-            tx_waits++;
-        }
-        // Sleep a tick rather than spin: lwIP's task is above the EMAC's
-        // receive task, and spinning here starved it (frames missed).
         vTaskDelay(1);
         r = tx_orig(mac, buf, length);
     }
@@ -297,6 +306,41 @@ void eth_tx_counts(uint32_t *waits, uint32_t *drops)
 {
     *waits = tx_waits;
     *drops = tx_drops;
+}
+
+// The EMAC's interrupt and receive task go on core 1, with lwIP's task
+// (CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU1), and core 0 is left to USB
+// (TinyUSB's task and the USB interrupt). Both network tasks are above
+// TinyUSB's in priority: on the same core a burst of storage traffic held
+// TinyUSB up past an audio packet's frame. A headset streaming next to
+// storage reads (at the bulk throttle's floor) missed 0.5% of its packets
+// with all three on core 0, 0.27% with the network on core 1 (0.08% with
+// audio alone). The driver takes the core it is created on.
+typedef struct {
+    const eth_esp32_emac_config_t *ec;
+    const eth_mac_config_t *mc;
+    esp_eth_mac_t *mac;
+    TaskHandle_t caller;
+} mac_new_job_t;
+
+static void mac_new_task(void *arg)
+{
+    mac_new_job_t *j = arg;
+    j->mac = esp_eth_mac_new_esp32(j->ec, j->mc);
+    xTaskNotifyGive(j->caller);
+    vTaskDelete(NULL);
+}
+
+static esp_eth_mac_t *mac_new_on_core1(const eth_esp32_emac_config_t *ec, eth_mac_config_t *mc)
+{
+    mc->flags |= ETH_MAC_FLAG_PIN_TO_CORE;
+    mac_new_job_t j = {.ec = ec, .mc = mc, .caller = xTaskGetCurrentTaskHandle()};
+    if (xTaskCreatePinnedToCore(mac_new_task, "emac_new", 4096, &j, uxTaskPriorityGet(NULL), NULL, 1) != pdPASS) {
+        mc->flags &= ~ETH_MAC_FLAG_PIN_TO_CORE;
+        return esp_eth_mac_new_esp32(ec, mc); // here, then
+    }
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    return j.mac;
 }
 #endif
 
@@ -340,7 +384,7 @@ int eth_start(const char *board, const char *custom, const char *hostname)
     eth_phy_config_t pc = ETH_PHY_DEFAULT_CONFIG();
     pc.phy_addr = 1;
     pc.reset_gpio_num = 51;
-    mac = esp_eth_mac_new_esp32(&ec32, &mc);
+    mac = mac_new_on_core1(&ec32, &mc);
     if (mac) {
         tx_orig = mac->transmit;
         mac->transmit = tx_wait;

@@ -33,3 +33,6 @@ CONFIG_ETH_USE_ESP32_EMAC=y
 # the sound. With 20: no resend and no lost ping in a 60 s stream with a
 # 500 per second ping flood. Costs 5 KB of internal RAM.
 CONFIG_ETH_DMA_TX_BUFFER_NUM=20
+# lwIP's task on core 1, with the EMAC's interrupt and receive task
+# (eth_mgr.c), so network bursts never hold up TinyUSB's task on core 0.
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU1=y

@@ -54,6 +54,17 @@ CONFIG_LWIP_TCP_WND_DEFAULT=32768
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
 CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
 CONFIG_LWIP_IRAM_OPTIMIZATION=y
+# lwIP sends a delayed ACK from its TCP timer, every 250 ms by default:
+# longer than Linux's shortest resend timeout (200 ms, or the node's 20 ms
+# when it sets one). A command that gets no answer for a while (a storage
+# read held back while audio streams) had its ACK go out after the using
+# machine had already resent it and shrunk its window. Every 50 ms: no
+# resends in 5 minutes of audio with storage reads (5 before; with the
+# node's 20 ms, 85 in 2 minutes before and 1 after, with the core split in
+# sdkconfig.defaults.esp32p4). lwIP's own resend timeout, counted in its
+# slow ticks (twice this), comes down from about 1.5 s to about 300 ms,
+# still above Linux's longest delayed ACK (200 ms).
+CONFIG_LWIP_TCP_TMR_INTERVAL=50
 CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=16384
 
 # Threads and stacks.
