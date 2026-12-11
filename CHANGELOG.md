@@ -98,8 +98,11 @@ All notable changes are recorded here. The format follows
   read held back while audio streams was resent and its window shrunk. The
   timer now runs every 50 ms. With the Savi 8200 streaming next to a drive
   read on the P4: resends on the board's connections 5 in 5 minutes before,
-  none after; with the node's 20 ms minimum, 85 in 2 minutes before, 1
-  after.
+  none after; with a 20 ms minimum, 85 in 2 minutes before, 1 after (none
+  with the node's new 60 ms default). lwIP counts its zero window probes in
+  timer ticks, so a board now gives up on a peer that keeps its receive
+  window closed after about 90 s instead of about 7.5 minutes; resend timing
+  itself is unchanged.
 - ESP32-P4: storage traffic made USB audio miss packets, because the network
   tasks (above TinyUSB's in priority) ran on TinyUSB's core. lwIP's task and
   the Ethernet interrupt and receive task now run on the other core, and a

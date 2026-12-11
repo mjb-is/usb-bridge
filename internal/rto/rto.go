@@ -6,14 +6,16 @@
 // a burst has no later frame to trigger a fast retransmit, so the sender waits
 // for the retransmission timer, which never fires sooner than 200 ms. For USB
 // audio that is an audible gap. A minimum of 20 ms on the link to the board
-// cuts the worst gap to about 40 ms.
+// cut the worst gap to about 40 ms. The default is 60 ms: board firmware sends
+// its delayed ACKs within 50 ms, and a lower minimum resends to a board that is
+// only slow to ACK.
 //
 // Two ways, tried in this order on Linux:
 //
 //  1. The socket option TCP_RTO_MIN_US (Linux 6.15 and later), set on the
 //     connection itself.
 //  2. On an older kernel, a /32 host route to the peer with the rto_min route
-//     metric, the same as `ip route add PEER/32 dev ETH rto_min 20ms`. The
+//     metric, the same as `ip route add PEER/32 dev ETH rto_min lock 60ms`. The
 //     route copies the interface and gateway the kernel already uses for the
 //     peer, so nothing is routed differently. It is added when the first
 //     connection to the peer starts and removed when the last one ends. Routes

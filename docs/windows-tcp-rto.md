@@ -21,7 +21,7 @@ What exists:
   ports. So a per peer setting is possible, but only as system configuration:
 
   ```
-  New-NetTCPSetting -SettingName usbbridge -MinRtoMs 20
+  New-NetTCPSetting -SettingName usbbridge -MinRtoMs 60
   New-NetTransportFilter -SettingName usbbridge -RemoteAddressStart BOARD_IP -RemoteAddressEnd BOARD_IP
   ```
 

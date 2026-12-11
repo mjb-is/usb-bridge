@@ -79,7 +79,7 @@ attach a peer's USB/IP device, when the peer has a private IPv4 address:
 1. Kernel 6.15 and later: the socket option `TCP_RTO_MIN_US` on that
    connection. Nothing else changes.
 2. Older kernels (Debian 13 has 6.12): a /32 route to the peer with the
-   `rto_min` metric, the same as `ip route add BOARD_IP/32 dev ETH rto_min 20ms`,
+   `rto_min` metric, the same as `ip route add BOARD_IP/32 dev ETH rto_min lock 60ms`,
    copying the interface and gateway the kernel already uses for that address.
    It is added when the first connection to the peer starts and removed when
    the last one ends. It needs root; without it the node logs one line and

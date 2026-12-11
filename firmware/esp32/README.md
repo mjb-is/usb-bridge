@@ -321,17 +321,17 @@ figures. What to expect:
   3 full frames: a stream's many small replies filled them and ACKs were
   lost) and waits up to 10 ms for room rather than dropping a frame. And the
   usb-bridge Linux node shortens the minimum resend timeout for its
-  connections to boards to 20 ms: with the socket option `TCP_RTO_MIN_US`
+  connections to boards to 60 ms: with the socket option `TCP_RTO_MIN_US`
   on kernel 6.15 and later, otherwise with a host route to the board
-  (`rto_min lock 20ms`, routing protocol 201) added while a device is
+  (`rto_min lock 60ms`, routing protocol 201) added while a device is
   attached and removed afterwards. It is on by default; see `rto_min_ms`
   and `--rto-min` in docs/manual/configuration.md. On another machine,
-  `ip route add BOARD_IP/32 dev ETH rto_min lock 20ms` (as root) does the
+  `ip route add BOARD_IP/32 dev ETH rto_min lock 60ms` (as root) does the
   same by hand. The board sends its delayed ACKs within 50 ms (lwIP's TCP
   timer, `CONFIG_LWIP_TCP_TMR_INTERVAL`; 250 ms by default), so a quiet
   session (a drive waiting for the throttle) is not resent needlessly: 1
-  resend in 2 minutes with the 20 ms minimum (85 with the old 250 ms timer),
-  none with 60 ms or Linux's own 200 ms.
+  resend in 2 minutes with a 20 ms minimum (85 with the old 250 ms timer),
+  none with the default 60 ms or Linux's own 200 ms.
 * The P4 runs lwIP's task and the Ethernet interrupt and receive task on
   core 1 and TinyUSB on core 0: on one core, network bursts above TinyUSB's
   priority made audio packets miss their frame.
