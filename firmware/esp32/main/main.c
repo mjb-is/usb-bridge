@@ -324,13 +324,106 @@ static void ha_restart(void) { ubweb_restart_later(1000); }
 
 // ---- mDNS ----
 
-// Answers as usb-bridge-xxxxxx.local and advertises the listener as
+// The host name for a device name: letters, digits and '-' only (a name's
+// '.' and '_' become '-').
+static void host_from_name(const char *name, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (const char *p = name; *p && o + 1 < cap; p++) {
+        char c = *p;
+        out[o++] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) ? c : '-';
+    }
+    out[o] = 0;
+}
+
+// The host name mDNS answers as now: the one wanted, or with "-2", "-3" ...
+// added by the library when another device on the network had it first.
+static const char *mdns_host_now(void)
+{
+    static char h[64];
+    if (mdns_hostname_get(h) != ESP_OK) {
+        h[0] = 0;
+    }
+    return h;
+}
+
+// Is the usb-bridge node of an mDNS answer this name (its name or its host
+// name)? Not ourselves.
+static int other_has(const mdns_result_t *r, const char *name, const char *host)
+{
+    for (size_t i = 0; i < r->txt_count; i++) {
+        if (strcmp(r->txt[i].key, "fp") == 0 && r->txt[i].value && strcmp(r->txt[i].value, node.id.fp) == 0) {
+            return 0; // ourselves
+        }
+    }
+    return (r->instance_name && strcasecmp(r->instance_name, name) == 0) ||
+           (r->hostname && strcasecmp(r->hostname, host) == 0);
+}
+
+// Is name (its host name, or its name as a usb-bridge node) used by another
+// device on the network? 1 with who set ("usb-bridge node X at
+// 192.168.1.5") and suggest set to a free name (name-2, name-3, ...), 0
+// when free. Asks once for usb-bridge nodes (2 s) and for the host name
+// itself (1 s). The device itself does not count.
+static int name_taken(const char *name, char *who, size_t cap, char *suggest, size_t scap)
+{
+    char host[64];
+    host_from_name(name, host, sizeof(host));
+    const char *mine = mdns_host_now();
+    int taken = 0;
+    mdns_result_t *res = NULL;
+    if (mdns_query_ptr("_usb-bridge", "_tcp", 2000, 20, &res) != ESP_OK) {
+        res = NULL;
+    }
+    for (mdns_result_t *r = res; r && !taken; r = r->next) {
+        if (other_has(r, name, host)) {
+            char ip[16] = "";
+            if (r->addr && r->addr->addr.type == ESP_IPADDR_TYPE_V4) {
+                snprintf(ip, sizeof(ip), IPSTR, IP2STR(&r->addr->addr.u_addr.ip4));
+            }
+            snprintf(who, cap, "usb-bridge node %s%s%s", r->instance_name ? r->instance_name : host,
+                     ip[0] ? " at " : "", ip);
+            taken = 1;
+        }
+    }
+    if (!taken && strcasecmp(host, mine) != 0) {
+        esp_ip4_addr_t a;
+        if (mdns_query_a(host, 1000, &a) == ESP_OK) {
+            snprintf(who, cap, "a device at " IPSTR " (%s.local)", IP2STR(&a), host);
+            taken = 1;
+        }
+    }
+    if (taken) {
+        // The first of name-2 .. name-99 no usb-bridge node answered for.
+        suggest[0] = 0;
+        for (int k = 2; k < 100 && !suggest[0]; k++) {
+            char c[UB_NAME_MAX + 1], ch[64];
+            snprintf(c, sizeof(c), "%.*s-%d", UB_NAME_MAX - 4, name, k);
+            host_from_name(c, ch, sizeof(ch));
+            int used = 0;
+            for (mdns_result_t *r = res; r && !used; r = r->next) {
+                used = other_has(r, c, ch);
+            }
+            if (!used) {
+                snprintf(suggest, scap, "%s", c);
+            }
+        }
+    }
+    if (res) {
+        mdns_query_results_free(res);
+    }
+    return taken;
+}
+
+// Answers as NAME.local (or usb-bridge-xxxxxx.local on a board set up
+// before names were asked for) and advertises the listener as
 // _usb-bridge._tcp (TXT: name, key fingerprint, role, version) and the page
 // as _https._tcp, so usb-bridge nodes ("usbbridge discover") and browsers
-// find the device without its address.
+// find the device without its address. If another device has the host name
+// the library answers as NAME-2.local (then -3, ...): the page shows that.
 static void mdns_announce(ub_node_t *n, const char *fqdn)
 {
-    char host[32];
+    char host[64];
     snprintf(host, sizeof(host), "%s", fqdn);
     char *dot = strstr(host, ".local");
     if (dot) {
@@ -713,9 +806,30 @@ void app_main(void)
     // radio of its own (its Wi-Fi is an ESP32-C6 on the board).
     uint8_t smac[6];
     esp_base_mac_addr_get(smac);
+    // mDNS host name: stored ("mdns", only on boards set up before names
+    // were asked for), else from the name.
+    static char mdns_name[72];
+    char host[64];
+    setting("mdns", "", host, sizeof(host));
     if (!name[0] || !ub_valid_name(name)) {
-        snprintf(name, sizeof(name), "esp-%02x%02x%02x", smac[3], smac[4], smac[5]);
+        if (!ubweb_default_password()) {
+            // A board already in use, from before names were asked for:
+            // keep the names it always had (peers know it by them).
+            snprintf(name, sizeof(name), "esp-%02x%02x%02x", smac[3], smac[4], smac[5]);
+            snprintf(host, sizeof(host), "usb-bridge-%02x%02x%02x", smac[3], smac[4], smac[5]);
+            set_setting("name", name);
+            set_setting("mdns", host);
+            ESP_LOGI(TAG, "kept the names this board had: %s, %s.local", name, host);
+        } else {
+            // New: the page asks for a name at the first login (with the
+            // password), and mDNS adds "-2" if another device has this one.
+            snprintf(name, sizeof(name), "%s", UBWEB_DEFAULT_NAME);
+        }
     }
+    if (!host[0]) {
+        host_from_name(name, host, sizeof(host));
+    }
+    snprintf(mdns_name, sizeof(mdns_name), "%s.local", host);
 
     // The USB port, plus the virtual test device (a loopback serial port on
     // its own bus 9, no USB host channels), which is off unless turned on.
@@ -871,13 +985,11 @@ void app_main(void)
     wifi_init(name, ssid, pass, setup_pass, use_sta);
     memset(pass, 0, sizeof(pass));
 
-    static char mdns_name[32];
-    snprintf(mdns_name, sizeof(mdns_name), "usb-bridge-%02x%02x%02x.local", smac[3], smac[4], smac[5]);
-
     static char usb_speed_s[8];
     snprintf(usb_speed_s, sizeof(usb_speed_s), "%s", usb_speed);
     ubweb_config_t wc = {.node = &node, .device_note = note, .wifi_status = net_status, .setup_mode = setup_mode,
                           .lost_devices = lost, .setup_password = wifi_setup_password, .mdns_name = mdns_name,
+                          .mdns_host_now = mdns_host_now, .name_taken = name_taken,
                           .set_test_device = set_test_device, .test_device_on = test_device_on,
                           .test_plug = test_plug, .test_unplugged = test_unplugged,
                           .eth_board_label = eth_board_label, .eth_check_pins = eth_check_pins,

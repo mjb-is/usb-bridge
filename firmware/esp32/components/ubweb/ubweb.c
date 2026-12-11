@@ -98,6 +98,40 @@ static int password_ok(const char *pw)
 int ubweb_default_password(void) { return !password_set(); }
 
 #define NEED_NEW_PASSWORD "change the page password from admin first (Settings): pairing is refused while the default is in use"
+#define NEED_NAME "choose a name for this device first (Status): pairing is refused until then"
+
+// A name was chosen: stored, or built in (CONFIG_UB_NODE_NAME), which shows
+// as a name other than the default.
+static int name_chosen(void)
+{
+    char v[8];
+    return (cfg_get("name", v, sizeof(v)) == 0 && v[0]) || strcmp(cfg.node->name, UBWEB_DEFAULT_NAME) != 0;
+}
+
+#define NAME_RULES "a name has letters, digits, '.', '_' and '-' (up to 63), starting with a letter or digit"
+
+// Checks a new name: valid, and not used by another device on the network.
+// 0, or -1 with err set.
+static int check_new_name(const char *name, char *err, size_t cap)
+{
+    if (!ub_valid_name(name)) {
+        snprintf(err, cap, NAME_RULES);
+        return -1;
+    }
+    char who[96], suggest[UB_NAME_MAX + 1] = "";
+    if (cfg.name_taken && cfg.name_taken(name, who, sizeof(who), suggest, sizeof(suggest))) {
+        snprintf(err, cap, "%s is already used by %s: choose another name%s%s%s", name, who,
+                 suggest[0] ? " (" : "", suggest, suggest[0] ? " is free)" : "");
+        return -1;
+    }
+    return 0;
+}
+
+// Stores a chosen name; the mDNS host name follows it from the next start.
+static int store_name(const char *name)
+{
+    return cfg_set("name", name) == 0 && cfg_set("mdns", "") == 0 ? 0 : -1;
+}
 
 // ---- restart ----
 
@@ -739,10 +773,18 @@ static cJSON *overview_st(httpd_req_t *r, ub_node_status_t *stp)
     if (cfg.mdns_name) {
         cJSON_AddStringToObject(e, "mdnsName", cfg.mdns_name);
     }
+    if (cfg.mdns_host_now) {
+        // What mDNS answers as now ("-2" added when another device had it).
+        char h[80];
+        const char *now = cfg.mdns_host_now();
+        snprintf(h, sizeof(h), "%s%s", now, now[0] ? ".local" : "");
+        cJSON_AddStringToObject(e, "mdnsNow", h);
+    }
     if (authed) {
         // Only to a logged in user: whether the default password is in use,
-        // and the setup network's password.
+        // whether a name was chosen, and the setup network's password.
         cJSON_AddBoolToObject(e, "defaultPassword", !password_set());
+        cJSON_AddBoolToObject(e, "nameChosen", name_chosen());
         if (cfg.setup_password) {
             cJSON_AddStringToObject(e, "setupPassword", cfg.setup_password());
         }
@@ -1047,7 +1089,7 @@ static esp_err_t m_setup(httpd_req_t *r, cJSON *args)
         return reply_error(r, "the Wi-Fi network name must have 1 to 32 characters and its password 8 to 63 (or none)");
     }
     if (name[0] && !ub_valid_name(name)) {
-        return reply_error(r, "a node name has letters, digits, '.', '_' and '-' (up to 63), starting with a letter or digit");
+        return reply_error(r, NAME_RULES);
     }
     char err[96];
     if (ppass[0] && store_password(ppass, err, sizeof(err)) != 0) {
@@ -1064,7 +1106,7 @@ static esp_err_t m_setup(httpd_req_t *r, cJSON *args)
         restart = 1;
     }
     if (name[0] && strcmp(name, cfg.node->name) != 0) {
-        if (cfg_set("name", name) != 0) {
+        if (store_name(name) != 0) {
             return reply_error(r, "storing the name failed");
         }
         restart = 1;
@@ -1116,6 +1158,9 @@ static esp_err_t m_pair_code(httpd_req_t *r, cJSON *args)
     if (!password_set() && !at_device(r)) {
         return reply_error(r, NEED_NEW_PASSWORD);
     }
+    if (!name_chosen() && !at_device(r)) {
+        return reply_error(r, NEED_NAME);
+    }
     if (ub_node_pair_code(cfg.node, code, &valid) != 0) {
         return reply_error(r, "could not make a code");
     }
@@ -1134,6 +1179,9 @@ static esp_err_t m_pair(httpd_req_t *r, cJSON *args)
     }
     if (!password_set()) {
         return reply_error(r, NEED_NEW_PASSWORD);
+    }
+    if (!name_chosen()) {
+        return reply_error(r, NEED_NAME);
     }
     char a[160], c[40], err[200];
     // Trim spaces like the Go page does.
@@ -1239,17 +1287,62 @@ static esp_err_t m_retry_usb_port(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+// SetName [name]: the device's name, also its mDNS host name (NAME.local)
+// from the restart that follows. Refused when another device on the
+// network uses it.
 static esp_err_t m_set_name(httpd_req_t *r, cJSON *args)
 {
     const char *name = arg_str(args, 0);
-    if (!name || !ub_valid_name(name)) {
-        return reply_error(r, "a node name has letters, digits, '.', '_' and '-' (up to 63), starting with a letter or digit");
+    char err[200];
+    if (!name) {
+        return reply_error(r, NAME_RULES);
     }
-    if (cfg_set("name", name) != 0) {
+    if (check_new_name(name, err, sizeof(err)) != 0) {
+        return reply_error(r, err);
+    }
+    if (store_name(name) != 0) {
         return reply_error(r, "storing the name failed");
     }
+    UB_LOGI("web: name set to %s, restarting", name);
     ubweb_restart_later(1500);
     return reply_result(r, NULL);
+}
+
+// FirstSetup [name, newPassword]: the first login's form, the device's name
+// and (while it is still the default) a new page password at once. An empty
+// password keeps the one set already. Restarts when the name changed.
+static esp_err_t m_first_setup(httpd_req_t *r, cJSON *args)
+{
+    const char *name = arg_str(args, 0), *pw = arg_str(args, 1);
+    char err[200];
+    if (!name || !pw) {
+        return reply_error(r, "FirstSetup takes a name and a password");
+    }
+    if (!password_set() && !pw[0]) {
+        return reply_error(r, "choose a new page password: admin cannot stay");
+    }
+    int rename = strcmp(name, cfg.node->name) != 0 || !name_chosen();
+    if (rename && check_new_name(name, err, sizeof(err)) != 0) {
+        return reply_error(r, err);
+    }
+    if (pw[0]) {
+        if (store_password(pw, err, sizeof(err)) != 0) {
+            return reply_error(r, err);
+        }
+        end_sessions();
+        start_session(r);
+    }
+    if (rename && store_name(name) != 0) {
+        return reply_error(r, "storing the name failed");
+    }
+    int restart = strcmp(name, cfg.node->name) != 0;
+    UB_LOGI("web: first setup saved (name %s)%s", name, restart ? ", restarting" : "");
+    if (restart) {
+        ubweb_restart_later(1500);
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "restart", restart);
+    return reply_result(r, o);
 }
 
 static esp_err_t m_set_wifi(httpd_req_t *r, cJSON *args)
@@ -1583,6 +1676,7 @@ static const method_t methods[] = {
     {"SetAccess", 3, AUTH, m_set_access},
     {"SetSerial", 3, AUTH, m_set_serial},
     {"SetName", 1, AUTH, m_set_name},
+    {"FirstSetup", 2, AUTH, m_first_setup},
     {"RetryUsbPort", 2, AUTH, m_retry_usb_port},
     {"SetWifi", 2, AUTH, m_set_wifi},
     {"SetNetwork", 3, AUTH, m_set_network},

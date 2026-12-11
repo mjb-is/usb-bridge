@@ -23,6 +23,10 @@ extern "C" {
 // NVS namespace of the settings main reads at start.
 #define UBWEB_NVS "ubcfg"
 
+// A new device's name (and mDNS host name) until one is chosen at the first
+// login. NVS "name" holds a chosen one.
+#define UBWEB_DEFAULT_NAME "usb-bridge"
+
 typedef struct {
     int sta_configured;  // a network is stored
     int sta_connected;   // with an address
@@ -73,7 +77,13 @@ typedef struct {
     void (*setup_mode)(void);               // what the button does (setup network and a code)
     int (*lost_devices)(void);              // devices that could not be set up (no host channel), or NULL
     const char *(*setup_password)(void);    // the setup network's password (Settings shows it), or NULL
-    const char *mdns_name;                  // "usb-bridge-xxxxxx.local", also in the certificate, or NULL
+    const char *mdns_name;                  // "NAME.local" wanted, also in the certificate, or NULL
+    // The mDNS host name answered now (the library adds "-2" when another
+    // device had the wanted one), and whether a name is used by another
+    // device on the network (1, with who and a free name to suggest set).
+    // NULL: no mDNS.
+    const char *(*mdns_host_now)(void);
+    int (*name_taken)(const char *name, char *who, size_t cap, char *suggest, size_t scap);
     // Virtual test devices (loopback serial ports, no USB host channels), or NULL.
     int (*set_test_device)(int count);      // how many, 0 for off; 0 or -1
     int (*test_device_on)(void);            // how many now

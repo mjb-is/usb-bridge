@@ -232,6 +232,21 @@ button.danger.solid { background: var(--bad); color: #fff; }
 <main>
 
 <a class="banner hidden" id="pwBanner" href="#settings">The page password is still the default, admin. Change it in Settings: pairing stays off until then.</a>
+
+<section class="card hidden authOnly" id="firstCard" data-tab="status">
+  <h2>Name this device</h2>
+  <p class="hint">Give this device a name of its own: it is how paired nodes list it, and the page is then at <span class="mono" id="fHost">usb-bridge.local</span>. Another device on this network may not have the same name. Pairing stays off until this is done.</p>
+  <label for="fName">Name</label>
+  <input id="fName" autocomplete="off" spellcheck="false">
+  <div id="fPwBox">
+    <label for="fPw">New page password (admin cannot stay)</label>
+    <input id="fPw" type="password" autocomplete="new-password">
+    <label for="fPw2">The new password again</label>
+    <input id="fPw2" type="password" autocomplete="new-password">
+  </div>
+  <div class="row"><button class="primary" id="fGo">Save</button></div>
+  <div class="msg" id="fMsg"></div>
+</section>
 <a class="banner hidden" id="httpBanner" href="#status">This page is not using HTTPS. Updates still work; restart the device to try HTTPS again.</a>
 
 <a class="banner hidden" id="testBanner" href="#settings"></a>
@@ -589,6 +604,11 @@ window.addEventListener("hashchange", () => { applyTabs(); window.scrollTo(0, 0)
 // The banner goes to the password form on Settings.
 $("pwBanner").onclick = (ev) => {
   ev.preventDefault();
+  if (!$("firstCard").classList.contains("hidden")) {
+    location.hash = "#status";
+    setTimeout(() => { $("firstCard").scrollIntoView({ block: "start" }); $("fName").focus(); }, 0);
+    return;
+  }
   location.hash = "#settings";
   setTimeout(() => { $("pwCard").scrollIntoView({ block: "start" }); $("cOld").focus(); }, 0);
 };
@@ -1162,9 +1182,16 @@ function render() {
     }
   }
   show("logout", e.authed);
-  show("pwBanner", e.authed && e.defaultPassword);
-  show("pairBlocked", e.authed && e.defaultPassword);
-  $("aGo").disabled = $("bGo").disabled = !!(e.authed && e.defaultPassword);
+  // First login: a name and (while it is admin) a page password, in one card.
+  const unnamed = e.authed && e.nameChosen === false;
+  show("firstCard", e.authed && (e.defaultPassword || unnamed));
+  show("fPwBox", !!e.defaultPassword);
+  show("pwBanner", e.authed && (e.defaultPassword || unnamed));
+  $("pwBanner").textContent = unnamed ? "Choose a name for this device" + (e.defaultPassword ? " and a page password (still the default, admin)" : "") + " on Status: pairing stays off until then."
+    : "The page password is still the default, admin. Change it in Settings: pairing stays off until then.";
+  show("pairBlocked", e.authed && (e.defaultPassword || unnamed));
+  $("pairBlocked").textContent = unnamed ? "Pairing is off until this device has a name of its own (Status)." : "Pairing is off while the page password is the default, admin. Change it in Settings first.";
+  $("aGo").disabled = $("bGo").disabled = !!(e.authed && (e.defaultPassword || unnamed));
   show("httpBanner", !e.https && !e.httpsUp && !e.viaSetupAP);
   show("testBanner", e.testDevices > 0);
   $("testBanner").textContent = e.testDevices === 1 ? "Test device on: a virtual loopback serial port is shared." : "Test devices on: " + e.testDevices + " virtual loopback serial ports are shared.";
@@ -1198,6 +1225,11 @@ function render() {
     firstLoad = false;
     $("sName").value = ov.name;
     $("nName").value = ov.name;
+    // Prefilled with the name mDNS answers as now: "usb-bridge-2" when
+    // another device had "usb-bridge" first.
+    const now = (e.mdnsNow || "").replace(/\.local$/, "");
+    $("fName").value = e.nameChosen === false && now ? now : ov.name;
+    $("fHost").textContent = hostOf($("fName").value) + ".local";
     fillNets("wNet", [], w.ssid);
     if (needWifi && w.apActive) scan("sNet", "sScan", "sMsg");
   }
@@ -1275,8 +1307,15 @@ document.addEventListener("keydown", (ev) => {
 // somewhere else (another network or address), and where to look for it.
 const rs = { run: 0, t0: 0, limit: 90, restart: true };
 function mdnsHost() {
-  const m = ov && ov.esp && ov.esp.mdnsName;
+  const m = ov && ov.esp && (ov.esp.mdnsNow || ov.esp.mdnsName);
   return m ? (m.endsWith(".local") ? m : m + ".local") : "";
+}
+// The host name a device name gives (as the firmware makes it).
+function hostOf(name) { return (name || "").replace(/[^A-Za-z0-9-]/g, "-"); }
+// After a rename the page is at the new name's address when it was opened
+// by name.
+function renamedWhere(name) {
+  return location.hostname.endsWith(".local") ? "It comes back as https://" + hostOf(name) + ".local/ (the old name stops answering)." : "";
 }
 function lookFor() {
   const h = mdnsHost(), name = (ov && ov.name) || "usb-bridge";
@@ -1414,7 +1453,20 @@ $("bGo").onclick = () => {
 
 $("nGo").onclick = () => {
   const n = $("nName").value.trim();
-  call("SetName", n).then(() => restarting("nMsg", "Renamed to " + n + ". The device restarts with its new name.")).catch((e) => msg("nMsg", e, "err"));
+  msg("nMsg", "Checking that no other device on this network has that name...", "info");
+  call("SetName", n).then(() => restarting("nMsg", "Renamed to " + n + ". The device restarts with its new name.", { where: renamedWhere(n) })).catch((e) => msg("nMsg", e, "err"));
+};
+$("fName").oninput = () => { $("fHost").textContent = hostOf($("fName").value.trim()) + ".local"; };
+$("fGo").onclick = () => {
+  const n = $("fName").value.trim(), needPw = !$("fPwBox").classList.contains("hidden");
+  const pw = needPw ? $("fPw").value : "";
+  if (needPw && pw !== $("fPw2").value) return msg("fMsg", "The two passwords differ.", "err");
+  msg("fMsg", "Checking that no other device on this network has that name...", "info");
+  call("FirstSetup", n, pw).then((r) => {
+    $("fPw").value = $("fPw2").value = "";
+    if (r && r.restart) restarting("fMsg", "Saved. The device restarts as " + n + ".", { where: renamedWhere(n) });
+    else { msg("fMsg", "Saved.", "good"); refresh(); }
+  }).catch((e) => msg("fMsg", e, "err"));
 };
 $("wGo").onclick = async () => {
   const ssid = netValue("wNet");
