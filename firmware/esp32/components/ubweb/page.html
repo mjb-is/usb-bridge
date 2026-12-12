@@ -1026,6 +1026,9 @@ function modeForm(d) {
 
 function render() {
   const e = ov.esp, w = e.wifi, peer = ov.peers[0];
+  // Logged in only, first: cards with a rule of their own (name card, USB speed,
+  // Home Assistant) then hide themselves again below.
+  document.querySelectorAll(".authOnly").forEach((el) => show(el, e.authed));
   document.title = ov.name + " (usb-bridge)";
   $("title").textContent = ov.name;
   $("subtitle").textContent = "Sharing node, firmware " + ov.version;
@@ -1208,7 +1211,6 @@ function render() {
       tp.appendChild(b);
     }
   }
-  document.querySelectorAll(".authOnly").forEach((el) => show(el, e.authed));
 
   // Button setup mode: the code is only ever shown after a login.
   show("codeAtDevice", !e.authed && e.setupWindow > 0);
