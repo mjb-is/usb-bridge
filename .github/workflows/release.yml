@@ -43,7 +43,7 @@ jobs:
     env:
       UB_VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # One source tree, one build directory per chip. The ESP32-S3 assets
       # keep their names; the ESP32-P4 (Waveshare ESP32-P4-WIFI6-DEV-KIT,
       # chip revision 3.x) gets its own.
@@ -74,7 +74,7 @@ jobs:
             cp usbbridge-esp32.bin "$fw/usb-bridge-esp32p4-${UB_VERSION}-ota.bin" &&
             python -m esptool --chip esp32p4 merge_bin -o "$fw/usb-bridge-esp32p4-${UB_VERSION}-full.bin" @flash_args)
           ls -l "$fw"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: firmware
           path: fw/
@@ -88,8 +88,8 @@ jobs:
       V: ${{ needs.version.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with:
           path: artifacts
       - name: Gather

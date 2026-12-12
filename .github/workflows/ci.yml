@@ -18,8 +18,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: gofmt
@@ -48,15 +48,15 @@ jobs:
             fi
             file "$f" | grep -q 'statically linked' || { echo "$f is not statically linked" >&2; exit 1; }
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: binaries
           path: dist/
   gui:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: gui/go.mod
       - name: GTK and WebKitGTK
@@ -72,7 +72,7 @@ jobs:
           GUI_ARCH=arm64 bash gui/build.sh windows "$VERSION"
           mv dist/usbbridge-gui.exe dist/usbbridge-gui-arm64.exe
           bash gui/build.sh windows "$VERSION"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: gui
           path: dist/
@@ -82,8 +82,8 @@ jobs:
     # instead of cross compiling against an arm64 sysroot.
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: gui/go.mod
       - name: GTK and WebKitGTK
@@ -97,7 +97,7 @@ jobs:
           file dist/usbbridge-gui
           file dist/usbbridge-gui | grep -q 'ARM aarch64' || { echo "not an arm64 binary" >&2; exit 1; }
           mv dist/usbbridge-gui dist/usbbridge-gui-linux-arm64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: gui-linux-arm64
           path: dist/
@@ -106,8 +106,8 @@ jobs:
     # install, upgrade and removal check of the amd64 .deb on the runner.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: nfpm
@@ -123,7 +123,7 @@ jobs:
           sudo apt-get install -y --reinstall "./$deb"
           sudo apt-get purge -y usb-bridge
           test ! -e /usr/bin/usbbridge
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: packages
           path: dist/packages/
@@ -144,8 +144,8 @@ jobs:
             arch: arm64
             machine: '0xAA64'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Windows binaries
@@ -170,7 +170,7 @@ jobs:
           $t = $si.GetType().InvokeMember('Property', 'GetProperty', $null, $si, @(7))
           "$($msi.Name) platform $t"
           if ($t -notlike '${{ matrix.arch }};*') { throw "MSI platform $t" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows-installers-${{ matrix.arch }}
           path: |
