@@ -6,6 +6,17 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-12
+
+### Fixed
+- ESP32 board page: the firmware Update button did nothing, and the Save
+  button on the "Name this device" card ran the firmware upload instead
+  ("Choose the firmware file first"). The two cards shared element ids; the
+  name card now has its own. Firmware updates from the page work again.
+- ESP32 board page: a named board showed the "Name this device" card on every
+  login, and the S3 showed the P4 only "USB speed" card. Cards with a rule of
+  their own now stay hidden when the rule says so.
+
 ## [0.3.1] - 2026-12-12
 
 ### Added
