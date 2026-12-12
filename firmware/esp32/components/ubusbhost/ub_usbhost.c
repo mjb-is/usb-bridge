@@ -110,6 +110,10 @@ typedef struct uh {
     usb_host_client_handle_t client;
     udev_t d[MAX_DEVS];
     int restarts;         // port restarts in a row without a device answering again
+    int restarting;       // restart_port is switching the port off and on (opens wait)
+    // Held by whoever may switch the port or use the watchdog's hub handles:
+    // restart_port, and the P4's stuck setup watchdog for each scan.
+    SemaphoreHandle_t port_mx;
     // Events from the callback, handled after usb_host_client_handle_events
     // returns (client task only, so no lock).
     uint8_t new_q[EVQ];
@@ -381,14 +385,37 @@ static void device_arrived(uh_t *u, uint8_t addr)
 
 #if CONFIG_IDF_TARGET_ESP32P4
 // Hubs the stuck setup watchdog has opened (the host library never reports
-// hubs to clients, so it finds them by address). Client task and watchdog
-// task, under the table lock.
+// hubs to clients, so it finds them by address). Under the table lock. Only
+// a holder of port_mx (the watchdog's scan, restart_port) opens or closes
+// them, so the watchdog never asks a hub through a handle closed under it
+// and nothing closes one twice; a hub that went is only marked here and
+// closed by the next scan.
 #define MAX_HUBS 4
 static struct {
     usb_device_handle_t dev;
     uint8_t addr;
+    uint8_t gone;  // reported gone: close it at the next scan
     char busid[sizeof(((ub_usb_device_t *)0)->busid)];
 } hubc[MAX_HUBS];
+
+// Closes the watchdog's hub handles: every one (all), or those gone. With
+// port_mx held.
+static void close_hubs(uh_t *u, int all)
+{
+    for (int i = 0; i < MAX_HUBS; i++) {
+        lock(u);
+        usb_device_handle_t h = hubc[i].dev;
+        int go = h != NULL && (all || hubc[i].gone);
+        if (go) {
+            hubc[i].dev = NULL;
+            hubc[i].gone = 0;
+        }
+        unlock(u);
+        if (go) {
+            usb_host_device_close(u->client, h);
+        }
+    }
+}
 #endif
 
 static void device_left(uh_t *u, usb_device_handle_t h)
@@ -399,10 +426,8 @@ static void device_left(uh_t *u, usb_device_handle_t h)
 #if CONFIG_IDF_TARGET_ESP32P4
         for (int i = 0; i < MAX_HUBS; i++) {
             if (hubc[i].dev == h) {
-                hubc[i].dev = NULL; // a hub the watchdog had open: let it go
-                unlock(u);
-                usb_host_device_close(u->client, h);
-                return;
+                hubc[i].gone = 1; // a hub the watchdog had open: it closes it
+                break;
             }
         }
 #endif
@@ -578,6 +603,12 @@ static void wd_task(void *arg)
     int tries = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(2000));
+        // Each scan holds port_mx: restart_port neither switches the port
+        // nor closes these hub handles meanwhile. While it does, skip.
+        if (xSemaphoreTake(u->port_mx, 0) != pdTRUE) {
+            continue;
+        }
+        close_hubs(u, 0); // hubs reported gone since the last scan
         wd_find_hubs(u);
         usb_device_handle_t hubs[MAX_HUBS] = {0};
         char ids[MAX_HUBS][sizeof(hubc[0].busid)];
@@ -599,12 +630,17 @@ static void wd_task(void *arg)
             if (wd_ctrl(u, hubs[i], 0xA0, 6, 0x2900, 0, 8) != 0) {
                 // Gone (unplugged, or the port went off): let go of it, so
                 // the library can free it; it is found again if it is back.
+                // (Only this scan closes it: port_mx is held.)
                 lock(u);
-                if (hubc[i].dev == hubs[i]) {
+                int mine = hubc[i].dev == hubs[i];
+                if (mine) {
                     hubc[i].dev = NULL;
+                    hubc[i].gone = 0;
                 }
                 unlock(u);
-                usb_host_device_close(u->client, hubs[i]);
+                if (mine) {
+                    usb_host_device_close(u->client, hubs[i]);
+                }
                 memset(since[i], 0, sizeof(since[i]));
                 continue;
             }
@@ -655,31 +691,31 @@ static void wd_task(void *arg)
             if (!pending) {
                 tries = 0;
             }
-            continue;
+            goto done;
         }
         if (tries >= 4) {
-            continue; // gave up; a scan without a stuck port starts again
+            goto done; // gave up; a scan without a stuck port starts again
         }
         tries++;
         UB_LOGW("usb: the device on %s did not answer during setup: starting the USB port again (try %d of 4)",
                 stuck_id, tries);
         memset(since, 0, sizeof(since));
+        lock(u);
+        u->restarting = 1; // sessions wait to open
+        unlock(u);
         // Let go of the hubs first: clients hear nothing when a hub goes,
         // and an open handle would keep it from being freed.
-        for (int i = 0; i < MAX_HUBS; i++) {
-            lock(u);
-            usb_device_handle_t h = hubc[i].dev;
-            hubc[i].dev = NULL;
-            unlock(u);
-            if (h) {
-                usb_host_device_close(u->client, h);
-            }
-        }
+        close_hubs(u, 1);
         usb_host_lib_set_root_port_power(false);
         vTaskDelay(pdMS_TO_TICKS(1000));
         force_full_speed();
         usb_host_lib_set_root_port_power(true);
+        lock(u);
+        u->restarting = 0;
+        unlock(u);
         vTaskDelay(pdMS_TO_TICKS(4000)); // time to set everything up again
+    done:
+        xSemaphoreGive(u->port_mx);
     }
 }
 #endif
@@ -870,11 +906,16 @@ static int restart_port(uh_t *u, udev_t *d, const char *why)
     for (int i = 0; i < MAX_DEVS; i++) {
         busy |= &u->d[i] != d && u->d[i].used && u->d[i].open;
     }
-    int tries = u->restarts;
-    if (!busy && tries < MAX_RESTARTS) {
+    int tries = u->restarts, already = u->restarting;
+    if (!busy && !already && tries < MAX_RESTARTS) {
         u->restarts++;
+        u->restarting = 1; // set under the lock: one restart at a time, and opens wait
     }
     unlock(u);
+    if (already) {
+        UB_LOGW("usb: %s %04x:%04x %s; the port is being restarted already", busid, vid, pid, why);
+        return -1;
+    }
     if (busy) {
         UB_LOGW("usb: %s %04x:%04x %s; another device is in use, so the port is not restarted: unplug it and plug it "
                 "in again",
@@ -886,33 +927,54 @@ static int restart_port(uh_t *u, udev_t *d, const char *why)
                 why, MAX_RESTARTS);
         return -1;
     }
+    // The P4's watchdog scan holds port_mx while it uses its hub handles or
+    // switches the port itself: wait for it to finish (a scan takes seconds).
+    if (xSemaphoreTake(u->port_mx, pdMS_TO_TICKS(15000)) != pdTRUE) {
+        lock(u);
+        u->restarting = 0;
+        unlock(u);
+        UB_LOGW("usb: %s %04x:%04x %s; the port is busy, not restarted", busid, vid, pid, why);
+        return -1;
+    }
     UB_LOGW("usb: %s %04x:%04x %s: restarting the USB port so it is set up afresh", busid, vid, pid, why);
 #if CONFIG_IDF_TARGET_ESP32P4
     // Let go of the hubs the watchdog holds: an open handle would keep a
     // hub from being freed.
-    for (int i = 0; i < MAX_HUBS; i++) {
-        lock(u);
-        usb_device_handle_t h = hubc[i].dev;
-        hubc[i].dev = NULL;
-        unlock(u);
-        if (h) {
-            usb_host_device_close(u->client, h);
+    close_hubs(u, 1);
+#endif
+    int ok = usb_host_lib_set_root_port_power(false) == ESP_OK;
+    if (!ok) {
+        UB_LOGW("usb: the port could not be switched off");
+    } else {
+        vTaskDelay(pdMS_TO_TICKS(500));
+#if CONFIG_IDF_TARGET_ESP32P4
+        force_full_speed();
+#endif
+        ok = usb_host_lib_set_root_port_power(true) == ESP_OK;
+        if (!ok) {
+            UB_LOGW("usb: the port could not be switched on again");
         }
     }
-#endif
-    if (usb_host_lib_set_root_port_power(false) != ESP_OK) {
-        UB_LOGW("usb: the port could not be switched off");
-        return -1;
+    xSemaphoreGive(u->port_mx);
+    lock(u);
+    u->restarting = 0;
+    unlock(u);
+    return ok ? 0 : -1;
+}
+
+// Waits (up to 5 s) while the port is being restarted, so a session does
+// not open a device that is about to go. Lock not held.
+static void wait_restart(uh_t *u)
+{
+    for (int w = 0; w < 50; w++) {
+        lock(u);
+        int r = u->restarting;
+        unlock(u);
+        if (!r) {
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
-    vTaskDelay(pdMS_TO_TICKS(500));
-#if CONFIG_IDF_TARGET_ESP32P4
-    force_full_speed();
-#endif
-    if (usb_host_lib_set_root_port_power(true) != ESP_OK) {
-        UB_LOGW("usb: the port could not be switched on again");
-        return -1;
-    }
-    return 0;
 }
 
 // After restart_port: waits up to 8 s for the old entry (old, with handle
@@ -920,10 +982,12 @@ static int restart_port(uh_t *u, udev_t *d, const char *why)
 // set up again. Lock not held.
 static udev_t *wait_back(uh_t *u, udev_t *old, usb_device_handle_t was, const char *busid, uint16_t vid, uint16_t pid)
 {
+    int seen_gone = 0; // latched: the device may come back in the same entry with the same handle
     for (int waited = 0; waited < 8000; waited += 100) {
         vTaskDelay(pdMS_TO_TICKS(100));
         lock(u);
-        if (old->used && old->dev == was) {
+        seen_gone |= !(old->used && old->dev == was);
+        if (!seen_gone) {
             unlock(u); // not gone yet
             continue;
         }
@@ -943,6 +1007,7 @@ static udev_t *wait_back(uh_t *u, udev_t *old, usb_device_handle_t was, const ch
 static int open_dev(uh_t *u, const char *busid, ub_devinfo_t *info, ub_complete_fn done, void *arg, void **h,
                     int may_restart)
 {
+    wait_restart(u);
     lock(u);
     udev_t *d = NULL;
     for (int i = 0; i < MAX_DEVS; i++) {
@@ -1008,6 +1073,9 @@ static int open_dev(uh_t *u, const char *busid, ub_devinfo_t *info, ub_complete_
     if (reset_toggles(u, d, dev) == 0) {
         lock(u);
         u->restarts = 0;
+        // A cut command an earlier session's end could not cure (port
+        // restart refused) is not this session's: it sets it again if so.
+        d->bot_busy = 0;
         unlock(u);
         return UB_ST_OK;
     }
@@ -1590,6 +1658,7 @@ ub_backend_t *ub_usbhost_start(int high_speed)
     u->base.ops = &uh_ops;
     u->base.ctx = u;
     u->lock = xSemaphoreCreateRecursiveMutex();
+    u->port_mx = xSemaphoreCreateMutex();
     prev_vprintf = esp_log_set_vprintf(log_hook);
 #if CONFIG_UB_USB_DEBUG_LOG
     static const char *const tags[] = {"USB HOST", "USBH", "HUB", "ENUM", "EXT_HUB", "EXT_PORT", "HCD DWC", "usb_phy"};
