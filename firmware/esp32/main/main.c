@@ -166,6 +166,19 @@ static void set_setting(const char *key, const char *val)
     }
 }
 
+// Is the setting stored at all (even empty)?
+static int has_setting(const char *key)
+{
+    nvs_handle_t h;
+    size_t n = 0;
+    int r = 0;
+    if (nvs_open(NVS_CFG, NVS_READONLY, &h) == ESP_OK) {
+        r = nvs_get_str(h, key, NULL, &n) == ESP_OK;
+        nvs_close(h);
+    }
+    return r;
+}
+
 static void erase_setting(const char *key)
 {
     nvs_handle_t h;
@@ -325,13 +338,17 @@ static void ha_restart(void) { ubweb_restart_later(1000); }
 // ---- mDNS ----
 
 // The host name for a device name: letters, digits and '-' only (a name's
-// '.' and '_' become '-').
+// '.' and '_' become '-'), at most 63, never ending in '-' (a DNS label may
+// not). Names start with a letter or digit (ub_valid_name).
 static void host_from_name(const char *name, char *out, size_t cap)
 {
     size_t o = 0;
-    for (const char *p = name; *p && o + 1 < cap; p++) {
+    for (const char *p = name; *p && o + 1 < cap && o < 63; p++) {
         char c = *p;
         out[o++] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) ? c : '-';
+    }
+    while (o > 0 && out[o - 1] == '-') {
+        o--;
     }
     out[o] = 0;
 }
@@ -806,27 +823,41 @@ void app_main(void)
     // radio of its own (its Wi-Fi is an ESP32-C6 on the board).
     uint8_t smac[6];
     esp_base_mac_addr_get(smac);
-    // mDNS host name: stored ("mdns", only on boards set up before names
-    // were asked for), else from the name.
+    // mDNS host name, NVS "mdns": a host name kept from before names were
+    // asked for, or "=" for "follow the name" (set with every chosen name).
+    // Missing on a board in use (password changed) means it was upgraded:
+    // it keeps usb-bridge-xxxxxx.local, which peers and bookmarks know, even
+    // with a stored name, until it is renamed. A new board follows its name.
+    // Decided once, at the first start of firmware with names (NVS
+    // "names_v"): a board set up later by its user is not "upgraded".
     static char mdns_name[72];
     char host[64];
     setting("mdns", "", host, sizeof(host));
+    char nv[4];
+    setting("names_v", "", nv, sizeof(nv));
+    int upgraded = !nv[0] && !ubweb_default_password();
+    if (!nv[0]) {
+        set_setting("names_v", "1");
+    }
+    if (upgraded && !has_setting("mdns")) {
+        snprintf(host, sizeof(host), "usb-bridge-%02x%02x%02x", smac[3], smac[4], smac[5]);
+        set_setting("mdns", host);
+        ESP_LOGI(TAG, "kept the mDNS name this board had: %s.local", host);
+    }
     if (!name[0] || !ub_valid_name(name)) {
-        if (!ubweb_default_password()) {
+        if (upgraded) {
             // A board already in use, from before names were asked for:
-            // keep the names it always had (peers know it by them).
+            // keep the name it always had (peers know it by it).
             snprintf(name, sizeof(name), "esp-%02x%02x%02x", smac[3], smac[4], smac[5]);
-            snprintf(host, sizeof(host), "usb-bridge-%02x%02x%02x", smac[3], smac[4], smac[5]);
             set_setting("name", name);
-            set_setting("mdns", host);
-            ESP_LOGI(TAG, "kept the names this board had: %s, %s.local", name, host);
+            ESP_LOGI(TAG, "kept the name this board had: %s", name);
         } else {
             // New: the page asks for a name at the first login (with the
             // password), and mDNS adds "-2" if another device has this one.
             snprintf(name, sizeof(name), "%s", UBWEB_DEFAULT_NAME);
         }
     }
-    if (!host[0]) {
+    if (!host[0] || strcmp(host, "=") == 0) {
         host_from_name(name, host, sizeof(host));
     }
     snprintf(mdns_name, sizeof(mdns_name), "%s.local", host);

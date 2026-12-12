@@ -1311,7 +1311,7 @@ function mdnsHost() {
   return m ? (m.endsWith(".local") ? m : m + ".local") : "";
 }
 // The host name a device name gives (as the firmware makes it).
-function hostOf(name) { return (name || "").replace(/[^A-Za-z0-9-]/g, "-"); }
+function hostOf(name) { return (name || "").replace(/[^A-Za-z0-9-]/g, "-").slice(0, 63).replace(/-+$/, ""); }
 // After a rename the page is at the new name's address when it was opened
 // by name.
 function renamedWhere(name) {

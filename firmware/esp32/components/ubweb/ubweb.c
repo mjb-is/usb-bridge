@@ -101,20 +101,27 @@ int ubweb_default_password(void) { return !password_set(); }
 #define NEED_NAME "choose a name for this device first (Status): pairing is refused until then"
 
 // A name was chosen: stored, or built in (CONFIG_UB_NODE_NAME), which shows
-// as a name other than the default.
+// as a name other than the default. (The buffer holds any valid name: a
+// short one made nvs_get_str fail for names of 8 characters or more, so a
+// board that kept "usb-bridge" never counted as named.)
 static int name_chosen(void)
 {
-    char v[8];
+    char v[UB_NAME_MAX + 1];
     return (cfg_get("name", v, sizeof(v)) == 0 && v[0]) || strcmp(cfg.node->name, UBWEB_DEFAULT_NAME) != 0;
 }
 
-#define NAME_RULES "a name has letters, digits, '.', '_' and '-' (up to 63), starting with a letter or digit"
+#define NAME_RULES                                                                                                    \
+    "a name has letters, digits, '.', '_' and '-' (up to 63), starting and ending with a letter or digit"
 
-// Checks a new name: valid, and not used by another device on the network.
+// Checks a new name: valid (and ending in a letter or digit, so its host
+// name is a valid DNS label), and not used by another device on the network.
 // 0, or -1 with err set.
 static int check_new_name(const char *name, char *err, size_t cap)
 {
-    if (!ub_valid_name(name)) {
+    size_t l = name ? strlen(name) : 0;
+    char last = l ? name[l - 1] : 0;
+    int ends_ok = (last >= 'a' && last <= 'z') || (last >= 'A' && last <= 'Z') || (last >= '0' && last <= '9');
+    if (!ub_valid_name(name) || !ends_ok) {
         snprintf(err, cap, NAME_RULES);
         return -1;
     }
@@ -127,10 +134,12 @@ static int check_new_name(const char *name, char *err, size_t cap)
     return 0;
 }
 
-// Stores a chosen name; the mDNS host name follows it from the next start.
+// Stores a chosen name; the mDNS host name follows it from the next start
+// (NVS "mdns" set to "=", main.c: an upgraded board without "mdns" keeps
+// its old usb-bridge-xxxxxx host name until it is renamed).
 static int store_name(const char *name)
 {
-    return cfg_set("name", name) == 0 && cfg_set("mdns", "") == 0 ? 0 : -1;
+    return cfg_set("name", name) == 0 && cfg_set("mdns", "=") == 0 ? 0 : -1;
 }
 
 // ---- restart ----
@@ -1088,8 +1097,9 @@ static esp_err_t m_setup(httpd_req_t *r, cJSON *args)
     if (ssid[0] && (!valid_ssid(ssid) || !valid_wifi_pass(wpass))) {
         return reply_error(r, "the Wi-Fi network name must have 1 to 32 characters and its password 8 to 63 (or none)");
     }
-    if (name[0] && !ub_valid_name(name)) {
-        return reply_error(r, NAME_RULES);
+    char nerr[200];
+    if (name[0] && check_new_name(name, nerr, sizeof(nerr)) != 0) {
+        return reply_error(r, nerr);
     }
     char err[96];
     if (ppass[0] && store_password(ppass, err, sizeof(err)) != 0) {
@@ -1320,6 +1330,11 @@ static esp_err_t m_first_setup(httpd_req_t *r, cJSON *args)
     }
     if (!password_set() && !pw[0]) {
         return reply_error(r, "choose a new page password: admin cannot stay");
+    }
+    if (password_set() && pw[0]) {
+        // Only the default is replaced here; a password of the user's own
+        // is changed in Settings, which asks for the current one.
+        return reply_error(r, "the page password is already changed: change it in Settings (it asks for the current one)");
     }
     int rename = strcmp(name, cfg.node->name) != 0 || !name_chosen();
     if (rename && check_new_name(name, err, sizeof(err)) != 0) {
