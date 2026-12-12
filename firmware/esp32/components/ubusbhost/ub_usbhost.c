@@ -79,6 +79,8 @@ struct udev {
     uint8_t addr;
     usb_device_handle_t dev;
     int is_hub;
+    int placed;           // bus id known (see place_all); not listed before
+    uint8_t hub_port;     // port on its hub (0: the board's own port)
     int gone;             // unplugged while open: close the handle later
     ub_devinfo_t info;
     char reason[96];      // why it cannot be used now, or ""
@@ -226,9 +228,19 @@ static udev_t *by_handle(uh_t *u, usb_device_handle_t h)
 // Bus id as Linux names it: "1-1" on the port, "1-1.3" on port 3 of the hub
 // there, "1-1.3.2" one level further. Hubs are not reported to clients, so
 // walk up the parents (device info works on any handle).
-static void make_busid(uh_t *u, const usb_device_info_t *di, char *out, size_t cap)
+//
+// The USB Host Library (esp-usb 1.6.1, IDF-10023) leaves the parent handle
+// NULL for every device and keeps only the port number on the parent hub:
+// 0 on the board's own port, 1 and up behind a hub. So a device behind a hub
+// is not named here; place_all finds its hub by asking the hubs. Returns 1
+// when the bus id is known.
+static int make_busid(uh_t *u, const usb_device_info_t *di, char *out, size_t cap)
 {
     (void)u;
+    if (di->parent.dev_hdl == NULL && di->parent.port_num != 0) {
+        out[0] = 0;
+        return 0;
+    }
     uint8_t ports[8];
     int n = 0;
     usb_parent_dev_info_t p = di->parent;
@@ -244,6 +256,7 @@ static void make_busid(uh_t *u, const usb_device_info_t *di, char *out, size_t c
     for (int i = n - 1; i >= 0 && o < cap; i--) {
         o += (size_t)snprintf(out + o, cap - o, ".%u", ports[i]);
     }
+    return 1;
 }
 
 // ---- channel accounting ----
@@ -327,6 +340,9 @@ static void fs_task(void *arg)
 
 static const char *speed_name(int s) { return s == UB_SPEED_LOW ? "low" : s == UB_SPEED_FULL ? "full" : "high"; }
 
+// Given when a device behind a hub arrives: the hub task names it at once.
+static SemaphoreHandle_t place_sem;
+
 static void device_arrived(uh_t *u, uint8_t addr)
 {
     usb_device_handle_t dev;
@@ -363,7 +379,8 @@ static void device_arrived(uh_t *u, uint8_t addr)
     d->dev = dev;
     d->is_hub = dd->bDeviceClass == 0x09; // hub class
     ub_usb_device_t *r = &d->info.dev;
-    make_busid(u, &di, r->busid, sizeof(r->busid));
+    d->hub_port = di.parent.port_num;
+    d->placed = make_busid(u, &di, r->busid, sizeof(r->busid));
     snprintf(r->path, sizeof(r->path), PATH_PREFIX "%s", r->busid);
     r->busnum = 1;
     r->devnum = di.dev_addr;
@@ -381,24 +398,34 @@ static void device_arrived(uh_t *u, uint8_t addr)
     utf16_to_str(di.str_desc_product, d->info.product, sizeof(d->info.product));
     utf16_to_str(di.str_desc_serial_num, d->info.serial, sizeof(d->info.serial));
     d->mps0 = dd->bMaxPacketSize0;
+    int placed = d->placed;
     unlock(u);
-    UB_LOGI("usb: %s %s %04x:%04x %s %s (%s speed, %d interfaces, address %u)", d->is_hub ? "hub" : "device", r->busid,
+    char where[sizeof(r->busid) + 20];
+    if (placed) {
+        snprintf(where, sizeof(where), "%s", r->busid);
+    } else {
+        snprintf(where, sizeof(where), "on port %u of a hub", (unsigned)di.parent.port_num);
+    }
+    UB_LOGI("usb: %s %s %04x:%04x %s %s (%s speed, %d interfaces, address %u)", d->is_hub ? "hub" : "device", where,
             r->id_vendor, r->id_product, d->info.manufacturer, d->info.product, speed_name(r->speed),
             r->num_interfaces, addr);
+    if (!placed) {
+        xSemaphoreGive(place_sem); // place_all names it
+    }
 }
 
-#if CONFIG_IDF_TARGET_ESP32P4
-// Hubs the stuck setup watchdog has opened (the host library never reports
-// hubs to clients, so it finds them by address). Under the table lock. Only
-// a holder of port_mx (the watchdog's scan, restart_port) opens or closes
-// them, so the watchdog never asks a hub through a handle closed under it
-// and nothing closes one twice; a hub that went is only marked here and
-// closed by the next scan.
-#define MAX_HUBS 4
+// Hubs the hub task has opened (the host library never reports hubs to
+// clients, so it finds them by address). Under the table lock. Only a holder
+// of port_mx (the hub task's scan, restart_port) opens or closes them, so the
+// task never asks a hub through a handle closed under it and nothing closes
+// one twice; a hub that went is only marked here and closed by the next scan.
+#define MAX_HUBS 6
 static struct {
     usb_device_handle_t dev;
     uint8_t addr;
-    uint8_t gone;  // reported gone: close it at the next scan
+    uint8_t gone;   // reported gone: close it at the next scan
+    uint8_t port;   // port on its own hub (0: the board's own port)
+    uint8_t placed; // busid known
     char busid[sizeof(((ub_usb_device_t *)0)->busid)];
 } hubc[MAX_HUBS];
 
@@ -420,21 +447,18 @@ static void close_hubs(uh_t *u, int all)
         }
     }
 }
-#endif
 
 static void device_left(uh_t *u, usb_device_handle_t h)
 {
     lock(u);
     udev_t *d = by_handle(u, h);
     if (d == NULL) {
-#if CONFIG_IDF_TARGET_ESP32P4
         for (int i = 0; i < MAX_HUBS; i++) {
             if (hubc[i].dev == h) {
-                hubc[i].gone = 1; // a hub the watchdog had open: it closes it
+                hubc[i].gone = 1; // a hub the hub task had open: it closes it
                 break;
             }
         }
-#endif
         unlock(u);
         return;
     }
@@ -485,10 +509,12 @@ static void client_task(void *arg)
     }
 }
 
-#if CONFIG_IDF_TARGET_ESP32P4
-// ---- stuck setup watchdog (P4) ----
+// ---- hub task: bus ids behind hubs, and the stuck setup watchdog (P4) ----
 //
-// On the Waveshare board a USB 2 drive behind the hub, with the hub at full
+// Every 2 s, and at once when a device arrives behind a hub, the task opens
+// the hubs it has not opened yet and names what is behind them (place_all).
+//
+// Stuck setup watchdog, P4 only. On the Waveshare board a USB 2 drive behind the hub, with the hub at full
 // speed, sometimes never answers the first request of its setup (about one
 // start in two). The host library has no timeout there and sets up one
 // device at a time, so every port after it stays dark too. This task asks
@@ -587,7 +613,8 @@ static void wd_find_hubs(uh_t *u)
                 if (hubc[i].dev == NULL) {
                     hubc[i].dev = h;
                     hubc[i].addr = addrs[a];
-                    make_busid(u, &di, hubc[i].busid, sizeof(hubc[i].busid));
+                    hubc[i].port = di.parent.port_num;
+                    hubc[i].placed = (uint8_t)make_busid(u, &di, hubc[i].busid, sizeof(hubc[i].busid));
                     keep = 1;
                 }
             }
@@ -599,14 +626,117 @@ static void wd_find_hubs(uh_t *u)
     }
 }
 
+// Whether a hub or device already has this bus id. Under the lock.
+static int busid_taken(uh_t *u, const char *id)
+{
+    for (int k = 0; k < MAX_DEVS; k++) {
+        if (u->d[k].used && u->d[k].placed && !u->d[k].gone && strcmp(u->d[k].info.dev.busid, id) == 0) {
+            return 1;
+        }
+    }
+    for (int k = 0; k < MAX_HUBS; k++) {
+        if (hubc[k].dev != NULL && hubc[k].placed && strcmp(hubc[k].busid, id) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// The bus id for something on port p of a hub: the first named hub with a
+// device connected and enabled on port p and nothing named there yet. 1 when
+// found. Asks the hubs (control requests), so never on the client task.
+static int place_one(uh_t *u, uint8_t p, char *out, size_t cap)
+{
+    for (int i = 0; i < MAX_HUBS; i++) {
+        char want[sizeof(hubc[0].busid)];
+        lock(u);
+        usb_device_handle_t h = hubc[i].placed ? hubc[i].dev : NULL;
+        int fits = h != NULL && snprintf(want, sizeof(want), "%s.%u", hubc[i].busid, (unsigned)p) < (int)sizeof(want) &&
+                   !busid_taken(u, want);
+        unlock(u);
+        if (!fits) {
+            continue;
+        }
+        if (wd_ctrl(u, h, 0xA3, 0, 0, p, 4) != 0) {
+            continue; // GET_STATUS of the port: no such port, or the hub went
+        }
+        int status = wd_q.data[0] | wd_q.data[1] << 8;
+        if ((status & 3) == 3) { // connected and enabled
+            snprintf(out, cap, "%s", want);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Names the hubs and devices behind hubs that have no bus id yet, hubs
+// first and in order of address (a hub is set up before what is behind it),
+// until a round names nothing more. What has no hub to go on waits for the
+// next scan. Only the hub task calls this, with port_mx held.
+static void place_all(uh_t *u)
+{
+    for (int round = 0; round < 8; round++) {
+        int named = 0;
+        for (;;) { // hubs, lowest address first
+            int best = -1;
+            lock(u);
+            for (int i = 0; i < MAX_HUBS; i++) {
+                if (hubc[i].dev != NULL && !hubc[i].placed && hubc[i].port != 0 &&
+                    (best < 0 || hubc[i].addr < hubc[best].addr)) {
+                    best = i;
+                }
+            }
+            uint8_t p = best >= 0 ? hubc[best].port : 0;
+            unlock(u);
+            char id[sizeof(hubc[0].busid)];
+            if (best < 0 || !place_one(u, p, id, sizeof(id))) {
+                break;
+            }
+            lock(u);
+            hubc[best].placed = 1;
+            snprintf(hubc[best].busid, sizeof(hubc[best].busid), "%s", id);
+            unlock(u);
+            UB_LOGI("usb: hub at address %u is %s", hubc[best].addr, id);
+            named++;
+        }
+        for (int i = 0; i < MAX_DEVS; i++) {
+            lock(u);
+            udev_t *d = &u->d[i];
+            int want = d->used && !d->placed && !d->gone;
+            uint8_t p = d->hub_port, addr = d->addr;
+            unlock(u);
+            char id[sizeof(hubc[0].busid)];
+            if (!want || !place_one(u, p, id, sizeof(id))) {
+                continue;
+            }
+            lock(u);
+            if (d->used && !d->placed && d->addr == addr) {
+                snprintf(d->info.dev.busid, sizeof(d->info.dev.busid), "%s", id);
+                snprintf(d->info.dev.path, sizeof(d->info.dev.path), PATH_PREFIX "%s", id);
+                d->placed = 1;
+                named++;
+                UB_LOGI("usb: device %04x:%04x at address %u is %s", d->info.dev.id_vendor, d->info.dev.id_product,
+                        addr, id);
+            }
+            unlock(u);
+        }
+        if (named == 0) {
+            break;
+        }
+    }
+}
+
 static void wd_task(void *arg)
 {
     uh_t *u = arg;
     wd_q.done = xSemaphoreCreateBinary();
+#if CONFIG_IDF_TARGET_ESP32P4
     static TickType_t since[MAX_HUBS][8];
     int tries = 0;
+#endif
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(2000));
+        // Every 2 s, or at once for a device that needs naming.
+        xSemaphoreTake(place_sem, pdMS_TO_TICKS(2000));
         // Each scan holds port_mx: restart_port neither switches the port
         // nor closes these hub handles meanwhile. While it does, skip.
         if (xSemaphoreTake(u->port_mx, 0) != pdTRUE) {
@@ -614,11 +744,17 @@ static void wd_task(void *arg)
         }
         close_hubs(u, 0); // hubs reported gone since the last scan
         wd_find_hubs(u);
+        place_all(u);
+#if !CONFIG_IDF_TARGET_ESP32P4
+        xSemaphoreGive(u->port_mx);
+    }
+}
+#else
         usb_device_handle_t hubs[MAX_HUBS] = {0};
         char ids[MAX_HUBS][sizeof(hubc[0].busid)];
         lock(u);
         for (int i = 0; i < MAX_HUBS; i++) {
-            hubs[i] = hubc[i].dev;
+            hubs[i] = hubc[i].placed ? hubc[i].dev : NULL; // not named yet: its ports wait
             snprintf(ids[i], sizeof(ids[i]), "%s", hubc[i].busid);
         }
         unlock(u);
@@ -663,12 +799,17 @@ static void wd_task(void *arg)
                     if (u->d[k].used && strcmp(u->d[k].info.dev.busid, want) == 0) {
                         present = 1;
                     }
+                    // Set up but not named yet (place_all): it may be this one.
+                    if (u->d[k].used && !u->d[k].placed && u->d[k].hub_port == p) {
+                        present = 1;
+                    }
                     if (!u->d[k].used) {
                         full = 0;
                     }
                 }
                 for (int k = 0; k < MAX_HUBS; k++) {
                     present |= hubc[k].dev != NULL && strcmp(hubc[k].busid, want) == 0;
+                    present |= hubc[k].dev != NULL && !hubc[k].placed && hubc[k].port == p;
                 }
                 unlock(u);
                 if ((status & 3) == 3 && !present && !full) { // connected and enabled, nothing set up
@@ -752,7 +893,7 @@ static int uh_list(ub_backend_t *b, ub_devinfo_t *out, int max)
     int n = 0;
     for (int i = 0; i < MAX_DEVS && n < max; i++) {
         udev_t *d = &u->d[i];
-        if (d->used && !d->is_hub && !d->gone) {
+        if (d->used && d->placed && !d->is_hub && !d->gone) {
             out[n] = d->info;
             snprintf(out[n].unavailable, sizeof(out[n].unavailable), "%s", d->reason);
             n++;
@@ -1084,11 +1225,9 @@ static int restart_port(uh_t *u, udev_t *d, const char *why)
         return 0;
     }
     UB_LOGW("usb: %s %04x:%04x %s: restarting the USB port so it is set up afresh", busid, vid, pid, why);
-#if CONFIG_IDF_TARGET_ESP32P4
-    // Let go of the hubs the watchdog holds: an open handle would keep a
+    // Let go of the hubs the hub task holds: an open handle would keep a
     // hub from being freed.
     close_hubs(u, 1);
-#endif
     int ok = usb_host_lib_set_root_port_power(false) == ESP_OK;
     if (!ok) {
         UB_LOGW("usb: the port could not be switched off");
@@ -1847,6 +1986,7 @@ ub_backend_t *ub_usbhost_start(int high_speed)
     u->base.ctx = u;
     u->lock = xSemaphoreCreateRecursiveMutex();
     u->port_mx = xSemaphoreCreateMutex();
+    place_sem = xSemaphoreCreateBinary();
     prev_vprintf = esp_log_set_vprintf(log_hook);
 #if CONFIG_UB_USB_DEBUG_LOG
     static const char *const tags[] = {"USB HOST", "USBH", "HUB", "ENUM", "EXT_HUB", "EXT_PORT", "HCD DWC", "usb_phy"};
@@ -1893,9 +2033,7 @@ ub_backend_t *ub_usbhost_start(int high_speed)
         return NULL;
     }
     xTaskCreatePinnedToCore(client_task, "usb_client", 6144, u, 9, NULL, 0);
-#if CONFIG_IDF_TARGET_ESP32P4
     xTaskCreatePinnedToCore(wd_task, "usb_wd", 4096, u, 5, NULL, 0);
-#endif
 #if CONFIG_IDF_TARGET_ESP32P4
     UB_LOGI("usb: host ready on the high speed port, running at %s speed (hubs supported), waiting for devices",
             port_high_speed ? "high" : "full");
