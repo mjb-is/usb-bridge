@@ -68,13 +68,15 @@ This is the plan, in rough order. Nothing here is promised.
 
 ## Next
 
-- ESP32-S3 on real sticks: a Zigbee coordinator (Sonoff ZBDongle-P, CP2102)
-  in both modes (USB/IP and serial port), a Bluetooth dongle, unplug and
-  replug, a hub, and a real W5500 module. These are expected to work but are
-  not yet tested on the S3 (the P4 has been tested with a Zigbee stick in
-  both modes, a Bluetooth dongle, a thumb drive and hubs). The S3 board needs
-  its 5 V output enabled first (bridge the IN-OUT pads on the GoouuuTech
-  board).
+- ESP32-S3: a real W5500 module, and the Zigbee coordinator in serial port
+  mode. Tested on the S3 so far (December 2026): a Sonoff Zigbee stick in
+  USB/IP mode, a Bluetooth dongle, USB sticks, and a hub with a headset base,
+  a Bluetooth dongle and a USB stick (0.3.3 gives each its own bus id). The
+  S3 board needs its 5 V output enabled first (bridge the USB-OTG pads on
+  the GoouuuTech board).
+- ESP32-S3: say "not enough USB channels" when a device is refused because
+  another device holds the channels (today the node reports only "device in
+  error state").
 - ESP32, both boards: 433 MHz, Z-Wave, Thread and Matter sticks. Expected to
   work but not yet tested on hardware.
 - Serial mode on the Linux and Windows nodes is built (see the changelog);

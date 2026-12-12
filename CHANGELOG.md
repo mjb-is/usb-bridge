@@ -6,6 +6,20 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-12
+
+### Fixed
+- ESP32-S3 (and the P4 at USB speed Full or High): every device behind a
+  hub had the bus id 1-1, so devices on a hub could not be told apart and
+  attaching by bus id could pick the wrong one. The ESP-IDF USB host
+  library (esp-usb 1.6.1) does not record which hub a device is on
+  (Espressif's TODO IDF-10023), only the port number on it. The board now
+  asks the hubs which port each new device is on and lists a device once
+  its bus id is known: for example 1-1.2, 1-1.3 and 1-1.4 on a 4 port hub.
+  Tested on an S3 with a hub holding a headset base, a Bluetooth adapter and
+  a USB stick, each attached by its bus id. The P4 in Mixed (the default)
+  already named them correctly and is unchanged.
+
 ## [0.3.2] - 2026-12-12
 
 ### Fixed

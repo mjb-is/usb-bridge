@@ -60,7 +60,11 @@ Why, on the ESP32-S3:
 * 8 host channels. The S3's USB host has 8 channels. A hub takes 2, and
   each device takes 1 plus 1 for each endpoint it uses. That is one simple
   hub with 2 or 3 small devices at most. Devices that do not fit show as
-  "unavailable: not enough USB channels". (The P4 has 16 channels.)
+  "unavailable: not enough USB channels". A device that fits alone can
+  still be refused while another busy device holds the channels: tested
+  with a hub holding a headset base, a Bluetooth adapter and a USB stick,
+  the Bluetooth adapter attached only once the headset was detached, and
+  the node reported only "device in error state". (The P4 has 16 channels.)
 * Docks do not work on the S3. A USB-C dock holds several internal hubs, a
   Billboard device, an Ethernet adapter and often HDMI, which use up all 8
   channels before anything plugged into the dock is reached. (On the P4 a
@@ -80,7 +84,7 @@ Why, on the ESP32-S3:
 |---|---|
 | Serial adapters (CP210x, CH34x, FTDI, CDC ACM) | Wi-Fi and Ethernet adapters |
 | Zigbee coordinator sticks (tested on the P4) | USB drives, card readers, SSDs (a USB 2 drive works on the P4) |
-| 433/868 MHz radio sticks, Thread and Matter sticks, Z-Wave sticks (expected to work, not tested on either board); Bluetooth dongles (tested on the P4, expected on the S3) | Webcams and capture cards (isochronous; the P4 in Mixed carries a full speed headset, with limits) |
+| 433/868 MHz radio sticks, Thread and Matter sticks, Z-Wave sticks (expected to work, not tested on either board); Bluetooth dongles (tested on both) | Webcams and capture cards (isochronous; the P4 in Mixed carries a full speed headset, with limits) |
 | S3: one simple hub with 2 or 3 of the above. P4: hubs and docks | HDMI and display adapters; S3: USB-C docks |
 
 ### A device that stops answering (ESP-IDF backend: the S3, and the P4 at full or high speed)
@@ -647,7 +651,7 @@ port to a computer with Python and run, for example on the P4:
 
 ```
 pip install esptool
-python -m esptool --chip esp32p4 write_flash 0x0 usb-bridge-esp32p4-0.3.2-full.bin
+python -m esptool --chip esp32p4 write_flash 0x0 usb-bridge-esp32p4-0.3.3-full.bin
 ```
 
 Use `--chip esp32s3` and the `usb-bridge-esp32-...` file for the S3. If
