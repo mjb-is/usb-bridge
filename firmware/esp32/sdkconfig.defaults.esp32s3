@@ -12,6 +12,14 @@ CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=64
 CONFIG_ESP_WIFI_RX_BA_WIN=16
 CONFIG_ESP_WIFI_TX_BA_WIN=32
 
+# Ports of a hub: more time after power on and after a reset before the
+# first request (the host library tries a port only once). Without them a
+# SanDisk Ultra behind a 4 port hub failed its first descriptor request
+# (CHECK_SHORT_DEV_DESC), and the library disabled the port. Same as the P4.
+CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS=100
+CONFIG_USB_HOST_EXT_PORT_CUSTOM_POWER_ON_DELAY_ENABLE=y
+CONFIG_USB_HOST_EXT_PORT_CUSTOM_POWER_ON_DELAY_MS=500
+
 # Wired network: a WIZnet W5500 on SPI.
 CONFIG_ETH_USE_SPI_ETHERNET=y
 CONFIG_ETH_SPI_ETHERNET_W5500=y
