@@ -11,7 +11,7 @@ cmake_minimum_required(VERSION 3.16)
 if(DEFINED ENV{UB_VERSION} AND NOT "$ENV{UB_VERSION}" STREQUAL "")
   set(PROJECT_VER "$ENV{UB_VERSION}")   # release builds: the tag's version
 else()
-  set(PROJECT_VER "0.3.0")
+  set(PROJECT_VER "0.3.1")
 endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(usbbridge-esp32)

@@ -6,6 +6,8 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-12
+
 ### Added
 - Quick resends to ESP32 boards on the Linux node: when it attaches a device
   from a peer on a private IPv4 address, the node shortens TCP's minimum
