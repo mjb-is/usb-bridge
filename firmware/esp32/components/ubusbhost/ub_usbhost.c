@@ -862,6 +862,7 @@ static void drain_cb(usb_transfer_t *x)
 // 0 when nothing came, -1 on an error. The interface is claimed.
 #define DRAIN_CHUNK 4096
 #define DRAIN_MAX (1024 * 1024) // more than any read Linux sends (240 KiB at most)
+#define DRAIN_MS 3000           // 240 KiB at full speed takes well under 1 s
 
 static int drain_in(uh_t *u, usb_device_handle_t dev, uint8_t ep, uint16_t mps)
 {
@@ -895,8 +896,10 @@ static int drain_in(uh_t *u, usb_device_handle_t dev, uint8_t ep, uint16_t mps)
         // Nothing waiting: cancel the read (our toggle stays where it is, as
         // the device's does) and wait for it to come back.
         reset_endpoint(dev, ep, 0);
-        xSemaphoreTake(q->done, pdMS_TO_TICKS(500));
         got = 0;
+        if (xSemaphoreTake(q->done, pdMS_TO_TICKS(500)) == pdTRUE && q->status == USB_TRANSFER_STATUS_COMPLETED) {
+            got = q->actual; // it finished just as the wait ran out: count it
+        }
     }
     nodata_put(q);
     return got;
@@ -932,8 +935,15 @@ static int bot_recover(uh_t *u, usb_device_handle_t dev, uint8_t iface, uint8_t 
     reset_endpoint(dev, out, 1);
     // Until nothing more comes: a SanDisk Ultra went on sending the rest of
     // a cut read after the storage reset, well past 32 KiB (12/12).
-    int drained = 0;
+    // Also bounded in time, so a drive trickling short packets cannot hold
+    // the session's end: past DRAIN_MS the port is restarted instead.
+    int drained = 0, too_long = 0;
+    TickType_t t0 = xTaskGetTickCount();
     while (drained < DRAIN_MAX) {
+        if (xTaskGetTickCount() - t0 > pdMS_TO_TICKS(DRAIN_MS)) {
+            too_long = 1;
+            break;
+        }
         int got = drain_in(u, dev, in, mps);
         if (got <= 0) {
             if (got < 0) {
@@ -945,7 +955,7 @@ static int bot_recover(uh_t *u, usb_device_handle_t dev, uint8_t iface, uint8_t 
         }
         drained += got;
     }
-    if (drained >= DRAIN_MAX) {
+    if (drained >= DRAIN_MAX || too_long) {
         snprintf(how, cap, "storage reset ok, but it kept sending data (%d bytes dropped)", drained);
         return 0; // the port restart is all that is left
     }
@@ -1785,6 +1795,11 @@ static void uh_close(ub_backend_t *b, void *h)
         UB_LOGI("usb: %s session end: every request answered", busid);
     }
     lock(u);
+    // Read again: the device may have gone during the recovery or release
+    // (device_left only marks it while it is open), and is then closed here,
+    // not restarted. Under the same lock as open = 0, so it cannot change
+    // between.
+    gone = d->gone;
     d->open = 0;
     // Channels came free: devices refused for lack of them may try again.
     for (int i = 0; i < MAX_DEVS; i++) {
