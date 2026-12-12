@@ -785,6 +785,7 @@ static int storage_ep(udev_t *d, uint8_t addr);
 typedef struct {
     SemaphoreHandle_t done;
     int status;
+    int actual; // bytes received (drain_in)
     int refs; // let go of so far (atomic): the second one frees
 } nodata_req_t;
 
@@ -846,6 +847,103 @@ static int ctrl_nodata(uh_t *u, usb_device_handle_t dev, uint8_t rt, uint8_t req
     return ok ? 0 : -1;
 }
 
+static void drain_cb(usb_transfer_t *x)
+{
+    nodata_req_t *q = x->context;
+    q->status = x->status;
+    q->actual = x->actual_num_bytes;
+    usb_host_transfer_free(x);
+    xSemaphoreGive(q->done);
+    nodata_put(q);
+}
+
+// One read of up to 512 bytes from bulk IN endpoint ep, given up after
+// 200 ms (the endpoint is then halted and flushed, which ends it). The bytes
+// read, 0 when nothing came, -1 on an error. The interface is claimed.
+static int drain_in(uh_t *u, usb_device_handle_t dev, uint8_t ep, uint16_t mps)
+{
+    (void)u;
+    nodata_req_t *q = calloc(1, sizeof(*q));
+    usb_transfer_t *x = NULL;
+    int size = 512 - 512 % (mps ? mps : 64);
+    if (q == NULL || (q->done = xSemaphoreCreateBinary()) == NULL || usb_host_transfer_alloc(size, 0, &x) != ESP_OK) {
+        if (q && q->done) {
+            vSemaphoreDelete(q->done);
+        }
+        free(q);
+        return -1;
+    }
+    x->num_bytes = size;
+    x->device_handle = dev;
+    x->bEndpointAddress = ep;
+    x->callback = drain_cb;
+    x->context = q;
+    x->timeout_ms = 0;
+    if (usb_host_transfer_submit(x) != ESP_OK) {
+        usb_host_transfer_free(x);
+        vSemaphoreDelete(q->done);
+        free(q);
+        return -1;
+    }
+    int got;
+    if (xSemaphoreTake(q->done, pdMS_TO_TICKS(200)) == pdTRUE) {
+        got = q->status == USB_TRANSFER_STATUS_COMPLETED ? q->actual : -1;
+    } else {
+        // Nothing waiting: cancel the read (our toggle stays where it is, as
+        // the device's does) and wait for it to come back.
+        reset_endpoint(dev, ep, 0);
+        xSemaphoreTake(q->done, pdMS_TO_TICKS(500));
+        got = 0;
+    }
+    nodata_put(q);
+    return got;
+}
+
+// Reset Recovery of a Bulk-Only drive cut short in a command (BOT 5.3.4):
+// Bulk-Only Mass Storage Reset, CLEAR_FEATURE(ENDPOINT_HALT) on both bulk
+// endpoints (data toggles back to DATA0 on both sides), then whatever the
+// drive still holds of the old command's data is read and dropped, so the
+// next command's reply is not preceded by it. Used at the end of a session,
+// while the interface is still claimed. 1 when done (how says what was
+// done), 0 when the drive did not take it (the caller restarts the port).
+//
+// Why not just the port restart: a SanDisk Ultra cut in a read's data stage
+// and then set up afresh by a port restart (a bus reset, VBUS stays on)
+// took every later command block and never sent data again, also after a
+// storage reset, until its power was cut (12/12). Sent at a session start
+// without the drain (10/12) the reset left the old read's data in front of
+// the next reply.
+static int bot_recover(uh_t *u, usb_device_handle_t dev, uint8_t iface, uint8_t in, uint8_t out, uint16_t mps,
+                       char *how, size_t cap)
+{
+    int r = ctrl_nodata(u, dev, 0x21, 0xff, 0, iface);
+    if (r != 0) {
+        snprintf(how, cap, "storage reset %s", r == CTRL_SILENT ? "not answered" : "refused");
+        return 0;
+    }
+    if (ctrl_nodata(u, dev, 0x02, 1, 0, in) != 0 || ctrl_nodata(u, dev, 0x02, 1, 0, out) != 0) {
+        snprintf(how, cap, "storage reset ok, clearing its endpoints failed");
+        return 0;
+    }
+    reset_endpoint(dev, in, 1);
+    reset_endpoint(dev, out, 1);
+    int drained = 0, reads = 0;
+    for (; reads < 64; reads++) { // up to 32 KiB of an old read
+        int got = drain_in(u, dev, in, mps);
+        if (got <= 0) {
+            if (got < 0) {
+                // A stall or error: clear it again so the next session starts clean.
+                ctrl_nodata(u, dev, 0x02, 1, 0, in);
+                reset_endpoint(dev, in, 1);
+            }
+            break;
+        }
+        drained += got;
+    }
+    snprintf(how, cap, "storage reset ok, %d bytes of the old command dropped", drained);
+    return 1;
+}
+
 // At the start of a session: every endpoint of a claimed interface gets
 // CLEAR_FEATURE(ENDPOINT_HALT), which sets the device's data toggle back to
 // DATA0 (USB 2.0 9.4.5), as our freshly claimed pipes are. The using
@@ -853,11 +951,11 @@ static int ctrl_nodata(uh_t *u, usb_device_handle_t dev, uint8_t rt, uint8_t req
 // not passed on; without this, after an earlier session the toggles differ
 // and the first bulk transfer is lost. Lock not held.
 //
-// (A Bulk-Only Mass Storage Reset here as well was tried on 10 and 11/12:
-// it did not bring back a drive stopped in the middle of a read, one drive
-// then returned part of the old read's data, and another stopped answering
-// altogether. A drive cut short is now set up afresh by a port restart at
-// the end of its session instead: see uh_close.)
+// (A Bulk-Only Mass Storage Reset here at every start was tried on 10 and
+// 11/12: one drive then returned part of the old read's data, another
+// stopped answering altogether. A drive cut short now gets a Reset Recovery
+// with a drain at the end of its session, or a port restart: see uh_close
+// and bot_recover.)
 //
 // Returns 1 when the device did not answer at all (its control endpoint is
 // silent: only a port reset brings it back), else 0. Logs one line.
@@ -1579,7 +1677,8 @@ static void uh_close(ub_backend_t *b, void *h)
     // of a read, or with a command sent, also between its stages when no
     // transfer is out): the drive stays in that command, and the next
     // session's first command never gets through (seen with two USB
-    // sticks). A real port reset is what ends it.
+    // sticks). A Reset Recovery ends it (bot_recover), else a real port
+    // reset.
     int cut = d->bot_busy;
     for (rec_t *it = d->inflight; it; it = it->next) {
         cut |= !it->control && !it->orphan && !it->deferred && storage_ep(d, it->epaddr);
@@ -1628,17 +1727,51 @@ static void uh_close(ub_backend_t *b, void *h)
     }
     d->done = NULL;
     uint32_t claimed = d->claimed;
-    d->claimed = 0;
     gone = d->gone;
     char busid[sizeof(d->info.dev.busid)];
     snprintf(busid, sizeof(busid), "%s", d->info.dev.busid);
+    // The Bulk-Only interface and its bulk endpoints, for a Reset Recovery.
+    int bot_i = -1;
+    uint8_t bin = 0, bout = 0;
+    uint16_t bmps = 64;
+    for (int i = 0; i < d->nifaces && i < d->info.dev.num_interfaces && bot_i < 0; i++) {
+        const ub_interface_t *it = &d->info.dev.interfaces[i];
+        if (((claimed >> i) & 1) && it->cls == 0x08 && it->proto == 0x50) {
+            bot_i = i;
+        }
+    }
+    for (int k = 0; bot_i >= 0 && k < d->neps; k++) {
+        if (d->eps[k].iface == d->ifaces[bot_i] && d->eps[k].type == UB_EP_BULK) {
+            if (d->eps[k].addr & 0x80) {
+                bin = d->eps[k].addr;
+                bmps = d->eps[k].mps ? d->eps[k].mps : 64;
+            } else {
+                bout = d->eps[k].addr;
+            }
+        }
+    }
+    uint8_t bot_if = bot_i >= 0 ? d->ifaces[bot_i] : 0;
+    unlock(u);
+    // A Bulk-Only drive cut short: Reset Recovery while the interface is
+    // still ours, so the next session finds it between commands. Only if
+    // that fails is the port restarted (below).
+    int recovered = 0;
+    char how[96] = "";
+    if (cut && !gone && left == 0 && bot_i >= 0 && bin && bout) {
+        recovered = bot_recover(u, dev, bot_if, bin, bout, bmps, how, sizeof(how));
+    }
+    lock(u);
+    d->claimed = 0;
+    if (recovered) {
+        d->bot_busy = 0;
+    }
     unlock(u);
     release_all(u, d, dev, claimed);
     if (left > 0) {
         UB_LOGW("usb: %s session end: %d request%s never answered (left with the USB library)", busid, left,
                 left == 1 ? "" : "s");
     } else if (cut) {
-        UB_LOGI("usb: %s session end: a storage command was cut short", busid);
+        UB_LOGI("usb: %s session end: a storage command was cut short%s%s", busid, how[0] ? ": " : "", how);
     } else {
         UB_LOGI("usb: %s session end: every request answered", busid);
     }
@@ -1658,7 +1791,7 @@ static void uh_close(ub_backend_t *b, void *h)
     unlock(u);
     if (gone) {
         usb_host_device_close(u->client, dev);
-    } else if (left > 0 || cut) {
+    } else if (left > 0 || (cut && !recovered)) {
         // Its control endpoint is stuck, or a drive is in the middle of a
         // command: set it up afresh now, while no session wants it, so the
         // next one finds it working.

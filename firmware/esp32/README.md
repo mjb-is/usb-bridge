@@ -90,14 +90,23 @@ a device keeps whatever state the last session left it in. A USB stick
 detached while the using machine still had a command out (a read under
 way, or the regular "is a disk in" check) stays in that command, and the
 next session's first command never gets through: no disk appears. So when
-a session ends with a storage command cut short, or with requests the
-device never answered, the board switches its USB port off and on and the
-device is set up afresh, with a real bus reset (log: "restarting the USB
-port so it is set up afresh"). The same happens when a device does not
-answer at all at the start of a session; the session then goes on with the
-fresh device. Every device on the port goes and comes back, so it is only
-done while no other device is in use, and at most 3 times in a row; else
-the log says to unplug the device and plug it in again.
+a session ends with a storage command cut short, the board does the
+storage class's own Reset Recovery before letting the drive go: a
+Bulk-Only Mass Storage Reset, the halt of both bulk endpoints cleared, and
+whatever the drive still holds of the old read read and dropped (log: "a
+storage command was cut short: storage reset ok, N bytes of the old
+command dropped"). If the drive does not take that, or a session ends with
+requests the device never answered, the board switches its USB port off
+and on and the device is set up afresh, with a real bus reset (log:
+"restarting the USB port so it is set up afresh"). The same happens when a
+device does not answer at all at the start of a session; the session then
+goes on with the fresh device. Every device on the port goes and comes
+back, so a restart is only done while no other device is in use, and at
+most 3 times in a row; else the log says to unplug the device and plug it
+in again. (A SanDisk Ultra cut in a read and then restarted this way would
+not send data again until its power was cut; the Reset Recovery comes
+first for that reason. With USB-OTG bridged the board cannot cut the
+port's power itself.)
 
 ## Suitable boards
 

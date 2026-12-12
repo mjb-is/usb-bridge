@@ -131,9 +131,12 @@ All notable changes are recorded here. The format follows
   machine still had a command out (a read under way, or the regular "is a
   disk in" check) stayed in that command, and the next session's first
   command never got through: no disk until it was unplugged. The using
-  machine's port reset never reaches the board, so the board now switches
-  its USB port off and on (a real bus reset) when a session ends with a
-  storage command cut short or with requests never answered, and when a
+  machine's port reset never reaches the board, so when a session ends with
+  a storage command cut short the board now does the Bulk-Only Reset
+  Recovery (storage reset, both bulk halts cleared, the old read's leftover
+  data read and dropped) while the interface is still claimed; if that
+  fails, or a session ends with requests never answered, it switches its
+  USB port off and on (a real bus reset), as it also does when a
   device does not answer at all at the start of a session (the session then
   goes on with the fresh device). Only while no other device is in use, at
   most 3 times in a row. A command counts as cut short from its Bulk-Only
