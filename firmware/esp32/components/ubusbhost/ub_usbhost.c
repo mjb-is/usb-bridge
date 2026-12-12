@@ -857,15 +857,18 @@ static void drain_cb(usb_transfer_t *x)
     nodata_put(q);
 }
 
-// One read of up to 512 bytes from bulk IN endpoint ep, given up after
-// 200 ms (the endpoint is then halted and flushed, which ends it). The bytes
-// read, 0 when nothing came, -1 on an error. The interface is claimed.
+// One read of up to 4 KiB from bulk IN endpoint ep, given up after 200 ms
+// (the endpoint is then halted and flushed, which ends it). The bytes read,
+// 0 when nothing came, -1 on an error. The interface is claimed.
+#define DRAIN_CHUNK 4096
+#define DRAIN_MAX (1024 * 1024) // more than any read Linux sends (240 KiB at most)
+
 static int drain_in(uh_t *u, usb_device_handle_t dev, uint8_t ep, uint16_t mps)
 {
     (void)u;
     nodata_req_t *q = calloc(1, sizeof(*q));
     usb_transfer_t *x = NULL;
-    int size = 512 - 512 % (mps ? mps : 64);
+    int size = DRAIN_CHUNK - DRAIN_CHUNK % (mps ? mps : 64);
     if (q == NULL || (q->done = xSemaphoreCreateBinary()) == NULL || usb_host_transfer_alloc(size, 0, &x) != ESP_OK) {
         if (q && q->done) {
             vSemaphoreDelete(q->done);
@@ -927,8 +930,10 @@ static int bot_recover(uh_t *u, usb_device_handle_t dev, uint8_t iface, uint8_t 
     }
     reset_endpoint(dev, in, 1);
     reset_endpoint(dev, out, 1);
-    int drained = 0, reads = 0;
-    for (; reads < 64; reads++) { // up to 32 KiB of an old read
+    // Until nothing more comes: a SanDisk Ultra went on sending the rest of
+    // a cut read after the storage reset, well past 32 KiB (12/12).
+    int drained = 0;
+    while (drained < DRAIN_MAX) {
         int got = drain_in(u, dev, in, mps);
         if (got <= 0) {
             if (got < 0) {
@@ -939,6 +944,10 @@ static int bot_recover(uh_t *u, usb_device_handle_t dev, uint8_t iface, uint8_t 
             break;
         }
         drained += got;
+    }
+    if (drained >= DRAIN_MAX) {
+        snprintf(how, cap, "storage reset ok, but it kept sending data (%d bytes dropped)", drained);
+        return 0; // the port restart is all that is left
     }
     snprintf(how, cap, "storage reset ok, %d bytes of the old command dropped", drained);
     return 1;
