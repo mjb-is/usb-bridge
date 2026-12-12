@@ -441,9 +441,11 @@ static void close_hubs(uh_t *u, int all)
             hubc[i].dev = NULL;
             hubc[i].gone = 0;
         }
+        uint8_t addr = hubc[i].addr;
         unlock(u);
         if (go) {
-            usb_host_device_close(u->client, h);
+            esp_err_t e = usb_host_device_close(u->client, h);
+            UB_LOGI("usb: hub task let go of the hub at address %u (%s)", addr, esp_err_to_name(e));
         }
     }
 }
@@ -456,6 +458,7 @@ static void device_left(uh_t *u, usb_device_handle_t h)
         for (int i = 0; i < MAX_HUBS; i++) {
             if (hubc[i].dev == h) {
                 hubc[i].gone = 1; // a hub the hub task had open: it closes it
+                UB_LOGI("usb: hub at address %u gone", hubc[i].addr);
                 break;
             }
         }
