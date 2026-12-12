@@ -244,8 +244,8 @@ button.danger.solid { background: var(--bad); color: #fff; }
     <label for="fPw2">The new password again</label>
     <input id="fPw2" type="password" autocomplete="new-password">
   </div>
-  <div class="row"><button class="primary" id="fGo">Save</button></div>
-  <div class="msg" id="fMsg"></div>
+  <div class="row"><button class="primary" id="firstGo">Save</button></div>
+  <div class="msg" id="firstMsg"></div>
 </section>
 <a class="banner hidden" id="httpBanner" href="#status">This page is not using HTTPS. Updates still work; restart the device to try HTTPS again.</a>
 
@@ -1457,16 +1457,16 @@ $("nGo").onclick = () => {
   call("SetName", n).then(() => restarting("nMsg", "Renamed to " + n + ". The device restarts with its new name.", { where: renamedWhere(n) })).catch((e) => msg("nMsg", e, "err"));
 };
 $("fName").oninput = () => { $("fHost").textContent = hostOf($("fName").value.trim()) + ".local"; };
-$("fGo").onclick = () => {
+$("firstGo").onclick = () => {
   const n = $("fName").value.trim(), needPw = !$("fPwBox").classList.contains("hidden");
   const pw = needPw ? $("fPw").value : "";
-  if (needPw && pw !== $("fPw2").value) return msg("fMsg", "The two passwords differ.", "err");
-  msg("fMsg", "Checking that no other device on this network has that name...", "info");
+  if (needPw && pw !== $("fPw2").value) return msg("firstMsg", "The two passwords differ.", "err");
+  msg("firstMsg", "Checking that no other device on this network has that name...", "info");
   call("FirstSetup", n, pw).then((r) => {
     $("fPw").value = $("fPw2").value = "";
-    if (r && r.restart) restarting("fMsg", "Saved. The device restarts as " + n + ".", { where: renamedWhere(n) });
-    else { msg("fMsg", "Saved.", "good"); refresh(); }
-  }).catch((e) => msg("fMsg", e, "err"));
+    if (r && r.restart) restarting("firstMsg", "Saved. The device restarts as " + n + ".", { where: renamedWhere(n) });
+    else { msg("firstMsg", "Saved.", "good"); refresh(); }
+  }).catch((e) => msg("firstMsg", e, "err"));
 };
 $("wGo").onclick = async () => {
   const ssid = netValue("wNet");
