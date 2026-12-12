@@ -923,9 +923,16 @@ the same check. API: `FirstSetup(name, newPassword)`; GetOverview gives
 is saved; one that comes later with the same name is answered with `-2`
 by whichever starts second.
 
-Boards set up before this (no name of their own stored) keep the names
-they had, `esp-xxxxxx` and `usb-bridge-xxxxxx.local` (last six hex digits
-of the MAC), until they are renamed.
+A name starts and ends with a letter or digit (the host name may not end
+in `-`). `FirstSetup` sets the page password only while it is still
+`admin`; after that the password is changed under Settings, which asks for
+the current one.
+
+Boards set up before this (the page password changed when they first
+start this firmware) keep the mDNS name they had, `usb-bridge-xxxxxx.local`
+(last six hex digits of the MAC), even if they have a name of their own,
+so peers and bookmarks still find them; one that never had a name keeps
+`esp-xxxxxx` as well. Renaming moves the host name to the new name.
 
 ## Light and button
 

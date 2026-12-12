@@ -83,8 +83,8 @@ All notable changes are recorded here. The format follows
   done. Saving a name (also Settings, Device name, `SetName`) looks for
   usb-bridge boards and the host name on the network first and refuses one
   another device has, offering a free one. The mDNS host name follows the
-  name. Boards set up before keep `esp-xxxxxx` and `usb-bridge-xxxxxx.local`
-  until renamed.
+  name. Boards set up before keep `usb-bridge-xxxxxx.local` (and
+  `esp-xxxxxx` if they never had a name) until renamed.
 - ESP32 firmware: while isochronous URBs (audio) are pending on a session, its
   replies go out at most every 3 ms, several to a TLS record: the audio
   session's CPU fell from 86% to about 65% of a core on the P4.
