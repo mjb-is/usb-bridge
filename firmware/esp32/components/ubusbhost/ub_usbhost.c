@@ -110,7 +110,11 @@ typedef struct uh {
     usb_host_client_handle_t client;
     udev_t d[MAX_DEVS];
     int restarts;         // port restarts in a row without a device answering again
-    int restarting;       // restart_port is switching the port off and on (opens wait)
+    // A port restart is claimed (restart_port, or the P4 watchdog's cycle):
+    // opens wait, and nobody else switches the port. Set and cleared by its
+    // owner only, under the lock; cleared before port_mx is given back.
+    int restarting;
+    unsigned port_cycles; // port switched off and on, by anyone (under the lock)
     // Held by whoever may switch the port or use the watchdog's hub handles:
     // restart_port, and the P4's stuck setup watchdog for each scan.
     SemaphoreHandle_t port_mx;
@@ -696,13 +700,19 @@ static void wd_task(void *arg)
         if (tries >= 4) {
             goto done; // gave up; a scan without a stuck port starts again
         }
+        lock(u);
+        if (u->restarting) {
+            // restart_port has claimed the port and waits for this scan to
+            // end: its restart sets everything up afresh as well.
+            unlock(u);
+            goto done;
+        }
+        u->restarting = 1; // ours now: sessions wait to open
+        unlock(u);
         tries++;
         UB_LOGW("usb: the device on %s did not answer during setup: starting the USB port again (try %d of 4)",
                 stuck_id, tries);
         memset(since, 0, sizeof(since));
-        lock(u);
-        u->restarting = 1; // sessions wait to open
-        unlock(u);
         // Let go of the hubs first: clients hear nothing when a hub goes,
         // and an open handle would keep it from being freed.
         close_hubs(u, 1);
@@ -711,7 +721,8 @@ static void wd_task(void *arg)
         force_full_speed();
         usb_host_lib_set_root_port_power(true);
         lock(u);
-        u->restarting = 0;
+        u->port_cycles++;
+        u->restarting = 0; // ours, cleared with port_mx still held
         unlock(u);
         vTaskDelay(pdMS_TO_TICKS(4000)); // time to set everything up again
     done:
@@ -896,6 +907,8 @@ static int reset_toggles(uh_t *u, udev_t *d, usb_device_handle_t dev)
 // Lock not held.
 #define MAX_RESTARTS 3
 
+static void wait_restart(uh_t *u);
+
 static int restart_port(uh_t *u, udev_t *d, const char *why)
 {
     char busid[sizeof(d->info.dev.busid)];
@@ -907,14 +920,18 @@ static int restart_port(uh_t *u, udev_t *d, const char *why)
         busy |= &u->d[i] != d && u->d[i].used && u->d[i].open;
     }
     int tries = u->restarts, already = u->restarting;
+    unsigned cycles = u->port_cycles;
     if (!busy && !already && tries < MAX_RESTARTS) {
         u->restarts++;
         u->restarting = 1; // set under the lock: one restart at a time, and opens wait
     }
     unlock(u);
     if (already) {
-        UB_LOGW("usb: %s %04x:%04x %s; the port is being restarted already", busid, vid, pid, why);
-        return -1;
+        // Someone else's restart sets this device up afresh as well: wait
+        // for it rather than switch the port a second time.
+        UB_LOGI("usb: %s %04x:%04x %s; the port is being restarted already", busid, vid, pid, why);
+        wait_restart(u);
+        return 0;
     }
     if (busy) {
         UB_LOGW("usb: %s %04x:%04x %s; another device is in use, so the port is not restarted: unplug it and plug it "
@@ -936,6 +953,19 @@ static int restart_port(uh_t *u, udev_t *d, const char *why)
         UB_LOGW("usb: %s %04x:%04x %s; the port is busy, not restarted", busid, vid, pid, why);
         return -1;
     }
+    lock(u);
+    int cycled = u->port_cycles != cycles;
+    if (cycled) {
+        u->restarting = 0; // before port_mx goes back
+    }
+    unlock(u);
+    if (cycled) {
+        // Switched off and on while we waited (the P4 watchdog, which
+        // started before our claim): the device was set up afresh already.
+        xSemaphoreGive(u->port_mx);
+        UB_LOGI("usb: %s %04x:%04x %s; the port was restarted meanwhile", busid, vid, pid, why);
+        return 0;
+    }
     UB_LOGW("usb: %s %04x:%04x %s: restarting the USB port so it is set up afresh", busid, vid, pid, why);
 #if CONFIG_IDF_TARGET_ESP32P4
     // Let go of the hubs the watchdog holds: an open handle would keep a
@@ -955,10 +985,11 @@ static int restart_port(uh_t *u, udev_t *d, const char *why)
             UB_LOGW("usb: the port could not be switched on again");
         }
     }
-    xSemaphoreGive(u->port_mx);
     lock(u);
-    u->restarting = 0;
+    u->port_cycles++;
+    u->restarting = 0; // before port_mx goes back, so no other cycle can start in between
     unlock(u);
+    xSemaphoreGive(u->port_mx);
     return ok ? 0 : -1;
 }
 

@@ -1097,8 +1097,11 @@ static esp_err_t m_setup(httpd_req_t *r, cJSON *args)
     if (ssid[0] && (!valid_ssid(ssid) || !valid_wifi_pass(wpass))) {
         return reply_error(r, "the Wi-Fi network name must have 1 to 32 characters and its password 8 to 63 (or none)");
     }
+    // The form comes filled in with the current name: only a change is
+    // checked (two new boards both called usb-bridge can still save their
+    // Wi-Fi, and an old name the rules now refuse does not lock Setup).
     char nerr[200];
-    if (name[0] && check_new_name(name, nerr, sizeof(nerr)) != 0) {
+    if (name[0] && strcmp(name, cfg.node->name) != 0 && check_new_name(name, nerr, sizeof(nerr)) != 0) {
         return reply_error(r, nerr);
     }
     char err[96];
