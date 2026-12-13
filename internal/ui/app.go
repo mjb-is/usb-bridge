@@ -107,6 +107,141 @@ type DeviceRow struct {
 	// SerialPort is the port the operating system made for it (local only).
 	CanSerial  bool   `json:"canSerial"`
 	SerialPort string `json:"serialPort,omitempty"`
+	// Remote devices in GetDevices only. Avail is a view.Availability state
+	// and AvailText its label; for a device attached here, Attachment is the
+	// attachment state ("attached", "connecting", "waiting", "lost") and
+	// AttachID the device name the attachment uses (what Detach takes).
+	Avail      string `json:"avail,omitempty"`
+	AvailText  string `json:"availText,omitempty"`
+	Attachment string `json:"attachment,omitempty"`
+	AttachID   string `json:"attachId,omitempty"`
+	Where      string `json:"where,omitempty"`
+}
+
+// NodeDevices is a paired node and its devices as this computer sees them.
+type NodeDevices struct {
+	Peer string `json:"peer"`
+	// Error says why the node could not be asked (it is offline, say); the
+	// devices attached here from it are still listed, so they can be detached.
+	Error   string      `json:"error,omitempty"`
+	Devices []DeviceRow `json:"devices"`
+}
+
+// remoteWait is how long GetDevices waits for one node's list.
+var remoteWait = 6 * time.Second
+
+// GetDevices lists the devices of every paired node that shares with this
+// computer, asked in parallel, each with its state for this computer:
+// available, attached here, in use elsewhere, or unplugged. The tray, the
+// desktop app and the web page all show this.
+func (a *App) GetDevices() ([]NodeDevices, error) {
+	o := a.GetOverview()
+	if !o.Reachable {
+		return nil, errors.New(o.Error)
+	}
+	return a.devicesFor(o), nil
+}
+
+func (a *App) devicesFor(o Overview) []NodeDevices {
+	var peers []string
+	for _, p := range o.Peers {
+		if p.CanList {
+			peers = append(peers, p.Name)
+		}
+	}
+	// Peers that only use this computer's devices are left out, unless
+	// something is attached from them (an old attachment can still be undone).
+	for _, at := range o.Attachments {
+		if !containsFold(peers, at.Peer) {
+			peers = append(peers, at.Peer)
+		}
+	}
+	out := make([]NodeDevices, len(peers))
+	done := make(chan struct{}, len(peers))
+	for i, peer := range peers {
+		go func(i int, peer string) {
+			defer func() { done <- struct{}{} }()
+			ctx, cancel := context.WithTimeout(context.Background(), remoteWait)
+			defer cancel()
+			devs, err := a.api.RemoteCtx(ctx, peer)
+			out[i] = nodeRows(peer, devs, err, o.Attachments, a)
+		}(i, peer)
+	}
+	for range peers {
+		<-done
+	}
+	return out
+}
+
+// nodeRows builds one node's rows: its listed devices with their state, then
+// anything attached here from it that the list did not include.
+func nodeRows(peer string, devs []wire.RemoteDevice, err error, atts []daemon.AttachmentStatus, a *App) NodeDevices {
+	n := NodeDevices{Peer: peer, Devices: []DeviceRow{}}
+	if err != nil {
+		n.Error = a.friendly(err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			n.Error = "did not answer"
+		}
+	}
+	used := map[int]bool{}
+	find := func(d *wire.RemoteDevice) int {
+		for i, at := range atts {
+			if strings.EqualFold(at.Peer, peer) && !used[i] && (at.Device == d.Key || at.Device == d.BusID) {
+				return i
+			}
+		}
+		return -1
+	}
+	for i := range devs {
+		r := row(&devs[i])
+		j := find(&devs[i])
+		if j >= 0 {
+			used[j] = true
+			r.Attachment, r.AttachID, r.Where = atts[j].State, atts[j].Device, atts[j].Where
+		}
+		r.Avail = view.Availability(&devs[i], j >= 0)
+		r.AvailText = view.AvailabilityText(r.Avail)
+		n.Devices = append(n.Devices, r)
+	}
+	for i, at := range atts {
+		if used[i] || !strings.EqualFold(at.Peer, peer) {
+			continue
+		}
+		n.Devices = append(n.Devices, DeviceRow{Key: at.Device, Description: at.Device, Class: "-", Speed: "-",
+			State: at.State, Avail: view.AttachedHere, AvailText: view.AvailabilityText(view.AttachedHere),
+			Attachment: at.State, AttachID: at.Device, Where: at.Where})
+	}
+	return n
+}
+
+func containsFold(list []string, s string) bool {
+	for _, x := range list {
+		if strings.EqualFold(x, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// GetUnpaired lists usb-bridge nodes on the local network (mDNS) that this
+// computer is not paired with, leaving out this computer itself.
+func (a *App) GetUnpaired() ([]Found, error) {
+	found, err := a.Discover()
+	if err != nil {
+		return nil, err
+	}
+	o := a.GetOverview()
+	known := map[string]bool{o.Key: true}
+	for _, p := range o.Peers {
+		known[p.Key] = true
+	}
+	out := []Found{}
+	for _, f := range found {
+		if f.Key == "" || !known[f.Key] {
+			out = append(out, f)
+		}
+	}
+	return out, nil
 }
 
 // GetOverview returns the node status, or Reachable=false with the reason.

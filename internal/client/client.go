@@ -38,6 +38,10 @@ func New(socket string) *Client {
 var ErrNoDaemon = errors.New("cannot reach the usbbridge daemon (is it running? are you root/Administrator or in the usb-bridge group?)")
 
 func (c *Client) do(method, path string, in, out any) error {
+	return c.doCtx(context.Background(), method, path, in, out)
+}
+
+func (c *Client) doCtx(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -46,7 +50,7 @@ func (c *Client) do(method, path string, in, out any) error {
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, "http://usbbridge"+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, "http://usbbridge"+path, body)
 	if err != nil {
 		return err
 	}
@@ -92,6 +96,13 @@ func (c *Client) Local() ([]daemon.LocalDevice, error) {
 func (c *Client) Remote(peer string) ([]wire.RemoteDevice, error) {
 	var d []wire.RemoteDevice
 	return d, c.do("GET", "/remote?peer="+url.QueryEscape(peer), nil, &d)
+}
+
+// RemoteCtx is Remote that gives up when ctx ends (a node that does not answer
+// must not hold up a list of every node's devices).
+func (c *Client) RemoteCtx(ctx context.Context, peer string) ([]wire.RemoteDevice, error) {
+	var d []wire.RemoteDevice
+	return d, c.doCtx(ctx, "GET", "/remote?peer="+url.QueryEscape(peer), nil, &d)
 }
 
 // Share shares a device and returns the identifier stored for it.

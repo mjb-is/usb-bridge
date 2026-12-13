@@ -78,6 +78,47 @@ func RemoteState(d *wire.RemoteDevice) string {
 	return "free"
 }
 
+// The states a remote device can be in, as this computer sees it. The tray,
+// the desktop app and the web page all use these, so each shows a device the
+// same way: one of three states to act on (attach, detach, or nothing because
+// another machine has it), plus unplugged.
+const (
+	Available      = "available"        // free: this computer can attach it
+	AttachedHere   = "attached here"    // this computer has it: it can detach it
+	InUseElsewhere = "in use elsewhere" // another machine has it
+	Unplugged      = "unplugged"        // shared, but not plugged in on its node
+)
+
+// Availability gives a remote device's state for this computer. attachedHere
+// is whether this computer has an attachment for it (in any attachment state:
+// a device being reconnected is still this computer's).
+func Availability(d *wire.RemoteDevice, attachedHere bool) string {
+	switch {
+	case attachedHere || (d.InUse && d.InUseBy == "you"):
+		return AttachedHere
+	case !d.Present:
+		return Unplugged
+	case d.InUse:
+		return InUseElsewhere
+	}
+	return Available
+}
+
+// AvailabilityText is the label for an Availability state.
+func AvailabilityText(state string) string {
+	switch state {
+	case Available:
+		return "Available"
+	case AttachedHere:
+		return "Attached here"
+	case InUseElsewhere:
+		return "In use by another machine"
+	case Unplugged:
+		return "Unplugged"
+	}
+	return state
+}
+
 // ShareModeText names how a share is offered: "USB/IP" or "serial port".
 func ShareModeText(sh config.Share) string {
 	if sh.Serial() {

@@ -23,6 +23,32 @@ func TestRemoteState(t *testing.T) {
 	}
 }
 
+func TestAvailability(t *testing.T) {
+	cases := []struct {
+		d    wire.RemoteDevice
+		here bool
+		want string
+	}{
+		{wire.RemoteDevice{Present: true}, false, Available},
+		{wire.RemoteDevice{Present: true}, true, AttachedHere},
+		{wire.RemoteDevice{Present: true, InUse: true, InUseBy: "you"}, false, AttachedHere},
+		{wire.RemoteDevice{Present: true, InUse: true, InUseBy: "another node"}, false, InUseElsewhere},
+		{wire.RemoteDevice{Present: true, InUse: true}, false, InUseElsewhere},
+		{wire.RemoteDevice{Present: false}, false, Unplugged},
+		// Attached here but unplugged on its node: still this computer's, so it
+		// can be detached.
+		{wire.RemoteDevice{Present: false}, true, AttachedHere},
+	}
+	for _, c := range cases {
+		if got := Availability(&c.d, c.here); got != c.want {
+			t.Errorf("%+v here=%v: got %q want %q", c.d, c.here, got, c.want)
+		}
+	}
+	if AvailabilityText(InUseElsewhere) != "In use by another machine" || AvailabilityText("x") != "x" {
+		t.Fatal("AvailabilityText")
+	}
+}
+
 func TestSplitNamesAndAllow(t *testing.T) {
 	if got := SplitNames(" a, ,b,"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
 		t.Fatalf("got %v", got)
