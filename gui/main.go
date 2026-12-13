@@ -19,12 +19,14 @@ var version = "dev"
 
 func main() {
 	dir := flag.String("dir", "", "state directory of the node to control (testing)")
+	pair := flag.String("pair", "", "open the pairing dialog for this address (the tray uses it)")
 	flag.Parse()
 	p := paths.Default()
 	if *dir != "" {
 		p = paths.For(*dir)
 	}
 	app := newApp(p.Socket)
+	app.pairAddr = *pair
 	err := wails.Run(&options.App{
 		Title:            "usb-bridge",
 		Width:            1100,

@@ -50,6 +50,25 @@ func fakeNode(t *testing.T, st daemon.StatusReply, remote map[string][]wire.Remo
 	return sock
 }
 
+func TestFlowDirections(t *testing.T) {
+	cases := []struct {
+		p        config.Peer
+		in       bool
+		us, them bool
+	}{
+		{config.Peer{Addr: "a:1"}, false, true, false},               // paired outwards: we use theirs
+		{config.Peer{Addr: "a:1", Trusted: true}, false, true, true}, // paired both ways
+		{config.Peer{Trusted: true}, false, false, true},             // it paired with our code
+		{config.Peer{Trusted: true}, true, true, false},              // it connects in to offer its devices (a board)
+	}
+	for _, c := range cases {
+		us := c.p.Addr != "" || c.in
+		if us != c.us || theyUseOurs(c.p, c.in) != c.them {
+			t.Errorf("%+v in=%v: us=%v them=%v, want %v %v", c.p, c.in, us, theyUseOurs(c.p, c.in), c.us, c.them)
+		}
+	}
+}
+
 func TestGetDevicesStates(t *testing.T) {
 	old := remoteWait
 	remoteWait = 300 * time.Millisecond

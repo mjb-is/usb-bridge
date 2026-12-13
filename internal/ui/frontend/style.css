@@ -61,6 +61,11 @@ h2 { margin: 0 0 10px; font-size: 14px; color: var(--muted); font-weight: 600; t
 .pill.bad { background: var(--bad-soft); color: var(--bad); }
 .pill.info { background: var(--accent-soft); color: var(--accent); }
 .pill.mute { background: var(--line); color: var(--muted); }
+/* Peer connection diagram: this computer, an arrow the way devices go, the peer. */
+.flow { display: flex; align-items: center; gap: 8px; margin: 4px 0 2px; flex-wrap: wrap; }
+.flow .node-tag { border: 1px solid var(--line); border-radius: 6px; padding: 1px 8px; font-size: 12px; background: var(--bg); }
+.flow .arrow { color: var(--accent); font-size: 18px; font-weight: 700; line-height: 1; }
+details.sub summary { cursor: pointer; margin-top: 6px; }
 .btn { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 7px 14px; font: inherit; font-weight: 600; cursor: pointer; }
 .btn:hover { filter: brightness(1.08); }
 .btn.secondary { background: var(--panel); color: var(--text); border: 1px solid var(--line); }

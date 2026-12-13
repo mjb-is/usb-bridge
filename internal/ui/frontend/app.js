@@ -51,6 +51,36 @@ function pill(state) {
   return `<span class="pill ${cls}">${esc(state)}</span>`;
 }
 
+// A remote device's state for this computer (view.Availability on the Go
+// side): the same four everywhere, in the tray as on these pages.
+function availPill(d) {
+  const cls = { available: "ok", "attached here": "info", "in use elsewhere": "warn", unplugged: "mute" }[d.avail] || "info";
+  return `<span class="pill ${cls}">${esc(d.availText || d.avail || d.state)}</span>`;
+}
+
+// The one action that fits a device's state: attach, detach, or none.
+function availButton(d, i) {
+  switch (d.avail) {
+    case "available": return `<button class="btn" data-dattach="${i}">Attach</button>`;
+    case "attached here": return `<button class="btn secondary" data-ddetach="${i}">Detach</button>`;
+    case "in use elsewhere": return `<button class="btn" disabled title="Another machine is using it. It is free again when that machine detaches it.">In use</button>`;
+  }
+  return "";
+}
+
+// Wires the Attach and Detach buttons of a device list; rows[i] is [peer, device].
+function wireAvail(root, rows) {
+  root.querySelectorAll("[data-dattach]").forEach((b) => b.addEventListener("click", () => {
+    const [peer, d] = rows[+b.dataset.dattach];
+    act(() => api().Attach(peer, d.key || d.busid), `Attaching ${d.description}`);
+  }));
+  root.querySelectorAll("[data-ddetach]").forEach((b) => b.addEventListener("click", () => {
+    const [peer, d] = rows[+b.dataset.ddetach];
+    confirmDialog(`Detach ${d.description}?`, `It is unplugged from this computer and no longer reconnected. ${peer} keeps sharing it.`, "Detach",
+      () => act(() => api().Detach(peer, d.attachId || d.key), "Detached " + d.description));
+  }));
+}
+
 function modal(html, onReady) {
   $("dialog").innerHTML = html;
   $("modal").classList.remove("hidden");
@@ -69,6 +99,7 @@ document.querySelectorAll(".nav").forEach((b) =>
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
     render();
     if (view === "local") loadLocal();
+    if (view === "devices") loadDevices();
   })
 );
 
@@ -90,7 +121,70 @@ async function refresh() {
   overview = await api().GetOverview();
   render();
   if (view === "local") await loadLocal();
+  if (view === "devices") loadDevices();
+  if (view === "peers" && selectedPeer && !busy) loadRemote(selectedPeer, true);
   learnNames();
+}
+
+// ---------- devices of every paired machine ----------
+
+let devLoading = false, unpairedAt = 0, unpaired = [];
+
+async function loadDevices() {
+  if (devLoading || !overview || !overview.reachable) return;
+  devLoading = true;
+  try {
+    // Machines on the network not paired yet: mDNS takes 2 s, so every 30 s.
+    if (Date.now() - unpairedAt > 30000) {
+      unpairedAt = Date.now();
+      api().GetUnpaired().then((u) => { unpaired = u || []; renderUnpaired(); }).catch(() => {});
+    }
+    renderDevices((await api().GetDevices()) || []);
+  } catch (e) {
+    $("dev-nodes").innerHTML = `<div class="panel"><div class="sub">${esc(String(e))}</div></div>`;
+  } finally {
+    devLoading = false;
+  }
+}
+
+function deviceItem(d, i) {
+  const how = d.mode === "serial" ? "serial port" : "USB device";
+  const extra = d.avail === "attached here" && d.attachment && d.attachment !== "attached" ? " " + pill(d.attachment) : "";
+  const parts = [d.busid, d.speed, how, d.where].filter((x) => x && x !== "-").map(esc);
+  return `<div class="item"><div><div class="main">${esc(d.description)}</div>` +
+    `<div class="sub">${parts.join(" · ")} · ${availPill(d)}${extra}</div></div>` +
+    `${availButton(d, i)}</div>`;
+}
+
+function renderDevices(nodes) {
+  if (view !== "devices") return;
+  const box = $("dev-nodes");
+  if (!nodes.length) {
+    box.innerHTML = `<div class="panel"><div class="sub">No paired machine shares devices with this computer yet. Pair with one of the machines below, or use "Pair with a machine".</div></div>`;
+    return;
+  }
+  const rows = [];
+  box.innerHTML = nodes.map((n) => {
+    const devs = n.devices || [];
+    const live = devs.filter((d) => d.avail !== "unplugged"), gone = devs.filter((d) => d.avail === "unplugged");
+    const items = live.map((d) => { rows.push([n.peer, d]); return deviceItem(d, rows.length - 1); }).join("");
+    devs.forEach((d) => { if (d.key && d.description !== d.key) names[d.key] = d.description; });
+    return `<div class="panel"><h2>${esc(n.peer)}</h2>` +
+      (n.error ? `<div class="sub">Not reachable: ${esc(n.error)}</div>` : "") +
+      `<div class="list">${items || (n.error ? "" : `<div class="sub">Nothing plugged in that it shares with this computer.</div>`)}</div>` +
+      (gone.length ? `<details class="sub"><summary>Not plugged in (${gone.length})</summary>${gone.map((d) => `<div>${esc(d.description)}</div>`).join("")}</details>` : "") +
+      `</div>`;
+  }).join("");
+  wireAvail(box, rows);
+}
+
+function renderUnpaired() {
+  const panel = $("dev-unpaired-panel");
+  panel.classList.toggle("hidden", !unpaired.length);
+  $("dev-unpaired").innerHTML = unpaired.map((f, i) => `<div class="item"><div><div class="main">${esc(f.name)}</div>` +
+    `<div class="sub">${esc(f.addr)} · ${esc(f.role === "share" ? "shares devices" : f.role === "use" ? "uses devices" : "shares and uses devices")} · key ${esc(f.key)}</div></div>` +
+    `<button class="btn secondary" data-upair="${i}">Pair</button></div>`).join("");
+  $("dev-unpaired").querySelectorAll("[data-upair]").forEach((b) => b.addEventListener("click", () => pairDialog(unpaired[+b.dataset.upair].addr)));
 }
 
 function render() {
@@ -219,7 +313,7 @@ function renderPeers() {
   }
   list.innerHTML = peers.map((p, i) => `
     <div class="item ${p.name === selectedPeer ? "sel" : ""}" data-peer="${i}">
-      <div><div class="main">${esc(p.name)}</div><div class="sub">${esc(p.relation)}${p.addr ? " · " + esc(p.addr) : ""}</div>${p.link ? `<div class="sub">${esc(p.link)}</div>` : ""}</div>
+      <div><div class="main">${esc(p.name)}</div>${flowHTML(p)}<div class="sub">${p.addr ? esc(p.addr) : ""}</div>${p.link ? `<div class="sub">${esc(p.link)}</div>` : ""}</div>
       <div class="row">
         ${p.canReverse ? `<button class="btn secondary" data-reverse="${i}" title="${p.reverse ? "Stop connecting to this machine" : "Connect to this machine and let it use the devices shared here, for when it cannot reach this computer"}">${p.reverse ? "Reverse: on" : "Reverse: off"}</button>` : ""}
         <button class="btn secondary" data-unpair="${i}" title="Forget this machine">Unpair</button>
@@ -253,29 +347,33 @@ function renderPeers() {
   }));
 }
 
-async function loadRemote(peer) {
+// The connection diagram for a peer: arrows go the way the devices go, from
+// the machine they are plugged into to the machine using them.
+function flowHTML(p) {
+  const us = !!p.usesTheirs, them = !!p.theyUseOurs;
+  const arrow = us && them ? "⇄" : us ? "←" : them ? "→" : "·";
+  const text = us && them ? `Each can use the other's devices`
+    : us ? `This computer uses ${p.name}'s devices`
+    : them ? `${p.name} uses this computer's devices` : "Paired, no devices either way";
+  return `<div class="flow" title="${esc(text)}"><span class="node-tag">This computer</span><span class="arrow">${arrow}</span><span class="node-tag">${esc(p.name)}</span></div><div class="sub">${esc(text)}</div>`;
+}
+
+// loadRemote lists what a peer shares, with the same states and buttons as
+// the Devices page. quiet: a refresh, so no "Asking..." flash.
+async function loadRemote(peer, quiet) {
   $("remote-title").textContent = "Shared with you by " + peer;
-  $("remote-list").innerHTML = `<div class="sub">Asking ${esc(peer)}...</div>`;
+  if (!quiet) $("remote-list").innerHTML = `<div class="sub">Asking ${esc(peer)}...</div>`;
   let devs;
   try { devs = await api().GetRemote(peer); } catch (e) {
     $("remote-list").innerHTML = `<div class="sub">${esc(String(e))}</div>`;
     return;
   }
-  if (selectedPeer !== peer) return;
-  const attached = new Set(((overview && overview.attachments) || []).filter((a) => a.peer === peer).map((a) => a.device));
+  if (selectedPeer !== peer || view !== "peers") return;
   devs.forEach((d) => { if (d.key && d.description !== d.key) names[d.key] = d.description; });
-  $("remote-list").innerHTML = devs.length ? devs.map((d, i) => {
-    const mine = attached.has(d.key) || attached.has(d.busid);
-    const elsewhere = d.state.includes("another node");
-    const btn = mine ? `<span class="pill ok">attached</span>`
-      : elsewhere ? `<button class="btn" disabled title="Another machine is using it">In use</button>`
-      : d.present ? `<button class="btn" data-attach="${i}">Attach</button>` : "";
-    return `<div class="item"><div><div class="main">${esc(d.description)}</div><div class="sub">${esc(d.key)} · ${esc(d.speed)}${d.mode === "serial" ? " · serial port" : ""} · ${pill(d.state)}</div></div>${btn}</div>`;
-  }).join("") : `<div class="sub">${esc(peer)} does not share anything with this computer.</div>`;
-  $("remote-list").querySelectorAll("[data-attach]").forEach((b) => b.addEventListener("click", () => {
-    const d = devs[+b.dataset.attach];
-    act(() => api().Attach(peer, d.key || d.busid), `Attaching ${d.description}: see Attachments`);
-  }));
+  const rows = devs.map((d) => [peer, d]);
+  $("remote-list").innerHTML = devs.length ? devs.map((d, i) => deviceItem(d, i)).join("")
+    : `<div class="sub">${esc(peer)} does not share anything with this computer.</div>`;
+  wireAvail($("remote-list"), rows);
 }
 
 // ---------- attachments ----------
@@ -327,7 +425,11 @@ $("btn-code").addEventListener("click", async () => {
     <div class="row"><button class="btn" id="ok">Done</button></div>`, () => { $("ok").onclick = closeModal; });
 });
 
-$("btn-pair").addEventListener("click", () => {
+$("btn-pair").addEventListener("click", () => pairDialog(""));
+
+// pairDialog asks for a machine's address and pairing code; prefill is an
+// address to start with (a machine picked on the Devices page or in the tray).
+function pairDialog(prefill) {
   modal(`<h3>Pair with a machine</h3>
     <p>Show a pairing code on the other machine first. After pairing you can use the devices it shares.</p>
     <label>On this network</label><div id="found" class="list"><div class="sub">Looking...</div></div>
@@ -336,7 +438,8 @@ $("btn-pair").addEventListener("click", () => {
     <label class="check"><input type="checkbox" id="reverse"> Reverse connect: the other machine cannot reach this computer, so this computer connects to it and lets it use the devices shared here</label>
     <div class="row"><button class="btn secondary" id="cancel">Cancel</button><button class="btn" id="ok">Pair</button></div>`,
     () => {
-      $("addr").focus();
+      $("addr").value = prefill || "";
+      if (prefill) $("code").focus(); else $("addr").focus();
       $("cancel").onclick = closeModal;
       // Nodes that answer on the local network (mDNS): a click fills in the address.
       api().Discover().then((nodes) => {
@@ -361,7 +464,7 @@ $("btn-pair").addEventListener("click", () => {
       $("ok").onclick = go;
       $("code").addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
     });
-});
+}
 
 // ---------- start ----------
 
@@ -369,5 +472,10 @@ function start() {
   if (!window.go || !window.go.main) { setTimeout(start, 50); return; }
   refresh();
   setInterval(() => { if (!busy) refresh(); }, 2000);
+  // Started by the tray's "Pair with ...": open the pairing dialog for it.
+  // (Desktop app only; the web page has no such call.)
+  if (typeof api().StartupPair === "function") {
+    Promise.resolve().then(() => api().StartupPair()).then((addr) => { if (addr) pairDialog(addr); }).catch(() => {});
+  }
 }
 start();

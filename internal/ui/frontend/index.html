@@ -14,6 +14,7 @@
         <span>usb-bridge</span>
       </div>
       <button class="nav active" data-view="overview">Overview</button>
+      <button class="nav" data-view="devices">Devices</button>
       <button class="nav" data-view="local">This machine</button>
       <button class="nav" data-view="peers">Peers</button>
       <button class="nav" data-view="attach">Attachments</button>
@@ -48,6 +49,16 @@
             <label class="check"><input type="radio" name="accept" value="any" id="acc-any"> Any machine can connect. Unpaired machines are still refused, but only after the encrypted connection is set up.</label>
           </div>
           <div id="ov-accept" class="sub"></div>
+        </div>
+      </section>
+
+      <section id="view-devices" class="view hidden">
+        <h1>Devices</h1>
+        <p class="hint">Every device the paired machines share with this computer: available to attach, attached here, or in use by another machine until it detaches it.</p>
+        <div id="dev-nodes"></div>
+        <div class="panel hidden" id="dev-unpaired-panel">
+          <h2>On this network, not paired yet</h2>
+          <div id="dev-unpaired" class="list"></div>
         </div>
       </section>
 

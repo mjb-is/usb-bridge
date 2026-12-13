@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mjb-is/usb-bridge/internal/client"
+	"github.com/mjb-is/usb-bridge/internal/config"
 	"github.com/mjb-is/usb-bridge/internal/daemon"
 	"github.com/mjb-is/usb-bridge/internal/identity"
 	"github.com/mjb-is/usb-bridge/internal/mdns"
@@ -82,6 +83,11 @@ type PeerRow struct {
 	Reverse    bool   `json:"reverse"`
 	CanReverse bool   `json:"canReverse"`
 	Link       string `json:"link"`
+	// The two directions devices can go, for the connection diagram:
+	// UsesTheirs, this computer can use the peer's devices; TheyUseOurs, the
+	// peer can use the devices shared here. Both: each uses the other's.
+	UsesTheirs  bool `json:"usesTheirs"`
+	TheyUseOurs bool `json:"theyUseOurs"`
 }
 
 // ShareRow is a share with its allow list as text.
@@ -278,7 +284,8 @@ func (a *App) GetOverview() Overview {
 			rel = "This machine uses its devices"
 		}
 		o.Peers = append(o.Peers, PeerRow{Name: p.Name, Addr: p.Addr, Key: identity.ShortFP(p.FP), Relation: rel,
-			CanList: p.Addr != "" || in, Reverse: p.Reverse, CanReverse: p.Addr != "", Link: view.LinkText(p, s.Links)})
+			CanList: p.Addr != "" || in, Reverse: p.Reverse, CanReverse: p.Addr != "", Link: view.LinkText(p, s.Links),
+			UsesTheirs: p.Addr != "" || in, TheyUseOurs: theyUseOurs(p, in)})
 	}
 	for _, sh := range s.Shares {
 		mode := "usbip"
@@ -323,17 +330,18 @@ func (a *App) GetLocal() ([]DeviceRow, error) {
 	return out, nil
 }
 
-// GetRemote lists the devices a peer shares with this machine.
+// GetRemote lists the devices a peer shares with this machine, each with its
+// state for this computer (as GetDevices gives it).
 func (a *App) GetRemote(peer string) ([]DeviceRow, error) {
 	devs, err := a.api.Remote(peer)
 	if err != nil {
 		return nil, errors.New(a.friendly(err))
 	}
-	out := make([]DeviceRow, 0, len(devs))
-	for i := range devs {
-		out = append(out, row(&devs[i]))
+	var atts []daemon.AttachmentStatus
+	if s, err := a.api.Status(); err == nil {
+		atts = s.Attachments
 	}
-	return out, nil
+	return nodeRows(peer, devs, nil, atts, a).Devices, nil
 }
 
 // Share shares a device; allow is a comma separated list (empty: trusted
@@ -376,6 +384,17 @@ func (a *App) SetReverse(peer string, on bool) error { return a.wrap(a.api.SetRe
 // SetPairedOnly sets whether only paired machines may connect (new machines
 // only while a pairing code is shown).
 func (a *App) SetPairedOnly(on bool) error { return a.wrap(a.api.SetPairedOnly(on)) }
+
+// theyUseOurs: whether the diagram shows the peer using this computer's
+// devices. A peer that paired with a code from here may use them; but one
+// that connects in (reverse) does so to offer its own devices, and is often an
+// ESP32 board, which cannot use devices at all, so it is shown one way only.
+func theyUseOurs(p config.Peer, in bool) bool {
+	if p.Addr == "" && in {
+		return false
+	}
+	return p.Trusted || p.Addr == ""
+}
 
 func connectsIn(peer string, links []daemon.LinkStatus) bool {
 	for _, l := range links {
