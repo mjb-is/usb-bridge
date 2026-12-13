@@ -629,6 +629,37 @@ static void wd_find_hubs(uh_t *u)
     }
 }
 
+#if !CONFIG_IDF_TARGET_ESP32P4
+// Clients hear nothing when a hub goes, and a handle still open keeps the
+// library from freeing it: the board's port then stays dark until a restart.
+// So each scan asks every open hub for its hub descriptor and lets go of one
+// that does not answer; it is found again if it is back. (The P4's stuck
+// setup check in wd_task does the same.) With port_mx held.
+static void drop_gone_hubs(uh_t *u)
+{
+    for (int i = 0; i < MAX_HUBS; i++) {
+        lock(u);
+        usb_device_handle_t h = hubc[i].dev;
+        uint8_t addr = hubc[i].addr;
+        unlock(u);
+        if (h == NULL || wd_ctrl(u, h, 0xA0, 6, 0x2900, 0, 8) == 0) {
+            continue;
+        }
+        lock(u);
+        int mine = hubc[i].dev == h;
+        if (mine) {
+            hubc[i].dev = NULL;
+            hubc[i].gone = 0;
+        }
+        unlock(u);
+        if (mine) {
+            esp_err_t e = usb_host_device_close(u->client, h);
+            UB_LOGI("usb: hub at address %u does not answer: let go of it (%s)", addr, esp_err_to_name(e));
+        }
+    }
+}
+#endif
+
 // Whether a hub or device already has this bus id. Under the lock.
 static int busid_taken(uh_t *u, const char *id)
 {
@@ -746,6 +777,9 @@ static void wd_task(void *arg)
             continue;
         }
         close_hubs(u, 0); // hubs reported gone since the last scan
+#if !CONFIG_IDF_TARGET_ESP32P4
+        drop_gone_hubs(u);
+#endif
         wd_find_hubs(u);
         place_all(u);
 #if !CONFIG_IDF_TARGET_ESP32P4
