@@ -76,6 +76,35 @@ jobs:
         with:
           name: gui
           path: dist/
+  tray:
+    # The tray icon is plain Go on Windows and Linux (no cgo), so it cross
+    # compiles from one runner.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: tray/go.mod
+      - name: gofmt, vet and test
+        working-directory: tray
+        run: |
+          test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+          go vet ./...
+          GOOS=windows go vet ./...
+          go test -count=1 ./...
+      - name: build Linux and Windows
+        working-directory: tray
+        run: |
+          mkdir -p ../dist
+          ld="-s -w -X main.version=$VERSION"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ld" -o ../dist/usbbridge-tray-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$ld" -o ../dist/usbbridge-tray-linux-arm64 .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$ld -H=windowsgui" -o ../dist/usbbridge-tray-windows-amd64.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "$ld -H=windowsgui" -o ../dist/usbbridge-tray-windows-arm64.exe .
+      - uses: actions/upload-artifact@v6
+        with:
+          name: tray
+          path: dist/
   gui-linux-arm64:
     # The Linux desktop app needs cgo (GTK 3 and WebKitGTK 4.1), so it is built
     # natively on an arm64 runner (Raspberry Pi 4 and 5 with a 64 bit desktop)
