@@ -629,6 +629,102 @@ static void wd_find_hubs(uh_t *u)
     }
 }
 
+// One control request to a hub with no data stage (SET_FEATURE and the like): 0 or -1.
+static int wd_ctrl_nodata(uh_t *u, usb_device_handle_t dev, uint8_t rt, uint8_t req, uint16_t val, uint16_t idx)
+{
+    usb_transfer_t *x;
+    if (usb_host_transfer_alloc(8, 0, &x) != ESP_OK) {
+        return -1;
+    }
+    uint8_t *s = x->data_buffer;
+    s[0] = rt;
+    s[1] = req;
+    s[2] = (uint8_t)val;
+    s[3] = (uint8_t)(val >> 8);
+    s[4] = (uint8_t)idx;
+    s[5] = (uint8_t)(idx >> 8);
+    s[6] = 0;
+    s[7] = 0;
+    x->num_bytes = 8;
+    x->device_handle = dev;
+    x->bEndpointAddress = 0;
+    x->callback = wd_cb;
+    x->context = &wd_q;
+    x->timeout_ms = 0;
+    xSemaphoreTake(wd_q.done, 0);
+    if (usb_host_transfer_submit_control(u->client, x) != ESP_OK) {
+        usb_host_transfer_free(x);
+        return -1;
+    }
+    if (xSemaphoreTake(wd_q.done, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        return -1; // still with the library, which frees it in wd_cb
+    }
+    return wd_q.status == USB_TRANSFER_STATUS_COMPLETED ? 0 : -1;
+}
+
+// A device plugged into a running hub is reset by the host library the moment
+// it connects, without the settle time USB asks for (about 100 ms). Some
+// devices (a CSR Bluetooth adapter) then miss the first request; the library
+// disables the port and waits for an unplug, so the device is never set up.
+// At start the library waits for the hub's power first, which is why the same
+// device is found then. So: a hub port with a device connected but the port
+// disabled for about 2 s is reset here (SET_FEATURE PORT_RESET), by now well after
+// the device settled; the library sees the reset finish and sets the device up
+// as usual. Only that port is touched. At most 3 tries per plug in. With
+// port_mx held.
+static void retry_dead_ports(uh_t *u)
+{
+    static TickType_t since[MAX_HUBS][8];
+    static uint8_t tries[MAX_HUBS][8];
+    static usb_device_handle_t seen[MAX_HUBS];
+    TickType_t now = xTaskGetTickCount();
+    for (int i = 0; i < MAX_HUBS; i++) {
+        char id[sizeof(hubc[0].busid)];
+        lock(u);
+        usb_device_handle_t h = hubc[i].placed ? hubc[i].dev : NULL;
+        snprintf(id, sizeof(id), "%s", hubc[i].busid);
+        unlock(u);
+        if (h != seen[i]) { // another hub in this slot (or none): start afresh
+            seen[i] = h;
+            memset(since[i], 0, sizeof(since[i]));
+            memset(tries[i], 0, sizeof(tries[i]));
+        }
+        if (h == NULL || wd_ctrl(u, h, 0xA0, 6, 0x2900, 0, 8) != 0) {
+            continue; // hub descriptor: bNbrPorts is byte 2
+        }
+        int nports = wd_q.data[2];
+        nports = nports < 1 ? 1 : nports > 7 ? 7 : nports;
+        for (int p = 1; p <= nports; p++) {
+            if (wd_ctrl(u, h, 0xA3, 0, 0, (uint16_t)p, 4) != 0) {
+                continue; // GET_STATUS of the port
+            }
+            int status = wd_q.data[0] | wd_q.data[1] << 8;
+            // Connected (bit 0), not enabled (bit 1), not in reset (bit 4).
+            if ((status & 0x13) != 0x01) {
+                since[i][p] = 0;
+                if (!(status & 1) || (status & 2)) {
+                    tries[i][p] = 0; // unplugged, or set up: a new plug in starts again
+                }
+                continue;
+            }
+            if (since[i][p] == 0) {
+                since[i][p] = now;
+                continue;
+            }
+            // 1.5 s: the next scan (every 2 s) after the first sighting.
+            if (now - since[i][p] < pdMS_TO_TICKS(1500) || tries[i][p] >= 3) {
+                continue;
+            }
+            tries[i][p]++;
+            since[i][p] = 0;
+            int r = wd_ctrl_nodata(u, h, 0x23, 3, 4, (uint16_t)p); // SET_FEATURE PORT_RESET
+            UB_LOGW("usb: the device on %s.%d did not answer when it was plugged in: resetting that hub port "
+                    "(try %d of 3)%s",
+                    id, p, tries[i][p], r == 0 ? "" : ", the hub refused");
+        }
+    }
+}
+
 #if !CONFIG_IDF_TARGET_ESP32P4
 // Clients hear nothing when a hub goes, and a handle still open keeps the
 // library from freeing it: the board's port then stays dark until a restart.
@@ -782,6 +878,7 @@ static void wd_task(void *arg)
 #endif
         wd_find_hubs(u);
         place_all(u);
+        retry_dead_ports(u);
 #if !CONFIG_IDF_TARGET_ESP32P4
         xSemaphoreGive(u->port_mx);
     }
