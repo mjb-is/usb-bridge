@@ -45,6 +45,12 @@ All notable changes are recorded here. The format follows
 ### Fixed
 - Windows: a serial adapter can be attached as a serial port without
   usbip-win2. It was refused, though only USB/IP needs that driver.
+- `usbbridge remote` and the terminal UI said "free" for a device attached
+  here as a serial port while no program had the port open. They now say "in
+  use (by you)".
+- ESP32 page: a browser that connected and then went silent kept everybody
+  else waiting for up to 20 seconds; now 10. On the setup network an upload
+  that was cut off could stop the page until a restart.
 
 ## [0.3.4] - 2026-12-14
 

@@ -736,7 +736,7 @@ func (m Model) viewTab() string {
 			b.WriteString("\n" + titleStyle.Render("Shared by "+m.remPeer) + "\n")
 			for i := range m.remote {
 				d := &m.remote[i]
-				line := fmt.Sprintf("%-8s %-6s %-8s %-24s %s", view.Dash(d.BusID), view.Speed(d.Speed), view.Dash(d.Class), view.RemoteState(d), trunc(view.Describe(d)+"  "+d.Key, w-56))
+				line := fmt.Sprintf("%-8s %-6s %-8s %-24s %s", view.Dash(d.BusID), view.Speed(d.Speed), view.Dash(d.Class), view.RemoteStateHere(d, m.remPeer, s.Attachments), trunc(view.Describe(d)+"  "+d.Key, w-56))
 				b.WriteString(row(m.remSel && i == m.remCur, line) + "\n")
 			}
 		}

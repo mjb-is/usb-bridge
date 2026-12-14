@@ -68,6 +68,7 @@ check "home knows the ESP only shares devices" grep -q '"share_only": *true' "$W
 check "attach --serial accepted" home attach espfake $DEV --serial
 check "attached as a serial port" waitfor 20 has "tcp://127.0.0.1" home status
 check "the ESP now offers it as serial" has "serial  " home remote espfake
+check "and lists it as in use by home, with no program on the port" has "in use (by you)" home remote espfake
 check "no USB device appeared" tty_gone
 addr=$(home status | grep -o 'tcp://[0-9.:]*' | head -1)
 check "2001 bytes there and back" echo_test "${addr#tcp://}"

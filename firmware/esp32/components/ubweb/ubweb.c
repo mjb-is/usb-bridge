@@ -1766,6 +1766,20 @@ static int plain_gate(httpd_req_t *r)
     return 1;
 }
 
+// httpd_req_recv, but a client that went away without a word (its network
+// dropped) ends in an error after three silent waits. The server has one task:
+// waiting for ever here would stop the page for everybody.
+static int recv_some(httpd_req_t *r, char *buf, size_t len)
+{
+    for (int i = 0; i < 3; i++) {
+        int n = httpd_req_recv(r, buf, len);
+        if (n != HTTPD_SOCK_ERR_TIMEOUT) {
+            return n;
+        }
+    }
+    return HTTPD_SOCK_ERR_FAIL;
+}
+
 static esp_err_t api_handler(httpd_req_t *r)
 {
     if (plain_gate(r)) {
@@ -1796,11 +1810,9 @@ static esp_err_t api_handler(httpd_req_t *r)
     }
     size_t got = 0;
     while (got < r->content_len) {
-        int n = httpd_req_recv(r, body + got, r->content_len - got);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
-        }
+        int n = recv_some(r, body + got, r->content_len - got);
         if (n <= 0) {
+            memset(body, 0, got);
             free(body);
             return ESP_FAIL;
         }
@@ -1868,10 +1880,7 @@ static esp_err_t ota_handler(httpd_req_t *r)
     esp_err_t err = buf ? ESP_OK : ESP_ERR_NO_MEM;
     int checked = 0;
     while (err == ESP_OK && left > 0) {
-        int n = httpd_req_recv(r, buf, left < 4096 ? left : 4096);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
-        }
+        int n = recv_some(r, buf, left < 4096 ? left : 4096);
         if (n <= 0) {
             err = ESP_FAIL;
             break;
@@ -1937,10 +1946,7 @@ static esp_err_t coproc_ota_handler(httpd_req_t *r)
     int started = 0;
     const char *fail = NULL;
     while (fail == NULL && left > 0) {
-        int n = httpd_req_recv(r, buf, left < 4096 ? left : 4096);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
-        }
+        int n = recv_some(r, buf, left < 4096 ? left : 4096);
         if (n <= 0) {
             fail = "the upload failed";
             break;
@@ -2098,6 +2104,10 @@ static int start_https_with(const uint8_t *cert, size_t cl, const uint8_t *key, 
     sc.httpd.uri_match_fn = httpd_uri_match_wildcard;
     sc.httpd.recv_wait_timeout = 10;
     sc.httpd.send_wait_timeout = 10;
+    // Checked each time a read has waited recv_wait_timeout: a connection that
+    // says nothing holds the server up for one such wait, not two (the default,
+    // 10 s, is just not over after the first).
+    sc.tls_handshake_timeout_ms = 5000;
     httpd_handle_t srv;
     esp_err_t e = httpd_ssl_start(&srv, &sc);
     if (e != ESP_OK) {

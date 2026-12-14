@@ -78,6 +78,20 @@ func RemoteState(d *wire.RemoteDevice) string {
 	return "free"
 }
 
+// RemoteStateHere is RemoteState for a device listed by peer, with this
+// node's attachments: one attached here as a serial port is in use by this
+// node, though the peer calls it free while no program has the port open.
+func RemoteStateHere(d *wire.RemoteDevice, peer string, atts []daemon.AttachmentStatus) string {
+	if d.Present && !d.InUse {
+		for _, a := range atts {
+			if a.State == "attached" && strings.EqualFold(a.Peer, peer) && (a.Device == d.Key || a.Device == d.BusID) {
+				return "in use (by you)"
+			}
+		}
+	}
+	return RemoteState(d)
+}
+
 // The states a remote device can be in, as this computer sees it. The tray,
 // the desktop app and the web page all use these, so each shows a device the
 // same way: one of three states to act on (attach, detach, or nothing because

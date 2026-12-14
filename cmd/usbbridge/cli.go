@@ -12,6 +12,7 @@ import (
 
 	"github.com/mjb-is/usb-bridge/internal/client"
 	"github.com/mjb-is/usb-bridge/internal/config"
+	"github.com/mjb-is/usb-bridge/internal/daemon"
 	"github.com/mjb-is/usb-bridge/internal/identity"
 	"github.com/mjb-is/usb-bridge/internal/paths"
 	"github.com/mjb-is/usb-bridge/internal/view"
@@ -271,6 +272,10 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
+		var atts []daemon.AttachmentStatus
+		if s, err := c.Status(); err == nil {
+			atts = s.Attachments
+		}
 		fmt.Fprintln(tw, "BUSID\tKEY\tCLASS\tSPEED\tSTATE\tMODE\tDESCRIPTION")
 		for i := range devs {
 			d := &devs[i]
@@ -278,7 +283,7 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 			if d.Mode == wire.ModeSerial {
 				mode = "serial"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", view.Dash(d.BusID), d.Key, view.Dash(d.Class), view.Speed(d.Speed), view.RemoteState(d), mode, view.Describe(d))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", view.Dash(d.BusID), d.Key, view.Dash(d.Class), view.Speed(d.Speed), view.RemoteStateHere(d, args[0], atts), mode, view.Describe(d))
 		}
 	case "attach":
 		if err := need(args, 2, "PEER DEVICE [--usbip | --serial [--listen HOST:PORT]]"); err != nil {
