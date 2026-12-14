@@ -112,6 +112,18 @@ not send data again until its power was cut; the Reset Recovery comes
 first for that reason. With USB-OTG bridged the board cannot cut the
 port's power itself.)
 
+### Plugging hubs and devices in and out (ESP-IDF backend)
+
+The board looks at its hubs every 2 seconds. A hub that no longer answers is
+let go of (log: "hub at address N does not answer: let go of it"), so the
+port is free for the next device. A device plugged into a running hub that
+misses its first request is tried again: the board resets that one hub port
+(log: "did not answer when it was plugged in: resetting that hub port"), at
+most 3 times per plug in. Allow a few seconds before deciding a device is not
+seen. Plugging an unpowered hub into an S3 can restart the board: the hub's
+power up draws more than the board's 5 V can give for a moment. A powered hub
+avoids that.
+
 ## Suitable boards
 
 Any ESP32-S3 board with the right parts will do, and the Waveshare ESP32-P4
@@ -651,7 +663,7 @@ port to a computer with Python and run, for example on the P4:
 
 ```
 pip install esptool
-python -m esptool --chip esp32p4 write_flash 0x0 usb-bridge-esp32p4-0.3.3-full.bin
+python -m esptool --chip esp32p4 write_flash 0x0 usb-bridge-esp32p4-0.3.4-full.bin
 ```
 
 Use `--chip esp32s3` and the `usb-bridge-esp32-...` file for the S3. If

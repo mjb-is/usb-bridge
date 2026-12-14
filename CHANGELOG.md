@@ -6,6 +6,28 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-14
+
+### Fixed
+- ESP32-S3: after a hub was unplugged, nothing plugged straight into the
+  board was seen until a restart (new in 0.3.3). The board kept the old hub
+  open, and the ESP-IDF USB host library (esp-usb 1.6.1) does not tell its
+  users that a hub has gone. The board now asks each hub for its descriptor
+  every 2 seconds and lets go of one that does not answer. A device plugged
+  in afterwards is seen within about 2 seconds.
+- ESP32-S3 (and the P4 at USB speed Full or High): a device plugged into a
+  hub that was already running could be missed until the next restart. The
+  library resets the port the moment a device connects, without the 100 ms
+  settle time USB asks for, and tries only once. The board now resets such a
+  port again about 2 seconds later, at most 3 times per plug in, without
+  touching the hub's other ports. Seen with a CSR Bluetooth adapter: 0 of 8
+  hot plugs before, 3 of 3 after. The P4 in Mixed (the default) uses another
+  USB driver and is unchanged.
+
+### Changed
+- ESP32-S3: hub ports get the same delays as on the P4 (500 ms after power
+  on, 100 ms after a reset) before the first request.
+
 ## [0.3.3] - 2026-12-12
 
 ### Fixed
