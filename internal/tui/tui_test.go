@@ -82,7 +82,8 @@ func (f *fakeAPI) SetShareMode(d, mode string, baud int) (string, error) {
 
 func (f *fakeAPI) Remote(peer string) ([]wire.RemoteDevice, error) {
 	f.rec("remote " + peer)
-	return []wire.RemoteDevice{{BusID: "2-1", Key: "046d:c52b", Present: true}, {Key: "0403:6001:X", Present: false}}, nil
+	return []wire.RemoteDevice{{BusID: "2-1", Key: "046d:c52b", Present: true}, {Key: "0403:6001:X", Present: false},
+		{BusID: "2-2", Key: "10c4:ea60:S", Present: true, Modes: []string{"usbip", "serial"}}}, nil
 }
 func (f *fakeAPI) Share(d string, a []string) (string, error) { f.rec("share " + d); return d, nil }
 func (f *fakeAPI) Unshare(d string) error                     { f.rec("unshare " + d); return nil }
@@ -92,13 +93,17 @@ func (f *fakeAPI) PairCode() (daemon.PairCode, error) {
 func (f *fakeAPI) Pair(addr, code string, reverse bool) (string, error) {
 	s := "pair " + addr + " " + code
 	if reverse {
-		s += " reverse"
+		s += " both"
 	}
 	f.rec(s)
 	return "office", f.pairErr
 }
-func (f *fakeAPI) SetReverse(p string, on bool) error {
-	f.rec(fmt.Sprintf("reverse %s %v", p, on))
+func (f *fakeAPI) SetBothWays(p string, on bool) error {
+	f.rec(fmt.Sprintf("both %s %v", p, on))
+	return nil
+}
+func (f *fakeAPI) AttachMode(p, d, listen, mode string) error {
+	f.rec("attach " + p + " " + d + " " + mode)
 	return nil
 }
 
@@ -243,8 +248,12 @@ func TestPeerRemoteAttach(t *testing.T) {
 	}
 	m = drive(t, m, keys("j"))
 	m = drive(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	if !m.remSel || len(m.remote) != 2 {
+	if !m.remSel || len(m.remote) != 3 {
 		t.Fatalf("remote list not shown: %+v", m.remote)
+	}
+	m = drive(t, m, keys("m")) // no choice for this one
+	if !m.msgErr || strings.HasPrefix(f.last(), "attach") {
+		t.Fatalf("m on a device with one mode: %q %v", m.msg, f.calls)
 	}
 	m = drive(t, m, keys("a"))
 	if !f.has("attach office 046d:c52b") {
@@ -254,6 +263,11 @@ func TestPeerRemoteAttach(t *testing.T) {
 	m = drive(t, m, keys("a"))
 	if !m.msgErr || !strings.Contains(m.msg, "not plugged in") {
 		t.Fatalf("attaching an unplugged device: %q", m.msg)
+	}
+	m = drive(t, m, keys("j"))
+	m = drive(t, m, keys("m"))
+	if !f.has("attach office 10c4:ea60:S serial") {
+		t.Fatalf("m should attach as a serial port: %v", f.calls)
 	}
 }
 
@@ -277,7 +291,7 @@ func TestPairForm(t *testing.T) {
 	}
 }
 
-func TestReversePairAndToggle(t *testing.T) {
+func TestBothWaysPairAndToggle(t *testing.T) {
 	f := &fakeAPI{}
 	m := start(t, f)
 	m = drive(t, m, keys("p"))
@@ -290,22 +304,22 @@ func TestReversePairAndToggle(t *testing.T) {
 	}
 	m = drive(t, m, tea.KeyMsg{Type: tea.KeyTab})
 	m = drive(t, m, keys(" "))
-	if !m.reverse || !strings.Contains(m.View(), "[x] Reverse connect") {
-		t.Fatalf("reverse box not ticked:\n%s", m.View())
+	if !m.both || !strings.Contains(m.View(), "[x] Both ways") {
+		t.Fatalf("both ways box not ticked:\n%s", m.View())
 	}
 	m = drive(t, m, tea.KeyMsg{Type: tea.KeyShiftTab})
 	m = drive(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	if f.last() != "pair 10.0.0.5 7kqd9mxa3trw reverse" {
+	if f.last() != "pair 10.0.0.5 7kqd9mxa3trw both" {
 		t.Fatalf("calls %v", f.calls)
 	}
 	m = drive(t, m, keys("3"))
 	m = drive(t, m, keys("v")) // homeserver has no address: refused with a reason
-	if !m.msgErr || strings.HasPrefix(f.last(), "reverse") {
-		t.Fatalf("reverse on a peer without address: %q %v", m.msg, f.calls)
+	if !m.msgErr || strings.HasPrefix(f.last(), "both") {
+		t.Fatalf("both ways on a peer without address: %q %v", m.msg, f.calls)
 	}
 	m = drive(t, m, keys("j"))
 	m = drive(t, m, keys("v"))
-	if f.last() != "reverse office true" {
+	if f.last() != "both office true" {
 		t.Fatalf("calls %v", f.calls)
 	}
 }

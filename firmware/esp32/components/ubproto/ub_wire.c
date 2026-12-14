@@ -242,6 +242,10 @@ int ub_reply_list_encode(char *out, size_t cap, const char *name, const ub_wire_
             if (e->mode) {
                 opt_str(&w, &f, "mode", e->mode);
             }
+            if (e->can_serial && e->info) {
+                ub_jw_key(&w, &f, "modes");
+                ub_jw_raw(&w, "[\"usbip\",\"serial\"]");
+            }
             ub_jw_raw(&w, "}");
         }
         ub_jw_raw(&w, "]");

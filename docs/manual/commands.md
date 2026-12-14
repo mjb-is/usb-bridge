@@ -68,7 +68,8 @@ start, restart on failure), removes it, or starts/stops it. Options after
 
 A full-screen terminal interface: tabs for Overview, This machine (share and
 unshare with `s`), Peers (list a peer's devices with `enter`, attach with
-`a`, unpair with `u`, reverse connect on or off with `v`) and Attachments
+`a`, or a serial adapter the other way with `m`, unpair with `u`, both ways on
+or off with `v`) and Attachments
 (detach with `d`); `o` on Overview turns paired only on or off. `c` shows a pairing
 code, `p` pairs with another machine, `?` lists all keys, `q` quits. It
 refreshes every two seconds and works over SSH. See [Terminal UI](tui.md).
@@ -151,22 +152,29 @@ when the code is used, expires or is burned by wrong guesses.
 
 ## On the machine that wants to use a device
 
-### `pair HOST[:PORT] CODE [--reverse]`
+### `pair HOST[:PORT] CODE [--both-ways]`
 
-Pairs with the node at `HOST` using a code it issued. The other node will
-trust this one. Spaces, dashes and letter case in the code do not matter.
+Pairs with the node at `HOST` using a code it issued. This node can then use
+the devices `HOST` shares, and not the other way round. Spaces, dashes and
+letter case in the code do not matter.
 
-With `--reverse` (run on the machine with the device, when it cannot
-accept connections): this node also keeps connections open to `HOST`, so
-`HOST` can use the devices shared here, and trusts it. See
+With `--both-ways`, `HOST` can use the devices shared here in return: this
+node trusts it and keeps connections open to it, so it works even when `HOST`
+cannot connect here. `--reverse` is the same option by its older name. See
 [Reverse connect](reverse-connect.md).
+
+### `both-ways PEER on|off`
+
+Turns both ways on or off later. `PEER` must be one this node paired to (it
+needs the address). `off` withdraws the trust and ends any session `PEER` has
+with a device here, except for devices shared with it by name (`share
+--allow`). This node can still use what `PEER` shares.
 
 ### `reverse PEER on|off`
 
-Turns reverse connect to `PEER` on or off on the machine with the device.
-`PEER` must be one this node paired to (it needs the address). `on` also
-trusts `PEER`; `off` stops new connections but leaves the trust and any
-device in use. See [Reverse connect](reverse-connect.md).
+Starts or stops the connections this node keeps open to `PEER`. `on` is the
+same as `both-ways PEER on`; `off` stops new connections but leaves the trust
+and any device in use. See [Reverse connect](reverse-connect.md).
 
 ### `remote PEER`
 
@@ -175,10 +183,22 @@ state (`free`, `in use (by you)`, `in use (by another node)`, `unplugged`)
 and mode (`USB/IP`, or `serial` for a device shared as a serial port, by an
 ESP32 or by a Linux or Windows node).
 
-### `attach PEER DEVICE [--listen HOST:PORT]`
+### `attach PEER DEVICE [--usbip | --serial [--listen HOST:PORT]]`
 
 Attaches a remote device and keeps it attached (remembered across restarts).
 Prefer the full key: it survives the device moving to another port on the peer.
+
+A USB serial adapter can be used in two ways, and this node chooses:
+
+* `--usbip`: the adapter is plugged in here, and this computer's own driver
+  gives it a port (`/dev/ttyUSB0`, `COM3`).
+* `--serial`: the other node keeps the adapter and offers its serial port,
+  which appears here as a network address.
+
+The other node switches the device over if it has to. It refuses while a third
+node is using the device. The choice is remembered, so it is asked for again
+each time the device is attached. With neither option the device is used as it
+is offered. Nodes older than 0.4.0 do not offer the choice.
 
 A device in serial mode (an ESP32 or a Linux or Windows node drives the
 serial adapter itself, see

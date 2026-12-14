@@ -60,20 +60,25 @@ On the machine with the USB device:
   pair-code                    show a one-time code for a new peer (10 minutes)
 
 On the machine that wants to use it:
-  pair HOST[:PORT] CODE        pair with another node using its code
+  pair HOST[:PORT] CODE [--both-ways]
+                               pair with another node using its code, to use
+                               its devices; --both-ways lets it use the
+                               devices shared here in return
+  both-ways PEER on|off        turn that on or off for an existing peer
   remote PEER                  list devices PEER shares with you
-  attach PEER DEVICE           attach a remote device and keep it attached
-         [--listen HOST:PORT]  a device in serial mode (ESP32) is offered as a
-                               network serial port here instead (default
-                               127.0.0.1, first free port from 7000)
+  attach PEER DEVICE [--usbip | --serial [--listen HOST:PORT]]
+                               attach a remote device and keep it attached.
+                               A USB serial adapter can be plugged in here
+                               (--usbip) or be a network serial port (--serial,
+                               default 127.0.0.1, first free port from 7000);
+                               without either, as the other node offers it
   detach PEER DEVICE           detach it and stop reconnecting
 
 When the machine with the device cannot accept connections (behind NAT,
-on a mobile network), pair from it instead and add --reverse:
-  pair HOST[:PORT] CODE --reverse
-                               pair with HOST and keep a connection open to
-                               it, so HOST can use the devices shared here
-  reverse PEER on|off          turn that on or off for an existing peer
+on a mobile network), pair from it instead with --both-ways (or --reverse, the
+same thing): it keeps a connection open to HOST, so HOST can use its devices.
+  reverse PEER on|off          stop or start those connections; unlike
+                               both-ways off, PEER stays trusted
 
 Other:
   unpair PEER                  forget a peer

@@ -192,7 +192,7 @@ func (t *tray) run(it item) {
 	var err error
 	switch it.Action {
 	case actAttach:
-		err = t.app.Attach(it.Peer, it.Device)
+		err = t.app.AttachMode(it.Peer, it.Device, it.Mode)
 	case actDetach:
 		err = t.app.Detach(it.Peer, it.Device)
 	case actDetachAll:

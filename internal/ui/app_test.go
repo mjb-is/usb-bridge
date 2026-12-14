@@ -53,18 +53,19 @@ func fakeNode(t *testing.T, st daemon.StatusReply, remote map[string][]wire.Remo
 func TestFlowDirections(t *testing.T) {
 	cases := []struct {
 		p        config.Peer
-		in       bool
+		in, uses bool
 		us, them bool
 	}{
-		{config.Peer{Addr: "a:1"}, false, true, false},               // paired outwards: we use theirs
-		{config.Peer{Addr: "a:1", Trusted: true}, false, true, true}, // paired both ways
-		{config.Peer{Trusted: true}, false, false, true},             // it paired with our code
-		{config.Peer{Trusted: true}, true, true, false},              // it connects in to offer its devices (a board)
+		{config.Peer{Addr: "a:1"}, false, false, true, false},               // paired outwards: we use theirs
+		{config.Peer{Addr: "a:1", Trusted: true}, false, false, true, true}, // paired both ways
+		{config.Peer{Trusted: true}, false, false, false, true},             // it paired with our code
+		{config.Peer{Trusted: true}, true, false, true, false},              // it connects in to offer its devices (a board)
+		{config.Peer{Trusted: true}, true, true, true, true},                // it paired both ways with our code
 	}
 	for _, c := range cases {
-		us := c.p.Addr != "" || c.in
-		if us != c.us || theyUseOurs(c.p, c.in) != c.them {
-			t.Errorf("%+v in=%v: us=%v them=%v, want %v %v", c.p, c.in, us, theyUseOurs(c.p, c.in), c.us, c.them)
+		us, them := c.p.Addr != "" || c.in, theyUseOurs(c.p, c.in, c.uses)
+		if us != c.us || them != c.them {
+			t.Errorf("%+v in=%v uses=%v: us=%v them=%v, want %v %v", c.p, c.in, c.uses, us, them, c.us, c.them)
 		}
 	}
 }

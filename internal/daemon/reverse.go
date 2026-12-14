@@ -50,13 +50,14 @@ var standbyWait = 10 * time.Second
 type standby struct {
 	c      *tls.Conn
 	fp     string
+	uses   bool      // the peer said it can use devices too
 	taken  bool      // guarded by Daemon.mu
 	handed chan bool // the watcher's verdict once taken: true if usable
 }
 
 // holdStandby keeps an offered connection until it is taken (it returns true:
 // the taker owns the connection now) or it dies (false: the caller closes it).
-func (d *Daemon) holdStandby(ctx context.Context, c *tls.Conn, peer config.Peer, remote string, reply func(wire.Reply) error) bool {
+func (d *Daemon) holdStandby(ctx context.Context, c *tls.Conn, peer config.Peer, uses bool, remote string, reply func(wire.Reply) error) bool {
 	d.mu.Lock()
 	total := 0
 	for fp, l := range d.standby {
@@ -74,7 +75,7 @@ func (d *Daemon) holdStandby(ctx context.Context, c *tls.Conn, peer config.Peer,
 	}
 	// From here on nothing may change the read deadline except a taker.
 	c.SetDeadline(time.Time{})
-	s := &standby{c: c, fp: peer.FP, handed: make(chan bool, 1)}
+	s := &standby{c: c, fp: peer.FP, uses: uses, handed: make(chan bool, 1)}
 	d.mu.Lock()
 	d.standby[peer.FP] = append(d.standby[peer.FP], s)
 	// A peer over its limit is usually one whose earlier connections died
@@ -273,7 +274,11 @@ func (d *Daemon) offerOnce(ctx context.Context, o *offerLoop) error {
 	if err != nil {
 		return err
 	}
-	if _, err := wire.RequestContext(ctx, c, wire.Hello{Op: wire.OpOffer}); err != nil {
+	hello := wire.Hello{Op: wire.OpOffer}
+	if d.Client != nil {
+		hello.Role = wire.RoleUses
+	}
+	if _, err := wire.RequestContext(ctx, c, hello); err != nil {
 		c.Close()
 		return err
 	}
@@ -328,6 +333,9 @@ type LinkStatus struct {
 	Direction string `json:"direction"`
 	Waiting   int    `json:"waiting"` // idle connections open now
 	LastErr   string `json:"last_error,omitempty"`
+	// Uses ("in" only): the peer said it can use devices too, so it is not a
+	// board that only shares.
+	Uses bool `json:"uses,omitempty"`
 }
 
 // Links reports reverse connections in both directions.
@@ -346,7 +354,7 @@ func (d *Daemon) Links() []LinkStatus {
 	}
 	for fp, l := range d.standby {
 		if p, ok := cfg.PeerByFP(fp); ok {
-			out = append(out, LinkStatus{Peer: p.Name, Direction: "in", Waiting: len(l)})
+			out = append(out, LinkStatus{Peer: p.Name, Direction: "in", Waiting: len(l), Uses: len(l) > 0 && l[len(l)-1].uses})
 		}
 	}
 	d.mu.Unlock()

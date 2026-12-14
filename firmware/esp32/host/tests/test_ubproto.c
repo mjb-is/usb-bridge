@@ -880,6 +880,11 @@ static void test_reply_lines(void)
         snprintf(w, sizeof(w), "%s\n", want);
         CHECK_STR(out, w);
     }
+    // A device the peer may choose a mode for says so; others say nothing.
+    CHECK(strstr(out, "\"modes\"") == NULL);
+    ub_wire_device_t choice = {.info = &d, .mode = "serial", .can_serial = 1};
+    CHECK(ub_reply_list_encode(out, sizeof(out), "espfake", &choice, 1) > 0);
+    CHECK(strstr(out, "\"mode\":\"serial\",\"modes\":[\"usbip\",\"serial\"]}]}\n") != NULL);
     ub_wire_device_t gone = {.share_key = "1209:0001:FAKE0001"};
     CHECK(ub_reply_list_encode(out, sizeof(out), "espfake", &gone, 1) > 0);
     want = t_vector(vectors, "LIST2", 0);

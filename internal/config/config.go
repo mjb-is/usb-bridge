@@ -70,6 +70,10 @@ type Attachment struct {
 	// on (host:port). Empty: 127.0.0.1 and the first free port from 7000,
 	// chosen once and kept here.
 	Listen string `json:"listen,omitempty"`
+	// Mode is how this node wants the device: ModeUSBIP or ModeSerial. The
+	// peer is asked to switch it when it is offered the other way. Empty: take
+	// it as the peer offers it.
+	Mode string `json:"mode,omitempty"`
 }
 
 // DefaultLinkTimeout is how long, in seconds, a tunnel may go without

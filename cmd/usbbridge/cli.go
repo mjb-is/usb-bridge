@@ -167,7 +167,9 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		reverse := false
 		var rest []string
 		for _, a := range args {
-			if a == "--reverse" || a == "-reverse" {
+			// The same setting by two names: --reverse says why a machine
+			// that cannot be reached needs it.
+			if a == "--both-ways" || a == "-both-ways" || a == "--reverse" || a == "-reverse" {
 				reverse = true
 				continue
 			}
@@ -182,8 +184,28 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		}
 		fmt.Printf("Paired with %s. See what it shares: usbbridge remote %s\n", name, name)
 		if reverse {
-			fmt.Printf("Reverse connect is on: this node keeps a connection open to %s, and %s can use\n", name, name)
-			fmt.Println("this node's shared devices through it. See 'usbbridge status'.")
+			fmt.Printf("Both ways: %s can use this node's shared devices too, through a connection this\n", name)
+			fmt.Println("node keeps open to it (reverse connect). See 'usbbridge status'.")
+		}
+	case "both-ways":
+		if err := need(args, 2, "PEER on|off"); err != nil {
+			return err
+		}
+		var on bool
+		switch strings.ToLower(args[1]) {
+		case "on":
+			on = true
+		case "off":
+		default:
+			return fmt.Errorf("expected on or off, not %q", args[1])
+		}
+		if err := c.SetBothWays(args[0], on); err != nil {
+			return err
+		}
+		if on {
+			fmt.Printf("%s can use this node's shared devices, and this node can use what %s shares.\n", args[0], args[0])
+		} else {
+			fmt.Printf("%s can no longer use this node's shared devices. This node can still use what %s shares.\n", args[0], args[0])
 		}
 	case "reverse":
 		if err := need(args, 2, "PEER on|off"); err != nil {
@@ -251,15 +273,27 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", view.Dash(d.BusID), d.Key, view.Dash(d.Class), view.Speed(d.Speed), view.RemoteState(d), mode, view.Describe(d))
 		}
 	case "attach":
-		if err := need(args, 2, "PEER DEVICE [--listen HOST:PORT]"); err != nil {
+		if err := need(args, 2, "PEER DEVICE [--usbip | --serial [--listen HOST:PORT]]"); err != nil {
 			return err
 		}
 		fs := flag.NewFlagSet("attach", flag.ContinueOnError)
 		listen := fs.String("listen", "", "for a device in serial mode: the local address it is offered on (default 127.0.0.1, first free port from 7000)")
+		serial := fs.Bool("serial", false, "use a USB serial adapter as a network serial port here")
+		usbipMode := fs.Bool("usbip", false, "plug the device into this computer over USB/IP")
 		if err := fs.Parse(args[2:]); err != nil {
 			return err
 		}
-		if err := c.AttachListen(args[0], args[1], *listen); err != nil {
+		if *serial && *usbipMode {
+			return errors.New("choose --serial or --usbip, not both")
+		}
+		mode := ""
+		switch {
+		case *serial:
+			mode = config.ModeSerial
+		case *usbipMode:
+			mode = config.ModeUSBIP
+		}
+		if err := c.AttachMode(args[0], args[1], *listen, mode); err != nil {
 			return err
 		}
 		fmt.Printf("Attaching %s from %s (kept attached; see 'usbbridge status')\n", args[1], args[0])

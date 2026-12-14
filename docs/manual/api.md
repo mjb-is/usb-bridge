@@ -64,7 +64,8 @@ since the daemon started), and `blocked` is how many addresses are dropped now.
 `links` describes [reverse connect](reverse-connect.md): `direction` is
 `out` when this node connects to the peer and `in` when the peer connects
 here; `waiting` is the number of idle connections open now (0 with a
-`last_error` while it cannot connect).
+`last_error` while it cannot connect). `uses` is true on an `in` link when the
+peer said it can use devices too (an ESP32 board cannot).
 
 ## GET /local
 
@@ -93,6 +94,8 @@ while the system has one.
 Devices `NAME` shares with this node (same fields as `/local` without
 `driver` and `shared`). `in_use_by` is `you` or `another node`. A share whose
 device is unplugged appears with `present: false` and only `key` set.
+`modes` is `["usbip", "serial"]` when this node may choose how to attach the
+device, and left out otherwise; `mode` is how it is offered now.
 
 ## POST /share
 
@@ -125,7 +128,17 @@ No body. Returns `{"code": "7KQD-9MXA-3TRW", "expires": "2026-11-21T07:15:53Z"}`
 ```
 
 Returns `{"name": "loft-pi"}`. May take a few seconds (it connects to the peer).
-`reverse` (optional) turns on reverse connect to the new peer.
+`reverse` (optional) pairs both ways: the peer may use this node's shares too.
+
+## POST /both-ways
+
+```json
+{"name": "loft-pi", "on": true}
+```
+
+Sets whether a peer this node paired to may use this node's shares in return.
+`on` trusts it and turns reverse connect on; `off` undoes both and ends the
+sessions it may no longer have.
 
 ## POST /reverse
 
@@ -133,7 +146,8 @@ Returns `{"name": "loft-pi"}`. May take a few seconds (it connects to the peer).
 {"name": "loft-pi", "on": true}
 ```
 
-Turns reverse connect to a peer on or off.
+Turns reverse connect to a peer on or off. `on` also trusts the peer; `off`
+leaves the trust.
 
 ## POST /settings
 
@@ -152,7 +166,11 @@ Changes node settings; fields left out stay as they are. Saved to the config.
 ## POST /attach, POST /detach
 
 ```json
-{"peer": "loft-pi", "device": "10c4:ea60:1c28..."}
+{"peer": "loft-pi", "device": "10c4:ea60:1c28...", "mode": "serial", "listen": "127.0.0.1:7000"}
 ```
+
+For `attach`, `mode` (optional) is `usbip` or `serial`: how this node wants
+the device. Left out, it is used as it is offered. `listen` (optional) is the
+local address of a serial port.
 
 `attach` returns at once; follow progress in `/status`.

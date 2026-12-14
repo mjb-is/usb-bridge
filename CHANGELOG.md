@@ -6,6 +6,33 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- The computer that uses a USB serial adapter now chooses how: plugged in
+  there over USB/IP, or as a network serial port. Attach asks in the desktop
+  app, the web page and the tray menu; `attach PEER DEVICE --serial` or
+  `--usbip` on the command line; `m` in the terminal UI. The sharing machine
+  or ESP32 board switches over by itself, unless another node is using the
+  device. The choice is kept: if the sharing side changes the mode later, the
+  next attach changes it back. Both machines need this version; with an older
+  one the device is used as it is offered, as before.
+- Pairing one way or both ways is now a clear choice when pairing. One way
+  (the default): this machine may use the other one's devices. Both ways: the
+  other one may also use the devices shared here. `pair ... --both-ways`, and
+  `both-ways PEER on|off` for an existing peer. It works through reverse
+  connect, so `--reverse` does the same. An ESP32 board only shares devices,
+  so both ways is not offered for one found on the network.
+- Control API: `POST /both-ways`, `mode` in `POST /attach`, `modes` in
+  `/remote`, `uses` in the links of `/status`.
+- `test/lab/mode-live.sh`: both features end to end, with two Go nodes and
+  the ESP32 node code on one Linux machine.
+
+### Changed
+- The Reverse button and tick box in the desktop app, web page and terminal
+  UI are now "Both ways". Off also withdraws the trust and ends what the peer
+  is using, where Reverse off left both.
+- The Peers view shows "Both ways" for a computer that paired with this one
+  both ways. Before, it was drawn one way, like an ESP32 board.
+
 ## [0.3.4] - 2026-12-14
 
 ### Fixed

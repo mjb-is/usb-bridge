@@ -384,7 +384,7 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 		// The peer connects out to us so we can reach its shares through it.
 		// The connection is ours to keep (or close) from here on.
 		authorised()
-		keep = d.holdStandby(ctx, c, peer, remote, reply)
+		keep = d.holdStandby(ctx, c, peer, h.Role == wire.RoleUses, remote, reply)
 		return
 	}
 	d.serveOp(ctx, c, h, peer, remote, reply, authorised)
@@ -401,6 +401,9 @@ func (d *Daemon) serveOp(ctx context.Context, c *tls.Conn, h wire.Hello, peer co
 			return
 		}
 		reply(wire.Reply{OK: true, Devices: devs})
+	case wire.OpMode:
+		c.SetDeadline(time.Now().Add(30 * time.Second)) // rebinding a device takes a moment
+		d.serveMode(h, peer, reply)
 	case wire.OpSerial:
 		d.serveSerial(ctx, c, h, peer, remote, reply, authorised)
 	case wire.OpUsbip:
@@ -483,6 +486,9 @@ func (d *Daemon) sharedFor(peer config.Peer) ([]wire.RemoteDevice, error) {
 				if sh.Serial() {
 					rd.Mode = wire.ModeSerial
 					rd.InUse, rd.InUseBy = false, "" // the USB/IP state means nothing here
+				}
+				if can, _ := d.serialChoice(devs[i], sh.Serial()); can {
+					rd.Modes = []string{wire.ModeUSBIP, wire.ModeSerial}
 				}
 				out = append(out, rd)
 				found = true
@@ -1070,23 +1076,31 @@ func (d *Daemon) attachFor(ctx context.Context, self *attachLoop, peer, device s
 	busid, mode := device, ""
 	devs, lerr := d.RemoteList(ctx, peer)
 	byKey := strings.Contains(device, ":")
-	if byKey && lerr != nil {
+	want := d.wantedMode(peer, device)
+	if (byKey || want != "") && lerr != nil {
 		return nil, "", lerr
 	}
+	var dev *wire.RemoteDevice
 	if lerr == nil {
-		found := false
 		for i := range devs {
 			if devs[i].Present && matchDevice(device, &devs[i]) {
-				busid, mode, found = devs[i].BusID, devs[i].Mode, true
+				dev = &devs[i]
+				busid, mode = dev.BusID, dev.Mode
 				break
 			}
 		}
-		if !found && byKey {
+		if dev == nil && byKey {
 			return nil, "", fmt.Errorf("%s does not currently share a device matching %s", peer, device)
 		}
 	}
 	if other := d.heldByOtherLoop(self, peer, busid); other != "" {
 		return nil, "", fmt.Errorf("this device is already attached from %s as %s", peer, other)
+	}
+	if want != "" && dev != nil {
+		if err := d.askMode(ctx, peer, dev, want); err != nil {
+			return nil, "", err
+		}
+		mode = want
 	}
 	if mode == wire.ModeSerial {
 		a, err := d.serialAttach(ctx, peer, device, busid)
@@ -1215,6 +1229,34 @@ func (d *Daemon) SetReverse(name string, on bool) error {
 	return nil
 }
 
+// SetBothWays sets whether a peer this node paired with may use this node's
+// devices in return. On is SetReverse on. Off also takes back the trust, which
+// SetReverse leaves, and ends what the peer is using: after it, the peer can
+// use only devices whose allow list names it.
+func (d *Daemon) SetBothWays(name string, on bool) error {
+	if on {
+		return d.SetReverse(name, true)
+	}
+	err := d.Store.Update(func(cfg *config.Config) error {
+		for i := range cfg.Peers {
+			if p := &cfg.Peers[i]; strings.EqualFold(p.Name, name) {
+				if p.Addr == "" {
+					return fmt.Errorf("%s paired with this node to use its devices; unpair it to stop that", p.Name)
+				}
+				p.Reverse, p.Trusted = false, false
+				return nil
+			}
+		}
+		return fmt.Errorf("no paired peer %q", name)
+	})
+	if err != nil {
+		return err
+	}
+	d.syncOffers()
+	d.enforceSessions()
+	return nil
+}
+
 // Unpair forgets a peer, removes it from allow lists, drops attachments to it
 // and ends sessions it holds.
 func (d *Daemon) Unpair(ctx context.Context, name string) error {
@@ -1286,9 +1328,18 @@ type ShareOpts struct {
 	// KeepAllow leaves the allow list of an existing share as it is (Allow is
 	// ignored), for changing the mode alone.
 	KeepAllow bool
-	Mode      string
-	Baud      int
+	// KeepBaud keeps the stored baud rate when the mode becomes USB/IP, so it
+	// is still there when the device goes back to serial mode.
+	KeepBaud bool
+	Mode     string
+	Baud     int
+	// For is the fingerprint of the peer asking for the change ("" when it is
+	// made on this node): it is refused while another peer uses the device.
+	For string
 }
+
+// errUsedByOther refuses a change of mode asked for by a peer.
+var errUsedByOther = errors.New("another node is using the device now")
 
 // ShareWith is ShareMode with all the settings.
 func (d *Daemon) ShareWith(spec string, o ShareOpts) (string, error) {
@@ -1330,6 +1381,9 @@ func (d *Daemon) ShareWith(spec string, o ShareOpts) (string, error) {
 	if hit == nil {
 		return "", fmt.Errorf("no local device matches %q (see 'usbbridge local')", spec)
 	}
+	if o.For != "" && d.heldByOther(hit.BusID, o.For) {
+		return "", errUsedByOther
+	}
 	if mode == config.ModeSerial {
 		// Do not take a device away from USB/IP to share a serial port it
 		// does not have. One bound to usbip-host has no port to look for, so
@@ -1362,7 +1416,9 @@ func (d *Daemon) ShareWith(spec string, o ShareOpts) (string, error) {
 				}
 				sh.Mode = storedMode(newMode)
 				if sh.Mode == "" {
-					sh.Baud = 0
+					if !o.KeepBaud {
+						sh.Baud = 0
+					}
 				} else if baud != 0 {
 					sh.Baud = baud
 				}
@@ -1494,6 +1550,20 @@ func (d *Daemon) AddAttachment(peer, device string) error {
 // AddAttachmentListen is AddAttachment with the local address a device in
 // serial mode is offered on ("" picks one).
 func (d *Daemon) AddAttachmentListen(peer, device, listen string) error {
+	return d.AddAttachmentMode(peer, device, listen, "")
+}
+
+// AddAttachmentMode is AddAttachmentListen with the mode wanted:
+// config.ModeUSBIP, config.ModeSerial, or "" to take the device as offered.
+func (d *Daemon) AddAttachmentMode(peer, device, listen, mode string) error {
+	switch mode {
+	case "", config.ModeUSBIP, config.ModeSerial:
+	default:
+		return fmt.Errorf("unknown mode %q (use usbip or serial)", mode)
+	}
+	if listen != "" && mode == config.ModeUSBIP {
+		return errors.New("a listen address only applies to a device attached as a serial port")
+	}
 	if m := d.AttachMissing(); m != "" {
 		return errors.New(m)
 	}
@@ -1512,7 +1582,7 @@ func (d *Daemon) AddAttachmentListen(peer, device, listen string) error {
 				return fmt.Errorf("already attaching %s from %s", device, p.Name)
 			}
 		}
-		cfg.Attach = append(cfg.Attach, config.Attachment{Peer: p.Name, Device: device, Listen: listen})
+		cfg.Attach = append(cfg.Attach, config.Attachment{Peer: p.Name, Device: device, Listen: listen, Mode: mode})
 		return nil
 	})
 	if err != nil {

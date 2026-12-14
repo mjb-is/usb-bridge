@@ -152,6 +152,12 @@ func (c *Client) SetReverse(peer string, on bool) error {
 	return c.do("POST", "/reverse", daemon.ReverseReq{Name: peer, On: on}, nil)
 }
 
+// SetBothWays sets whether a peer this node paired with may use this node's
+// devices in return; off also ends what it is using.
+func (c *Client) SetBothWays(peer string, on bool) error {
+	return c.do("POST", "/both-ways", daemon.ReverseReq{Name: peer, On: on}, nil)
+}
+
 // SetPairedOnly turns the paired only listener on or off.
 func (c *Client) SetPairedOnly(on bool) error {
 	return c.do("POST", "/settings", daemon.SettingsReq{PairedOnly: &on}, nil)
@@ -170,7 +176,13 @@ func (c *Client) Attach(peer, device string) error {
 // AttachListen is Attach with the local address a device in serial mode is
 // offered on ("" picks one).
 func (c *Client) AttachListen(peer, device, listen string) error {
-	return c.do("POST", "/attach", daemon.AttachReq{Peer: peer, Device: device, Listen: listen}, nil)
+	return c.AttachMode(peer, device, listen, "")
+}
+
+// AttachMode is AttachListen with the mode wanted: "usbip", "serial", or "" to
+// take the device as the peer offers it.
+func (c *Client) AttachMode(peer, device, listen, mode string) error {
+	return c.do("POST", "/attach", daemon.AttachReq{Peer: peer, Device: device, Listen: listen, Mode: mode}, nil)
 }
 
 // Detach detaches a remote device.

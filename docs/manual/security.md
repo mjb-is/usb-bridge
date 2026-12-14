@@ -39,11 +39,12 @@ use its shares that have no allow list. Pairing does not give the issuing
 node access to the other node's devices. To allow that, pair in the other
 direction too, or share with `--allow <name>`.
 
-The exception is reverse connect (`pair ... --reverse` or
-`reverse PEER on`). There the node with the devices pairs outwards because it
-cannot be reached, and asks for the other node to use its devices: so it also
-trusts that node. `reverse PEER off` stops connecting out but keeps the
-trust; `unpair` removes both.
+The exception is pairing both ways (`pair ... --both-ways`, or `both-ways PEER
+on` later). The node that enters the code then also lets the other node use
+its shares, so it trusts that node, and keeps a connection open to it (reverse
+connect). It is always the node whose devices are opened up that decides this;
+the node that gave the code cannot ask for it. `both-ways PEER off` and
+`unpair` withdraw the trust; `reverse PEER off` only stops connecting out.
 
 ## Reverse connect
 
@@ -60,6 +61,9 @@ reverse connect to that peer is on.
 
 * A device is only offered to a peer if it is shared and the peer is trusted
   (no allow list) or named in the allow list.
+* A peer that may use a USB serial adapter may also choose how it is offered,
+  over USB/IP or as a serial port. It cannot do so while another node is using
+  the device, and it cannot change who may use it.
 * "Not shared to you" and "not present" give the same answer, so a peer
   cannot probe what else is plugged in.
 * Changing an allow list, unsharing or unpairing ends sessions that are no

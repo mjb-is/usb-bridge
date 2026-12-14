@@ -47,10 +47,13 @@ service, and check the group membership or Administrator rights.
   who may use it.
 * **Peers**: the machines paired with this one, and how ("Uses this
   machine's devices", "This machine uses its devices", "Both ways"). Choose
-  one to see what it shares with you and **Attach** a device. **Unpair**
-  forgets it. **Reverse: on / off** (for machines this one paired to)
-  switches [reverse connect](reverse-connect.md), and a line under the peer
-  shows the state of its reverse link.
+  one to see what it shares with you and **Attach** a device. For a USB serial
+  adapter, Attach asks how this computer uses it: as a USB device plugged in
+  here, or as a serial port with a network address. **Unpair** forgets the
+  machine. **Both ways: on / off** (for machines this one paired to) sets
+  whether it may use the devices shared here in return; a line under the peer
+  shows the state of the connection kept open for that
+  ([reverse connect](reverse-connect.md)).
 * **Attachments**: devices from other machines kept plugged into this
   computer, their state (attached, waiting with the reason, reconnecting) and
   **Detach**.
@@ -64,10 +67,13 @@ service, and check the group membership or Administrator rights.
 * **Show pairing code** (bottom left) on the computer that will share.
 * **Pair with a machine** on the computer that will use the devices: enter
   the other computer's name or address and the code.
-* If it is the other way round (this computer has the devices but the other
-  computer cannot connect to it, for example on a 4G connection), pair from
-  this computer and tick **Reverse connect**. See
-  [Reverse connect](reverse-connect.md).
+* Choose **One way** (the default: this computer uses the other one's devices)
+  or **Both ways** (the other one can also use the devices shared here). An
+  ESP32 board only shares devices, so Both ways is greyed out for one found on
+  the network.
+* If this computer has the devices but the other computer cannot connect to
+  it, for example on a 4G connection, pair from this computer and choose
+  **Both ways**. See [Reverse connect](reverse-connect.md).
 
 See [Security](security.md) for what pairing allows.
 

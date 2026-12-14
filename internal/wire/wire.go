@@ -43,7 +43,15 @@ const (
 	// (Mode "raw") or as RFC 2217 (Mode "rfc2217", line settings and modem
 	// lines included). Device is the busid.
 	OpSerial = "serial"
+	// OpMode: a peer that may use Device (a busid) asks for it to be offered
+	// as Mode (ModeUSBIP or ModeSerial) from now on. Refused while another
+	// node uses the device. Nodes that know it list Modes for the device.
+	OpMode = "mode"
 )
+
+// RoleUses in an OpOffer hello says the offering node can use devices too (an
+// ESP32 board only shares, and older nodes say nothing).
+const RoleUses = "uses"
 
 // Serial modes for OpSerial.
 const (
@@ -52,8 +60,12 @@ const (
 )
 
 // ModeSerial in RemoteDevice.Mode: the device is offered as a serial port
-// (OpSerial), not over USB/IP.
-const ModeSerial = "serial"
+// (OpSerial), not over USB/IP. ModeUSBIP is its opposite in OpMode and in
+// RemoteDevice.Modes (RemoteDevice.Mode is empty for USB/IP).
+const (
+	ModeSerial = "serial"
+	ModeUSBIP  = "usbip"
+)
 
 // MaxLine bounds a hello or reply line.
 const MaxLine = 256 << 10
@@ -65,8 +77,11 @@ type Hello struct {
 	Name  string `json:"name,omitempty"`  // pairing: the client's node name
 	Proof string `json:"proof,omitempty"` // pairing: client proof
 	// Serial: the device (busid) and the mode (SerialRaw or SerialRFC2217).
+	// Mode: the device (busid) and the mode wanted (ModeUSBIP or ModeSerial).
 	Device string `json:"device,omitempty"`
 	Mode   string `json:"mode,omitempty"`
+	// Role (offer) is RoleUses when the offering node can use devices too.
+	Role string `json:"role,omitempty"`
 }
 
 // RemoteDevice is a shared device as a peer sees it.
@@ -89,6 +104,17 @@ type RemoteDevice struct {
 	// Mode is ModeSerial for a device offered as a serial port (ESP32
 	// serial bridge mode); empty for USB/IP.
 	Mode string `json:"mode,omitempty"`
+	// Modes lists the modes the asking peer may choose for the device with
+	// OpMode, when there is a choice. Empty: only the mode it has now.
+	Modes []string `json:"modes,omitempty"`
+}
+
+// CurrentMode is the device's mode by name: ModeSerial or ModeUSBIP.
+func (d *RemoteDevice) CurrentMode() string {
+	if d.Mode == ModeSerial {
+		return ModeSerial
+	}
+	return ModeUSBIP
 }
 
 // Reply is the server's answer line.

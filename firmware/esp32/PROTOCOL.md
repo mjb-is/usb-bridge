@@ -376,6 +376,23 @@ endpoint (DCD, DSR, RI; CDC has no CTS), CP210x by GET_MDMSTS every 250 ms,
 CH34x from its interrupt endpoint, FTDI from the two status bytes at the
 start of every 64 byte packet (stripped from the data).
 
+### 7.1 The `mode` operation: the using node chooses
+
+From 0.4.0. `list` adds `"modes":["usbip","serial"]` to a device that can be
+offered either way; a device without it has one way only. Hello:
+`{"v":1,"op":"mode","device":"<busid>","mode":"usbip"|"serial"}`. The reply
+is `{"ok":true,...}` once the device is offered that way (at once when it
+already is), and the connection closes. Refusals: `no such device` (also when
+the peer may not use it), `another node is using the device now`, `this device
+cannot be shared as a serial port`, `unknown mode ...`. A node from before
+0.4.0 answers `unknown op mode`, and is not asked, as it lists no `modes`.
+
+The setting is the same one as on the ESP's page and stays after the peer
+detaches. On the ESP, a change to serial mode starts with the default line
+settings (115200 8N1) for raw connections. Who may use the device does not
+change. The Go node asks before each attach when the user chose a mode, so a
+change made on the sharing side meanwhile is put back when it reattaches.
+
 ## 8. What the ESP does not implement
 
 * The `offer` server role (holding standby connections for a peer that

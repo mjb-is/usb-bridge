@@ -41,10 +41,10 @@ sudo usbbridge pair-code
 ```
 
 On the field site (the machine with the device), pair towards home with
-`--reverse`, and share the device:
+`--both-ways` (`--reverse` is the same option), and share the device:
 
 ```
-sudo usbbridge pair home.example.org 7KQD-9MXA-3TRW --reverse
+sudo usbbridge pair home.example.org 7KQD-9MXA-3TRW --both-ways
 sudo usbbridge share 10c4:ea60
 ```
 
@@ -58,27 +58,26 @@ sudo usbbridge attach field 10c4:ea60
 
 `home.example.org` must reach home from the field site: a public address or
 dynamic DNS name with TCP 3241 forwarded to the home machine, or a VPN
-address. In the desktop app and the terminal UI, tick **Reverse connect** in
-the pairing form.
+address. In the desktop app, the web page and the terminal UI, choose **Both
+ways** in the pairing form.
 
 ## Turning it on or off later
 
 On the machine with the device:
 
 ```
-sudo usbbridge reverse home on
-sudo usbbridge reverse home off
+sudo usbbridge both-ways home on
+sudo usbbridge both-ways home off
 ```
 
 This works for peers this machine paired *to* (it needs their address). In
-the terminal UI press `v` on the peer; in the desktop app use the
-**Reverse** button on the peer:
+the terminal UI press `v` on the peer; in the desktop app and the web page use
+the **Both ways** button on the peer.
 
-![Peer with reverse connect on, desktop app](../images/gui-linux-peers-reverse.png)
-
-Turning it off stops new connections; a device already in use stays
-attached until it is detached or the link drops. The other machine can then
-no longer list or attach this machine's devices.
+Turning it off closes the connections, withdraws the trust and detaches any
+device the other machine is using from here. `usbbridge reverse home off`
+only stops new connections: a device already in use stays attached until it is
+detached or the link drops, and the trust stays.
 
 ## Trust
 
@@ -86,8 +85,8 @@ Normally pairing does not let the node that issued the code use the other
 node's devices (see [Security](security.md)). Reverse connect is a request
 to do exactly that, so it also marks the peer as trusted on the machine
 with the device: the peer may use every share there that has no allow list.
-To limit it, share with `--allow`. `reverse PEER off` keeps the trust;
-`unpair` removes it.
+To limit it, share with `--allow`. `both-ways PEER off` and `unpair` remove
+the trust; `reverse PEER off` keeps it.
 
 ## Status
 

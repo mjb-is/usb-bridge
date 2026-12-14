@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"runtime"
 	"time"
 
 	"github.com/mjb-is/usb-bridge/internal/config"
@@ -99,6 +98,9 @@ type (
 		// Listen: for a device in serial mode, the local address it is
 		// offered on (optional).
 		Listen string `json:"listen,omitempty"`
+		// Mode: "usbip" or "serial", how this node wants the device (the peer
+		// is asked to switch it), or empty to take it as offered.
+		Mode string `json:"mode,omitempty"`
 	}
 	PairCode struct {
 		Code    string    `json:"code"`
@@ -188,17 +190,7 @@ func (d *Daemon) Handler() http.Handler {
 					}
 				}
 			}
-			if sh, ok := d.Host.(SerialHost); ok {
-				likely := ld.Mode == wire.ModeSerial || SerialLikely(ld.VID, ld.Class)
-				// Looking a port up is cheap on Linux (sysfs) but reads the
-				// registry on Windows: there only for devices that may be adapters.
-				if likely || runtime.GOOS == "linux" {
-					if name, err := sh.SerialName(devs[i]); err == nil {
-						ld.SerialPort = name
-					}
-				}
-				ld.CanSerial = likely || ld.SerialPort != ""
-			}
+			ld.CanSerial, ld.SerialPort = d.serialChoice(devs[i], ld.Mode == wire.ModeSerial)
 			out = append(out, ld)
 		}
 		ok(w, nil, out)
@@ -257,6 +249,14 @@ func (d *Daemon) Handler() http.Handler {
 		}
 		ok(w, d.SetReverse(q.Name, q.On), nil)
 	})
+	mux.HandleFunc("POST /both-ways", func(w http.ResponseWriter, r *http.Request) {
+		var q ReverseReq
+		if err := decode(r, &q); err != nil {
+			ok(w, err, nil)
+			return
+		}
+		ok(w, d.SetBothWays(q.Name, q.On), nil)
+	})
 	mux.HandleFunc("GET /remote", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
@@ -272,7 +272,7 @@ func (d *Daemon) Handler() http.Handler {
 			ok(w, err, nil)
 			return
 		}
-		ok(w, d.AddAttachmentListen(q.Peer, q.Device, q.Listen), nil)
+		ok(w, d.AddAttachmentMode(q.Peer, q.Device, q.Listen, q.Mode), nil)
 	})
 	mux.HandleFunc("POST /detach", func(w http.ResponseWriter, r *http.Request) {
 		var q AttachReq

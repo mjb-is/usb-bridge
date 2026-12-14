@@ -16,18 +16,22 @@ func dev(desc, key, avail string) ui.DeviceRow {
 func TestMenuThreeStates(t *testing.T) {
 	att := dev("Sonoff", "10c4:ea60:S1", view.AttachedHere)
 	att.Mode, att.Attachment, att.AttachID, att.Where = "serial", "attached", "10c4:ea60:S1", "serial port tcp://127.0.0.1:7201"
+	cp := dev("CP2102", "10c4:ea60:S2", view.Available)
+	cp.Modes = []string{"usbip", "serial"}
 	s := snapshot{
 		Overview: ui.Overview{Reachable: true, Name: "pc", Version: "t", CanAttach: true,
 			Attachments: []daemon.AttachmentStatus{{Peer: "board", Device: "10c4:ea60:S1", State: "attached"}}},
 		Nodes: []ui.NodeDevices{
-			{Peer: "board", Devices: []ui.DeviceRow{att, dev("BT", "0a12:0001", view.Available), dev("Savi", "047f:ab0a", view.InUseElsewhere), dev("SanDisk", "0781:558a", view.Unplugged)}},
+			{Peer: "board", Devices: []ui.DeviceRow{att, dev("BT", "0a12:0001", view.Available), dev("Savi", "047f:ab0a", view.InUseElsewhere), dev("SanDisk", "0781:558a", view.Unplugged), cp}},
 			{Peer: "offline", Error: "did not answer"},
 		},
 		Unpaired: []ui.Found{{Name: "loft-pi", Addr: "10.0.0.9:3241", Role: "share"}},
 	}
 	got := menuText(buildMenu(s))
 	for _, want := range []string{
-		"board (1 attached here, 1 available)",
+		"board (1 attached here, 2 available)",
+		"        Attach as a USB device  -> attach board 10c4:ea60:S2 usbip",
+		"        Attach as a serial port  -> attach board 10c4:ea60:S2 serial",
 		"    [x] Sonoff\n",
 		"        (grey) serial port tcp://127.0.0.1:7201",
 		"        (grey) Offered as a serial port",

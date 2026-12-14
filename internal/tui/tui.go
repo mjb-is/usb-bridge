@@ -27,11 +27,12 @@ type API interface {
 	SetShareMode(device, mode string, baud int) (string, error)
 	Unshare(device string) error
 	PairCode() (daemon.PairCode, error)
-	Pair(addr, code string, reverse bool) (string, error)
-	SetReverse(peer string, on bool) error
+	Pair(addr, code string, bothWays bool) (string, error)
+	SetBothWays(peer string, on bool) error
 	SetPairedOnly(on bool) error
 	Unpair(name string) error
 	Attach(peer, device string) error
+	AttachMode(peer, device, listen, mode string) error
 	Detach(peer, device string) error
 }
 
@@ -74,8 +75,8 @@ type Model struct {
 	msgErr  bool
 	err     error // daemon unreachable
 	inputs  []textinput.Model
-	focus   int  // pair form: 0 address, 1 code, 2 reverse
-	reverse bool // pair form: reverse connect
+	focus   int  // pair form: 0 address, 1 code, 2 both ways
+	both    bool // pair form: both ways
 	busy    bool
 }
 
@@ -312,7 +313,7 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.busy = true
 		return m, func() tea.Msg { c, err := m.api.PairCode(); return codeMsg{c, err} }
 	case "p":
-		m.mode, m.focus, m.reverse = modePairForm, 0, false
+		m.mode, m.focus, m.both = modePairForm, 0, false
 		for i := range m.inputs {
 			m.inputs[i].SetValue("")
 			m.inputs[i].Blur()
@@ -364,13 +365,26 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tabPeers:
 		if m.remSel && len(m.remote) > 0 {
 			d := m.remote[m.remCur]
-			if s == "a" || s == "enter" {
+			if s == "a" || s == "enter" || s == "m" {
 				spec := d.Key
 				if !d.Present || spec == "" {
 					m.setMsg("that device is not plugged in on "+m.remPeer, true)
 					return m, nil
 				}
 				peer := m.remPeer
+				if s == "m" {
+					// The way it is not offered now.
+					if len(d.Modes) < 2 {
+						m.setMsg("there is only one way to attach that device: press a", true)
+						return m, nil
+					}
+					to, how := config.ModeSerial, "a serial port"
+					if d.CurrentMode() == wire.ModeSerial {
+						to, how = config.ModeUSBIP, "a USB device"
+					}
+					m.busy = true
+					return m, action("attaching "+spec+" from "+peer+" as "+how+" (see Attachments)", func() error { return m.api.AttachMode(peer, spec, "", to) })
+				}
 				m.busy = true
 				return m, action("attaching "+spec+" from "+peer+" (see Attachments)", func() error { return m.api.Attach(peer, spec) })
 			}
@@ -383,7 +397,7 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch s {
 		case "enter", "o":
 			if p.Addr == "" && !m.connectsIn(p.Name) {
-				m.setMsg(p.Name+" paired with this machine and has no address here; to use its devices, turn on reverse connect on "+p.Name, true)
+				m.setMsg(p.Name+" paired with this machine and has no address here; to use its devices, turn on both ways for this machine on "+p.Name, true)
 				return m, nil
 			}
 			m.busy = true
@@ -391,16 +405,16 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.loadRemote(p.Name)
 		case "v":
 			if p.Addr == "" {
-				m.setMsg("reverse connect is set on the machine that has the devices: "+p.Name+" connects here, not the other way", true)
+				m.setMsg(p.Name+" paired with this machine: both ways is set on "+p.Name+" (to stop it using devices here, unpair it)", true)
 				return m, nil
 			}
-			on := !p.Reverse
-			text := "reverse connect to " + p.Name + " off"
+			on := !p.Trusted
+			text := p.Name + " can no longer use this machine's devices"
 			if on {
-				text = "reverse connect to " + p.Name + " on: it can use this machine's shared devices"
+				text = "both ways: " + p.Name + " can use this machine's shared devices"
 			}
 			m.busy = true
-			return m, action(text, func() error { return m.api.SetReverse(p.Name, on) })
+			return m, action(text, func() error { return m.api.SetBothWays(p.Name, on) })
 		case "u", "delete":
 			m.mode = modeConfirmUnpair
 			return m, nil
@@ -451,7 +465,7 @@ func (m Model) pairFormKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.focusPair(m.focus - 1)
 	case " ", "x":
 		if m.focus == 2 {
-			m.reverse = !m.reverse
+			m.both = !m.both
 			return m, nil
 		}
 	case "enter":
@@ -466,12 +480,12 @@ func (m Model) pairFormKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.mode, m.busy = modeNormal, true
 		m.setMsg("pairing with "+addr+"...", false)
-		api, reverse := m.api, m.reverse
+		api, both := m.api, m.both
 		return m, func() tea.Msg {
-			name, err := api.Pair(addr, code, reverse)
+			name, err := api.Pair(addr, code, both)
 			text := "paired with " + name
-			if reverse {
-				text += "; reverse connect on: " + name + " can use this machine's shared devices"
+			if both {
+				text += ", both ways: it can use this machine's shared devices"
 			}
 			return doneMsg{text: text, err: err}
 		}
@@ -591,10 +605,11 @@ This machine:   s / enter    share or stop sharing the selected device
                              between serial port and USB/IP
 Peers:          enter        list what the peer shares
                 a            attach the selected remote device
+                m            attach a serial adapter the other way:
+                             as a serial port, or as a USB device
                 u            unpair the selected peer
-                v            reverse connect on/off (this machine
-                             connects to the peer and lets it use
-                             the devices shared here)
+                v            both ways on/off (on: the peer can use
+                             the devices shared here too)
                 esc          back to the peer list
 Attachments:    d            detach
 
@@ -606,9 +621,9 @@ func (m Model) footer() string {
 		return "s share/unshare   m serial port/USB/IP   c pairing code   p pair   ? help   q quit"
 	case tabPeers:
 		if m.remSel {
-			return "a attach   esc back   ? help   q quit"
+			return "a attach   m attach the other way (serial port/USB)   esc back   ? help   q quit"
 		}
-		return "enter list devices   u unpair   v reverse on/off   p pair   c code   ? help   q quit"
+		return "enter list devices   u unpair   v both ways on/off   p pair   c code   ? help   q quit"
 	case tabAttach:
 		return "d detach   ? help   q quit"
 	}
@@ -617,10 +632,10 @@ func (m Model) footer() string {
 
 func (m Model) viewPairForm() string {
 	box := "[ ]"
-	if m.reverse {
+	if m.both {
 		box = "[x]"
 	}
-	rev := box + " Reverse connect: the other machine cannot reach this one,\n    so this one connects to it and lets it use the devices shared here"
+	rev := box + " Both ways: the other machine can also use the devices\n    shared here (without it, only this machine uses the other's)"
 	if m.focus == 2 {
 		rev = selStyle.Render(rev)
 	}

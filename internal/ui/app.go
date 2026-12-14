@@ -78,11 +78,12 @@ type PeerRow struct {
 	Key      string `json:"key"`
 	Relation string `json:"relation"`
 	CanList  bool   `json:"canList"`
-	// Reverse: this machine connects to the peer and lets it use the devices
-	// shared here. CanReverse is false for peers with no address here.
-	Reverse    bool   `json:"reverse"`
-	CanReverse bool   `json:"canReverse"`
-	Link       string `json:"link"`
+	// BothWays: the peer, which this machine paired with to use its devices,
+	// may use the devices shared here in return. CanBothWays is false for
+	// peers with no address here (they paired with this machine).
+	BothWays    bool   `json:"bothWays"`
+	CanBothWays bool   `json:"canBothWays"`
+	Link        string `json:"link"`
 	// The two directions devices can go, for the connection diagram:
 	// UsesTheirs, this computer can use the peer's devices; TheyUseOurs, the
 	// peer can use the devices shared here. Both: each uses the other's.
@@ -109,6 +110,9 @@ type DeviceRow struct {
 	Present     bool   `json:"present"`
 	// Mode is "serial" for a device offered as a network serial port, else "usbip".
 	Mode string `json:"mode"`
+	// Modes are the modes this computer may choose when it attaches a remote
+	// device ("usbip", "serial"), when there is a choice.
+	Modes []string `json:"modes,omitempty"`
 	// CanSerial: a local device that can be shared as a serial port;
 	// SerialPort is the port the operating system made for it (local only).
 	CanSerial  bool   `json:"canSerial"`
@@ -273,19 +277,21 @@ func (a *App) GetOverview() Overview {
 		}
 	}
 	for _, p := range s.Peers {
-		in := connectsIn(p.Name, s.Links)
+		in, uses := connectsIn(p.Name, s.Links)
 		rel := "Uses this machine's devices"
 		switch {
-		case p.Addr == "" && in:
+		case p.Addr == "" && in && uses:
 			rel = "Both ways (it connects here)"
+		case p.Addr == "" && in:
+			rel = "This machine uses its devices (it connects here)"
 		case p.Addr != "" && p.Trusted:
 			rel = "Both ways"
 		case p.Addr != "":
 			rel = "This machine uses its devices"
 		}
 		o.Peers = append(o.Peers, PeerRow{Name: p.Name, Addr: p.Addr, Key: identity.ShortFP(p.FP), Relation: rel,
-			CanList: p.Addr != "" || in, Reverse: p.Reverse, CanReverse: p.Addr != "", Link: view.LinkText(p, s.Links),
-			UsesTheirs: p.Addr != "" || in, TheyUseOurs: theyUseOurs(p, in)})
+			CanList: p.Addr != "" || in, BothWays: p.Addr != "" && p.Trusted, CanBothWays: p.Addr != "", Link: view.LinkText(p, s.Links),
+			UsesTheirs: p.Addr != "" || in, TheyUseOurs: theyUseOurs(p, in, uses)})
 	}
 	for _, sh := range s.Shares {
 		mode := "usbip"
@@ -302,12 +308,8 @@ func row(d *wire.RemoteDevice) DeviceRow {
 	if desc == "-" {
 		desc = d.Key
 	}
-	mode := "usbip"
-	if d.Mode == wire.ModeSerial {
-		mode = "serial"
-	}
 	return DeviceRow{BusID: d.BusID, Key: d.Key, Description: desc, Class: view.Dash(d.Class),
-		Speed: view.Speed(d.Speed), State: view.RemoteState(d), Present: d.Present, Mode: mode}
+		Speed: view.Speed(d.Speed), State: view.RemoteState(d), Present: d.Present, Mode: d.CurrentMode(), Modes: d.Modes}
 }
 
 // GetLocal lists this machine's USB devices.
@@ -371,15 +373,17 @@ func (a *App) PairCode() (map[string]string, error) {
 	return map[string]string{"code": c.Code, "expires": c.Expires.Local().Format("15:04:05")}, nil
 }
 
-// Pair pairs with another machine and returns its name. With reverse, this
-// machine also connects to it and lets it use the devices shared here.
-func (a *App) Pair(addr, code string, reverse bool) (string, error) {
-	name, err := a.api.Pair(strings.TrimSpace(addr), strings.TrimSpace(code), reverse)
+// Pair pairs with another machine, to use its devices, and returns its name.
+// With bothWays that machine may use the devices shared here in return (this
+// one keeps a connection open to it, so it need not be able to connect here).
+func (a *App) Pair(addr, code string, bothWays bool) (string, error) {
+	name, err := a.api.Pair(strings.TrimSpace(addr), strings.TrimSpace(code), bothWays)
 	return name, a.wrap(err)
 }
 
-// SetReverse turns reverse connect to a peer on or off.
-func (a *App) SetReverse(peer string, on bool) error { return a.wrap(a.api.SetReverse(peer, on)) }
+// SetBothWays sets whether a machine this one paired with may use the devices
+// shared here in return. Off also ends what it is using.
+func (a *App) SetBothWays(peer string, on bool) error { return a.wrap(a.api.SetBothWays(peer, on)) }
 
 // SetPairedOnly sets whether only paired machines may connect (new machines
 // only while a pairing code is shown).
@@ -387,22 +391,24 @@ func (a *App) SetPairedOnly(on bool) error { return a.wrap(a.api.SetPairedOnly(o
 
 // theyUseOurs: whether the diagram shows the peer using this computer's
 // devices. A peer that paired with a code from here may use them; but one
-// that connects in (reverse) does so to offer its own devices, and is often an
-// ESP32 board, which cannot use devices at all, so it is shown one way only.
-func theyUseOurs(p config.Peer, in bool) bool {
-	if p.Addr == "" && in {
+// that connects in offers its own devices, and may be an ESP32 board, which
+// cannot use devices at all: it is shown one way unless it said it can (uses).
+func theyUseOurs(p config.Peer, in, uses bool) bool {
+	if p.Addr == "" && in && !uses {
 		return false
 	}
 	return p.Trusted || p.Addr == ""
 }
 
-func connectsIn(peer string, links []daemon.LinkStatus) bool {
+// connectsIn: the peer has connections open to this computer (in), and said
+// that it can use devices too (uses).
+func connectsIn(peer string, links []daemon.LinkStatus) (in, uses bool) {
 	for _, l := range links {
 		if l.Direction == "in" && strings.EqualFold(l.Peer, peer) && l.Waiting > 0 {
-			return true
+			return true, l.Uses
 		}
 	}
-	return false
+	return false, false
 }
 
 // Found is a usb-bridge node found on the local network.
@@ -433,6 +439,12 @@ func (a *App) Unpair(name string) error { return a.wrap(a.api.Unpair(name)) }
 
 // Attach attaches a remote device.
 func (a *App) Attach(peer, device string) error { return a.wrap(a.api.Attach(peer, device)) }
+
+// AttachMode attaches a remote device the way the user chose: "usbip" (plugged
+// in here) or "serial" (a network serial port).
+func (a *App) AttachMode(peer, device, mode string) error {
+	return a.wrap(a.api.AttachMode(peer, device, "", mode))
+}
 
 // Detach detaches a remote device.
 func (a *App) Detach(peer, device string) error { return a.wrap(a.api.Detach(peer, device)) }

@@ -1097,6 +1097,7 @@ static void serve_list(ub_node_t *n, ub_tls_t *t)
             char key[128];
             ub_device_key(&devs[i], key, sizeof(key));
             w[nw].mode = serial_locked(n, key) ? "serial" : NULL;
+            w[nw].can_serial = w[nw].mode != NULL || ub_serial_kind(&devs[i]) != 0;
             nw++;
         }
         for (int i = 0; i < ng; i++) {
@@ -1786,6 +1787,61 @@ static void serve_serial(ub_node_t *n, ub_tls_t *t, const ub_hello_t *hl)
     free(mine);
 }
 
+// The peer asks for a device it may use to be offered over USB/IP or as a
+// serial port (Go: serveMode). Plain connections then use the default line
+// settings unless the device is in serial mode already.
+static void serve_mode(ub_node_t *n, ub_tls_t *t, const ub_hello_t *hl)
+{
+    int serial = strcmp(hl->mode, "serial") == 0;
+    if (!serial && strcmp(hl->mode, "usbip") != 0) {
+        send_reply(n, t, 0, "unknown mode (usbip or serial)");
+        return;
+    }
+    ub_devinfo_t *devs = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(ub_devinfo_t));
+    if (devs == NULL) {
+        send_reply(n, t, 0, "out of memory");
+        return;
+    }
+    int c = list_devices(n, devs, UB_BACKEND_MAX_DEVICES);
+    c = filter_allowed(n, devs, c, t->peer_fp);
+    char key[128] = "";
+    int kind = 0;
+    for (int i = 0; i < c; i++) {
+        if (strcmp(devs[i].dev.busid, hl->device) == 0) {
+            ub_device_key(&devs[i], key, sizeof(key));
+            kind = ub_serial_kind(&devs[i]);
+        }
+    }
+    free(devs);
+    if (!key[0]) {
+        send_reply(n, t, 0, "no such device");
+        return;
+    }
+    pthread_mutex_lock(&n->lock);
+    int now = serial_locked(n, key) != NULL;
+    ub_active_t *h = holder_locked(n, hl->device);
+    int other = h != NULL && strcmp(h->fp, t->peer_fp) != 0;
+    pthread_mutex_unlock(&n->lock);
+    if (now == serial) {
+        send_reply(n, t, 1, NULL);
+        return;
+    }
+    if (other) {
+        send_reply(n, t, 0, "another node is using the device now");
+        return;
+    }
+    if (serial && !kind) {
+        send_reply(n, t, 0, "this device cannot be shared as a serial port");
+        return;
+    }
+    char err[96] = "";
+    if (ub_node_set_serial(n, key, serial, NULL, err, sizeof(err)) != 0) {
+        send_reply(n, t, 0, err);
+        return;
+    }
+    send_reply(n, t, 1, NULL);
+}
+
 typedef struct {
     ub_node_t *node;
     ub_tls_t *conn;
@@ -1825,6 +1881,12 @@ static void serve_request(serve_arg_t *a)
             send_reply(n, t, 0, "sharing is not supported on this platform");
         } else {
             serve_serial(n, t, &a->hello);
+        }
+    } else if (strcmp(a->hello.op, UB_OP_MODE) == 0) {
+        if (n->backend == NULL) {
+            send_reply(n, t, 0, "sharing is not supported on this platform");
+        } else {
+            serve_mode(n, t, &a->hello);
         }
     } else {
         char e[64];

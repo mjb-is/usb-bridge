@@ -72,6 +72,7 @@ function availButton(d, i) {
 function wireAvail(root, rows) {
   root.querySelectorAll("[data-dattach]").forEach((b) => b.addEventListener("click", () => {
     const [peer, d] = rows[+b.dataset.dattach];
+    if ((d.modes || []).length > 1) { attachDialog(peer, d); return; }
     act(() => api().Attach(peer, d.key || d.busid), `Attaching ${d.description}`);
   }));
   root.querySelectorAll("[data-ddetach]").forEach((b) => b.addEventListener("click", () => {
@@ -79,6 +80,27 @@ function wireAvail(root, rows) {
     confirmDialog(`Detach ${d.description}?`, `It is unplugged from this computer and no longer reconnected. ${peer} keeps sharing it.`, "Detach",
       () => act(() => api().Detach(peer, d.attachId || d.key), "Detached " + d.description));
   }));
+}
+
+// A serial adapter can be used in two ways, and this computer picks one. The
+// way it is offered now is chosen to start with.
+function attachDialog(peer, d) {
+  const radio = (mode, text) => `<label class="check"><input type="radio" name="amode" value="${mode}" ${d.mode === mode ? "checked" : ""}> ${text}</label>`;
+  modal(`
+    <h3>Attach ${esc(d.description)}</h3>
+    <label>How to use it</label>
+    ${radio("usbip", "USB device: plugged into this computer, which needs a driver for it")}
+    ${radio("serial", "Serial port: a network address that programs open (Zigbee2MQTT, ZHA, pyserial)")}
+    <p class="sub">${esc(peer)} switches the device over if it has to.</p>
+    <div class="row"><button class="btn secondary" id="cancel">Cancel</button><button class="btn" id="ok">Attach</button></div>`,
+    () => {
+      $("cancel").onclick = closeModal;
+      $("ok").onclick = () => {
+        const mode = document.querySelector('input[name="amode"]:checked').value;
+        closeModal();
+        act(() => api().AttachMode(peer, d.key || d.busid, mode), `Attaching ${d.description}${mode === "serial" ? " as a serial port" : ""}`);
+      };
+    });
 }
 
 function modal(html, onReady) {
@@ -315,30 +337,31 @@ function renderPeers() {
     <div class="item ${p.name === selectedPeer ? "sel" : ""}" data-peer="${i}">
       <div><div class="main">${esc(p.name)}</div>${flowHTML(p)}<div class="sub">${p.addr ? esc(p.addr) : ""}</div>${p.link ? `<div class="sub">${esc(p.link)}</div>` : ""}</div>
       <div class="row">
-        ${p.canReverse ? `<button class="btn secondary" data-reverse="${i}" title="${p.reverse ? "Stop connecting to this machine" : "Connect to this machine and let it use the devices shared here, for when it cannot reach this computer"}">${p.reverse ? "Reverse: on" : "Reverse: off"}</button>` : ""}
+        ${p.canBothWays ? `<button class="btn secondary" data-bothways="${i}" title="${p.bothWays ? "Stop this machine using the devices shared here" : "Let this machine use the devices shared here in return"}">${p.bothWays ? "Both ways: on" : "Both ways: off"}</button>` : ""}
         <button class="btn secondary" data-unpair="${i}" title="Forget this machine">Unpair</button>
       </div>
     </div>`).join("");
   list.querySelectorAll("[data-peer]").forEach((el) => el.addEventListener("click", (e) => {
-    if (e.target.dataset.unpair !== undefined || e.target.dataset.reverse !== undefined) return;
+    if (e.target.dataset.unpair !== undefined || e.target.dataset.bothways !== undefined) return;
     const p = peers[+el.dataset.peer];
     selectedPeer = p.name;
     renderPeers();
     if (!p.canList) {
       $("remote-title").textContent = "Shared with you";
-      $("remote-list").innerHTML = `<div class="sub">${esc(p.name)} paired with this computer to use its devices. To use devices on ${esc(p.name)}, pair the other way (show a code there and pair from here), or, if ${esc(p.name)} cannot be reached from here, turn on Reverse for this computer on ${esc(p.name)}.</div>`;
+      $("remote-list").innerHTML = `<div class="sub">${esc(p.name)} paired with this computer to use its devices. To use devices on ${esc(p.name)}, turn on Both ways for this computer on ${esc(p.name)}, or show a code there and pair from here.</div>`;
       return;
     }
     loadRemote(p.name);
   }));
-  list.querySelectorAll("[data-reverse]").forEach((b) => b.addEventListener("click", () => {
-    const p = peers[+b.dataset.reverse];
-    if (p.reverse) {
-      act(() => api().SetReverse(p.name, false), `Reverse connect to ${p.name} is off`);
+  list.querySelectorAll("[data-bothways]").forEach((b) => b.addEventListener("click", () => {
+    const p = peers[+b.dataset.bothways];
+    if (p.bothWays) {
+      confirmDialog(`Stop ${p.name} using this computer's devices?`, `Any device it is using from here is detached. This computer can still use the devices ${p.name} shares.`, "Stop",
+        () => act(() => api().SetBothWays(p.name, false), `${p.name} can no longer use the devices shared here`));
       return;
     }
-    confirmDialog(`Reverse connect to ${p.name}?`, `This computer keeps a connection open to ${p.name}, so ${p.name} can use the devices shared here even though it cannot connect to this computer. ${p.name} is allowed to use every device shared here without its own allow list.`, "Turn on",
-      () => act(() => api().SetReverse(p.name, true), `Reverse connect to ${p.name} is on`));
+    confirmDialog(`Let ${p.name} use this computer's devices?`, `${p.name} can then use every device shared here that is not limited to other machines. This computer keeps a connection open to ${p.name}, so it works even if ${p.name} cannot connect to this computer. Boards that only share devices cannot use this.`, "Turn on",
+      () => act(() => api().SetBothWays(p.name, true), `${p.name} can use the devices shared here`));
   }));
   list.querySelectorAll("[data-unpair]").forEach((b) => b.addEventListener("click", () => {
     const p = peers[+b.dataset.unpair];
@@ -421,7 +444,7 @@ $("btn-code").addEventListener("click", async () => {
   modal(`<h3>Pairing code</h3>
     <p>On the other machine choose "Pair with a machine" (or run <code>usbbridge pair</code>) and enter this computer's address and this code. It works once, until ${esc(c.expires)}.</p>
     <div class="code">${esc(c.code)}</div>
-    <p>The other machine will be allowed to use devices this computer shares.</p>
+    <p>The other machine will be allowed to use devices this computer shares. If "Both ways" is chosen there, this computer can use its devices too.</p>
     <div class="row"><button class="btn" id="ok">Done</button></div>`, () => { $("ok").onclick = closeModal; });
 });
 
@@ -431,35 +454,49 @@ $("btn-pair").addEventListener("click", () => pairDialog(""));
 // address to start with (a machine picked on the Devices page or in the tray).
 function pairDialog(prefill) {
   modal(`<h3>Pair with a machine</h3>
-    <p>Show a pairing code on the other machine first. After pairing you can use the devices it shares.</p>
+    <p>Show a pairing code on the other machine first.</p>
     <label>On this network</label><div id="found" class="list"><div class="sub">Looking...</div></div>
     <label for="addr">Its address</label><input id="addr" placeholder="loft-pi.local or 192.168.1.20">
     <label for="code">Pairing code</label><input id="code" placeholder="XXXX-XXXX-XXXX" autocomplete="off">
-    <label class="check"><input type="checkbox" id="reverse"> Reverse connect: the other machine cannot reach this computer, so this computer connects to it and lets it use the devices shared here</label>
+    <label>Who can use whose devices</label>
+    <label class="check"><input type="radio" name="ways" value="one" checked> One way: this computer can use the other machine's devices</label>
+    <label class="check"><input type="radio" name="ways" value="both" id="ways-both"> <span>Both ways: the other machine can also use the devices shared here<span id="ways-note"></span></span></label>
     <div class="row"><button class="btn secondary" id="cancel">Cancel</button><button class="btn" id="ok">Pair</button></div>`,
     () => {
       $("addr").value = prefill || "";
       if (prefill) $("code").focus(); else $("addr").focus();
       $("cancel").onclick = closeModal;
+      // A board that only shares cannot use devices: no "both ways" with it.
+      let near = [];
+      const sync = () => {
+        const a = $("addr").value.trim().toLowerCase();
+        const only = near.some((n) => n.role === "share" && a && (a === n.addr.toLowerCase() || a === n.name.toLowerCase()));
+        $("ways-both").disabled = only;
+        $("ways-note").textContent = only ? " (not for this one: it only shares devices)" : "";
+        if (only) document.querySelector('input[name="ways"][value="one"]').checked = true;
+      };
+      $("addr").addEventListener("input", sync);
       // Nodes that answer on the local network (mDNS): a click fills in the address.
       api().Discover().then((nodes) => {
         const f = $("found");
         if (!f) return;
+        near = nodes || [];
+        sync();
         if (!nodes || !nodes.length) { f.innerHTML = `<div class="sub">None found (type the address below).</div>`; return; }
         f.innerHTML = nodes.map((n, i) => `<div class="item" data-found="${i}" style="cursor:pointer">
           <div><div class="main">${esc(n.name)}</div><div class="sub">${esc(n.addr)} · ${esc(n.role === "share" ? "shares devices" : n.role === "use" ? "uses devices" : "shares and uses")} · key ${esc(n.key)}</div></div>
           <button class="btn secondary">Use</button></div>`).join("");
         f.querySelectorAll("[data-found]").forEach((el) => el.addEventListener("click", () => {
-          $("addr").value = nodes[+el.dataset.found].addr; $("code").focus();
+          $("addr").value = nodes[+el.dataset.found].addr; sync(); $("code").focus();
         }));
       }).catch(() => { const f = $("found"); if (f) f.innerHTML = `<div class="sub">Could not look (type the address below).</div>`; });
       const go = () => {
-        const addr = $("addr").value.trim(), code = $("code").value.trim(), reverse = $("reverse").checked;
+        const addr = $("addr").value.trim(), code = $("code").value.trim(), both = $("ways-both").checked;
         if (!addr || !code) { toast("Enter both the address and the code", true); return; }
         closeModal();
-        act(() => api().Pair(addr, code, reverse), (name) => reverse
-          ? `Paired with ${name}. Reverse connect is on: ${name} can use the devices shared here.`
-          : `Paired with ${name}. Open Peers to see what it shares.`);
+        act(() => api().Pair(addr, code, both), (name) => both
+          ? `Paired with ${name}, both ways: each can use the devices the other shares.`
+          : `Paired with ${name}. Open Devices to see what it shares.`);
       };
       $("ok").onclick = go;
       $("code").addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });

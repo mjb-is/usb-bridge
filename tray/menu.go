@@ -27,6 +27,7 @@ type item struct {
 	Action   string // what a click does (see run); "" for none
 	Peer     string
 	Device   string
+	Mode     string // attach: "usbip" or "serial" when there is a choice
 	Addr     string
 	Sub      []item
 }
@@ -173,7 +174,14 @@ func deviceItem(peer string, d ui.DeviceRow) item {
 		if id == "" {
 			id = d.BusID
 		}
-		it.Sub = append(it.Sub, item{Sep: true}, item{Title: "Attach as " + how, Action: actAttach, Peer: peer, Device: id})
+		it.Sub = append(it.Sub, item{Sep: true})
+		if len(d.Modes) > 1 { // a serial adapter: this computer chooses
+			it.Sub = append(it.Sub,
+				item{Title: "Attach as a USB device", Action: actAttach, Peer: peer, Device: id, Mode: "usbip"},
+				item{Title: "Attach as a serial port", Action: actAttach, Peer: peer, Device: id, Mode: "serial"})
+		} else {
+			it.Sub = append(it.Sub, item{Title: "Attach as " + how, Action: actAttach, Peer: peer, Device: id})
+		}
 	case view.AttachedHere:
 		it.Sub = append(it.Sub, item{Sep: true}, item{Title: "Detach", Action: actDetach, Peer: peer, Device: d.AttachID})
 	case view.InUseElsewhere:
@@ -223,6 +231,9 @@ func menuText(m []item) string {
 				act = "  -> " + it.Action
 				if it.Device != "" {
 					act += " " + it.Peer + " " + it.Device
+				}
+				if it.Mode != "" {
+					act += " " + it.Mode
 				}
 				if it.Addr != "" {
 					act += " " + it.Addr

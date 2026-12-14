@@ -34,10 +34,13 @@ stays as it was.
 ![This machine](../images/tui-this-machine.png)
 
 **3 Peers**: paired machines and how they are paired. `enter` lists the
-devices the selected peer shares with you; in that list `a` attaches one and
-`esc` goes back. `u` unpairs the selected peer (it asks first). `v` turns
-[reverse connect](reverse-connect.md) to the selected peer on or off; a line
-under the peer shows the state of its reverse link.
+devices the selected peer shares with you; in that list `a` attaches one as it
+is offered, `m` attaches a USB serial adapter the other way (as a serial port
+if it is offered over USB/IP, as a USB device if it is offered as a serial
+port) and `esc` goes back. `u` unpairs the selected peer (it asks first). `v`
+sets whether the selected peer may use the devices shared here in return
+(both ways); a line under the peer shows the state of the connection kept
+open for that ([reverse connect](reverse-connect.md)).
 
 **4 Attachments**: devices from other machines kept attached here, with
 their state and the reason when one is waiting. `d` detaches.
@@ -46,9 +49,9 @@ their state and the reason when one is waiting. `d` detaches.
 
 * `c` shows a one-time pairing code for another machine to use.
 * `p` opens a form for the address of another machine and the code it
-  showed you. `tab` moves to the **Reverse connect** box and `space` ticks
-  it, for when this machine has the devices and the other machine cannot
-  connect to it.
+  showed you. `tab` moves to the **Both ways** box and `space` ticks it, to
+  let the other machine use the devices shared here too. Without it only this
+  machine uses the other one's devices.
 
 ![Pairing code](../images/tui-pairing-code.png)
 

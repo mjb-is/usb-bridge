@@ -26,6 +26,9 @@ extern "C" {
 // Serial bridge mode: {"v":1,"op":"serial","device":BUSID,"mode":"raw"|"rfc2217"},
 // then the serial byte stream (PROTOCOL.md section 7).
 #define UB_OP_SERIAL "serial"
+// The peer chooses how it gets a device: {"v":1,"op":"mode","device":BUSID,
+// "mode":"usbip"|"serial"}, then a plain reply (PROTOCOL.md section 7.1).
+#define UB_OP_MODE "mode"
 
 #define UB_NAME_MAX 63
 #define UB_PROOF_HEX 64
@@ -36,7 +39,7 @@ typedef struct {
     char name[UB_NAME_MAX + 1];
     char proof[UB_PROOF_HEX + 1];
     char device[32];     // serial: the busid
-    char mode[16];       // serial: "raw" or "rfc2217"
+    char mode[16];       // serial: "raw" or "rfc2217"; mode: "usbip" or "serial"
 } ub_hello_t;
 
 typedef struct {
@@ -65,6 +68,7 @@ typedef struct {
     int in_use;
     const char *in_use_by;    // "you", "another node" or NULL
     const char *mode;         // "serial" for a device in serial bridge mode, else NULL
+    int can_serial;           // the peer may choose between USB/IP and serial
 } ub_wire_device_t;
 
 int ub_reply_list_encode(char *out, size_t cap, const char *name, const ub_wire_device_t *devs, int n);
