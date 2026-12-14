@@ -61,9 +61,11 @@ func TestFlowDirections(t *testing.T) {
 		{config.Peer{Trusted: true}, false, false, false, true},             // it paired with our code
 		{config.Peer{Trusted: true}, true, false, true, false},              // it connects in to offer its devices (a board)
 		{config.Peer{Trusted: true}, true, true, true, true},                // it paired both ways with our code
+		{config.Peer{ShareOnly: true}, false, false, true, false},           // a board that paired here, offline now
+		{config.Peer{Addr: "a:1", ShareOnly: true}, false, false, true, false},
 	}
 	for _, c := range cases {
-		us, them := c.p.Addr != "" || c.in, theyUseOurs(c.p, c.in, c.uses)
+		us, them := c.p.Addr != "" || c.in || c.p.ShareOnly, theyUseOurs(c.p, c.in, c.uses)
 		if us != c.us || them != c.them {
 			t.Errorf("%+v in=%v uses=%v: us=%v them=%v, want %v %v", c.p, c.in, c.uses, us, them, c.us, c.them)
 		}

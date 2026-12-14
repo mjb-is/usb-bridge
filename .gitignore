@@ -1,5 +1,6 @@
 /dist/
 /usbbridge
 /usbbridge.exe
+*.syso
 *.test
 *.out

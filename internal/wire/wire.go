@@ -49,9 +49,14 @@ const (
 	OpMode = "mode"
 )
 
-// RoleUses in an OpOffer hello says the offering node can use devices too (an
-// ESP32 board only shares, and older nodes say nothing).
-const RoleUses = "uses"
+// RoleUses in an OpOffer hello says the offering node can use devices too.
+// RoleShares, in any hello or in a pair or list reply, says the node only ever
+// shares its own devices and can never use a peer's (an ESP32 board). Older
+// nodes say nothing.
+const (
+	RoleUses   = "uses"
+	RoleShares = "shares"
+)
 
 // Serial modes for OpSerial.
 const (
@@ -80,7 +85,7 @@ type Hello struct {
 	// Mode: the device (busid) and the mode wanted (ModeUSBIP or ModeSerial).
 	Device string `json:"device,omitempty"`
 	Mode   string `json:"mode,omitempty"`
-	// Role (offer) is RoleUses when the offering node can use devices too.
+	// Role is RoleUses (offer) or RoleShares (pair, offer).
 	Role string `json:"role,omitempty"`
 }
 
@@ -122,6 +127,7 @@ type Reply struct {
 	OK      bool           `json:"ok"`
 	Err     string         `json:"err,omitempty"`
 	Name    string         `json:"name,omitempty"`  // server node name
+	Role    string         `json:"role,omitempty"`  // pair, list: RoleShares or nothing
 	Proof   string         `json:"proof,omitempty"` // pairing: server proof
 	Devices []RemoteDevice `json:"devices,omitempty"`
 }

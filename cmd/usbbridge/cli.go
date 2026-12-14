@@ -184,6 +184,14 @@ func runClient(p paths.Paths, cmd string, args []string) error {
 		}
 		fmt.Printf("Paired with %s. See what it shares: usbbridge remote %s\n", name, name)
 		if reverse {
+			if s, err := c.Status(); err == nil {
+				for _, p := range s.Peers {
+					if p.Name == name && p.ShareOnly {
+						fmt.Printf("Paired one way: %s only shares its own devices and cannot use this node's.\n", name)
+						return nil
+					}
+				}
+			}
 			fmt.Printf("Both ways: %s can use this node's shared devices too, through a connection this\n", name)
 			fmt.Println("node keeps open to it (reverse connect). See 'usbbridge status'.")
 		}

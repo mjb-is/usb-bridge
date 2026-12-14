@@ -69,6 +69,46 @@ func TestAttachChoosesMode(t *testing.T) {
 	}
 }
 
+// A serial port needs no USB/IP driver on the using node.
+func TestSerialWithoutDriver(t *testing.T) {
+	_, srv, c1, _ := serialTrio(t)
+	if _, err := srv.d.ShareMode("10c4:ea60", nil, config.ModeUSBIP, 0); err != nil {
+		t.Fatal(err)
+	}
+	const dev, missing = "10c4:ea60:AAA", "Using devices needs the test client."
+	c1.d.Client = &gatedClient{fakeClient: &fakeClient{}, missing: missing}
+	for _, mode := range []string{"", config.ModeUSBIP} {
+		if err := c1.d.AddAttachmentMode("srv", dev, "", mode); err == nil || err.Error() != missing {
+			t.Fatalf("mode %q without the driver: %v", mode, err)
+		}
+	}
+	for _, mode := range []string{config.ModeSerial, ""} { // the second time it is offered as one already
+		if err := c1.d.AddAttachmentMode("srv", dev, "127.0.0.1:0", mode); err != nil {
+			t.Fatalf("mode %q: %v", mode, err)
+		}
+		waitAttachAddr(t, c1, "srv", dev)
+		if err := c1.d.RemoveAttachment("srv", dev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Attached before, and the driver has gone: it says so, and the device
+	// is not switched over for nothing.
+	if err := c1.d.Store.Update(func(cfg *config.Config) error {
+		cfg.Attach = append(cfg.Attach, config.Attachment{Peer: "srv", Device: dev, Mode: config.ModeUSBIP})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c1.d.syncAttachments()
+	waitFor(t, "the reason", func() bool {
+		a := c1.d.Attachments()
+		return len(a) == 1 && a[0].State == "waiting" && a[0].LastErr == missing
+	})
+	if !srv.d.Store.Get().Shares[0].Serial() {
+		t.Fatal("the device was switched to USB/IP")
+	}
+}
+
 func TestModeRefusals(t *testing.T) {
 	_, srv, c1, c2 := serialTrio(t)
 	if _, err := srv.d.ShareMode("10c4:ea60", nil, config.ModeSerial, 0); err != nil {

@@ -404,6 +404,10 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setMsg("asking "+p.Name+"...", false)
 			return m, m.loadRemote(p.Name)
 		case "v":
+			if p.ShareOnly {
+				m.setMsg(p.Name+" only shares its own devices; it cannot use devices from other machines", true)
+				return m, nil
+			}
 			if p.Addr == "" {
 				m.setMsg(p.Name+" paired with this machine: both ways is set on "+p.Name+" (to stop it using devices here, unpair it)", true)
 				return m, nil
@@ -485,7 +489,7 @@ func (m Model) pairFormKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			name, err := api.Pair(addr, code, both)
 			text := "paired with " + name
 			if both {
-				text += ", both ways: it can use this machine's shared devices"
+				text += ", both ways (one way if it only shares its own devices)"
 			}
 			return doneMsg{text: text, err: err}
 		}
@@ -714,6 +718,7 @@ func (m Model) viewTab() string {
 		for i, p := range s.Peers {
 			kind := "we use its devices"
 			switch {
+			case p.ShareOnly:
 			case p.Addr == "" && m.connectsIn(p.Name):
 				kind = "both ways (it connects in)"
 			case p.Addr == "":

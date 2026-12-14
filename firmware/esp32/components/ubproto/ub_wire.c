@@ -83,6 +83,14 @@ static int finish_line(ub_jw_t *w)
     return ub_jw_end(w);
 }
 
+// A board only shares its own devices and never uses a peer's: say so, so the
+// peer does not offer to pair both ways.
+static void say_role(ub_jw_t *w, int *first)
+{
+    ub_jw_key(w, first, "role");
+    ub_jw_str(w, "shares");
+}
+
 int ub_hello_encode(char *out, size_t cap, const char *op, const char *name, const char *proof)
 {
     ub_jw_t w;
@@ -100,6 +108,7 @@ int ub_hello_encode(char *out, size_t cap, const char *op, const char *name, con
         ub_jw_key(&w, &first, "proof");
         ub_jw_str(&w, proof);
     }
+    say_role(&w, &first);
     return finish_line(&w);
 }
 
@@ -133,6 +142,7 @@ int ub_reply_pair_encode(char *out, size_t cap, const char *name, const char *pr
     ub_jw_init(&w, out, cap);
     int first = 1;
     reply_head(&w, &first, 1, NULL, name);
+    say_role(&w, &first);
     ub_jw_key(&w, &first, "proof");
     ub_jw_str(&w, proof);
     return finish_line(&w);
@@ -194,6 +204,7 @@ int ub_reply_list_encode(char *out, size_t cap, const char *name, const ub_wire_
     ub_jw_init(&w, out, cap);
     int first = 1;
     reply_head(&w, &first, 1, NULL, name);
+    say_role(&w, &first);
     if (n > 0) {
         ub_jw_key(&w, &first, "devices");
         ub_jw_raw(&w, "[");

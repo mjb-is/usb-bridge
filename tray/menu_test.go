@@ -60,9 +60,35 @@ func TestMenuThreeStates(t *testing.T) {
 	}
 }
 
+// Without the USB/IP driver only serial ports can be attached; devices with the
+// same name are told apart by their port.
+func TestMenuNoDriverAndTwins(t *testing.T) {
+	a, b := dev("CP2102", "10c4:ea60:A", view.Available), dev("CP2102", "10c4:ea60:B", view.Available)
+	a.Modes, b.BusID = []string{"usbip", "serial"}, "1-2"
+	got := menuText(buildMenu(snapshot{
+		Overview: ui.Overview{Reachable: true, AttachNote: "needs the driver"},
+		Nodes:    []ui.NodeDevices{{Peer: "board", Devices: []ui.DeviceRow{a, b}}},
+	}))
+	for _, want := range []string{
+		"USB devices need a driver here...  -> open",
+		"    CP2102 (port 1-1)\n",
+		"    CP2102 (port 1-2)\n",
+		"        (grey) Attach as a USB device  -> attach board 10c4:ea60:A usbip",
+		"        Attach as a serial port  -> attach board 10c4:ea60:A serial",
+		"        (grey) Attach as a USB device  -> attach board 10c4:ea60:B\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("menu lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestMenuNoService(t *testing.T) {
 	got := menuText(buildMenu(snapshot{Err: "not running"}))
-	if !strings.Contains(got, "service not reachable") || !strings.Contains(got, "-> open") {
+	if !strings.Contains(got, "service not reachable") || !strings.Contains(got, "-> open") || !strings.Contains(got, "\nStart at login  -> start-at-login") {
+		t.Fatal(got)
+	}
+	if got := menuText(buildMenu(snapshot{Err: "not running", AtLogin: true})); !strings.Contains(got, "[x] Start at login") {
 		t.Fatal(got)
 	}
 }

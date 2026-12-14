@@ -36,6 +36,8 @@ def platform(name: str) -> str:
         return f"Windows {arch} (setup program)"
     if n.startswith("usbbridge-gui"):
         return f"Desktop app, Windows {arch}" if n.endswith(".exe") else f"Desktop app, Linux {arch}"
+    if n.startswith("usbbridge-tray"):
+        return f"Tray icon, Windows {arch}" if n.endswith(".exe") else f"Tray icon, Linux {arch}"
     if n.startswith("usbbridge"):
         osname = "Windows" if n.endswith(".exe") else "Linux"
         return f"Command line, {osname} {arch}"

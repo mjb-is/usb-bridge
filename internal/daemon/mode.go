@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mjb-is/usb-bridge/internal/config"
 	"github.com/mjb-is/usb-bridge/internal/wire"
@@ -97,6 +98,43 @@ func (d *Daemon) wantedMode(peer, device string) string {
 		}
 	}
 	return ""
+}
+
+// missingError is why this computer cannot attach over USB/IP now: the client
+// driver is not installed. A serial port needs no driver.
+type missingError string
+
+func (e missingError) Error() string { return string(e) }
+
+// waitForDriver waits until the client driver is there. It returns after a
+// minute in any case: the device may be offered as a serial port by then.
+func (d *Daemon) waitForDriver(ctx context.Context) {
+	for range 12 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+		if d.AttachMissing() == "" {
+			return
+		}
+	}
+}
+
+// offeredAsSerial asks peer whether it offers device as a serial port now.
+func (d *Daemon) offeredAsSerial(peer, device string) bool {
+	ctx, cancel := context.WithTimeout(d.baseCtx(), 10*time.Second)
+	defer cancel()
+	devs, err := d.RemoteList(ctx, peer)
+	if err != nil {
+		return false
+	}
+	for i := range devs {
+		if devs[i].Present && matchDevice(device, &devs[i]) {
+			return devs[i].Mode == wire.ModeSerial
+		}
+	}
+	return false
 }
 
 // askMode has peer offer dev in mode, when it does not already.

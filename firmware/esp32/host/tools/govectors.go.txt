@@ -23,17 +23,17 @@ func main() {
 	fmt.Printf("SERVER %s\n", pairing.ServerProof("7kqd9mxa3trw", sfp, cfp))
 
 	var b writer
-	wire.WriteLine(&b, wire.Hello{V: 1, Op: "pair", Name: "esp-a<b>&c", Proof: "ab"})
+	wire.WriteLine(&b, wire.Hello{V: 1, Op: "pair", Name: "esp-a<b>&c", Proof: "ab", Role: wire.RoleShares})
 	fmt.Printf("HELLO %s", b.s)
 	b.s = ""
-	wire.WriteLine(&b, wire.Reply{OK: true, Name: "espfake", Devices: []wire.RemoteDevice{{
+	wire.WriteLine(&b, wire.Reply{OK: true, Name: "espfake", Role: wire.RoleShares, Devices: []wire.RemoteDevice{{
 		BusID: "1-1", Key: "1209:0001:FAKE0001", VID: "1209", PID: "0001",
 		Manufacturer: "usb-bridge", Product: "Fake CDC serial", Serial: "FAKE0001",
 		Speed: 2, Class: "comms", InUse: true, Present: true, InUseBy: "you",
 	}}})
 	fmt.Printf("LIST1 %s", b.s)
 	b.s = ""
-	wire.WriteLine(&b, wire.Reply{OK: true, Name: "espfake", Devices: []wire.RemoteDevice{{Key: "1209:0001:FAKE0001"}}})
+	wire.WriteLine(&b, wire.Reply{OK: true, Name: "espfake", Role: wire.RoleShares, Devices: []wire.RemoteDevice{{Key: "1209:0001:FAKE0001"}}})
 	fmt.Printf("LIST2 %s", b.s)
 	b.s = ""
 	wire.WriteLine(&b, wire.Reply{Err: "this node no longer offers devices to you", Name: "espfake"})

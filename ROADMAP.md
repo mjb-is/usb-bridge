@@ -60,8 +60,6 @@ This is the plan, in rough order. Nothing here is promised.
 
 ## Next for the desktop app
 
-- A tray icon with status and quick attach and detach (Wails v2 has no tray,
-  so this needs Wails v3 or a separate tray helper).
 - Show device names, not only keys, for attachments.
 - A Linux desktop entry and package for the app (the Windows installer
   includes it).

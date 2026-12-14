@@ -36,16 +36,35 @@ var iconICO []byte
 func main() {
 	dir := flag.String("dir", "", "state directory of the node to control (testing)")
 	print := flag.Bool("print", false, "print the menu once as text and exit")
+	atLogin := flag.String("start-at-login", "", "on or off: start the tray icon at login, then exit (the Windows installer also uses default and remove)")
+	now := flag.Bool("start-now", false, "start the tray icon for the users logged in now, then exit (the Windows installer uses it)")
 	flag.Parse()
+	if *atLogin != "" || *now {
+		var err error
+		if *atLogin != "" {
+			err = loginCommand(*atLogin)
+		}
+		if *now && err == nil {
+			err = startNow()
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "usbbridge-tray:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	p := paths.Default()
 	if *dir != "" {
 		p = paths.For(*dir)
 	}
-	t := &tray{app: ui.New(p.Socket), dir: *dir}
+	t := &tray{app: ui.New(p.Socket), dir: *dir, atLogin: startAtLogin()}
 	if *print {
 		t.refreshUnpaired()
 		fmt.Print(menuText(buildMenu(t.snapshot())))
 		return
+	}
+	if *dir == "" && !onlyOne() {
+		return // one icon is enough
 	}
 	systray.Run(t.ready, func() {})
 }
@@ -56,24 +75,25 @@ type tray struct {
 
 	mu       sync.Mutex
 	unpaired []ui.Found
+	atLogin  bool               // starts at login
 	drawn    string             // the menu last drawn, as text
 	gen      context.CancelFunc // stops the click handlers of the last drawing
 	kick     chan struct{}      // refresh now (after a click)
 }
 
 func (t *tray) snapshot() snapshot {
+	t.mu.Lock()
+	un, login := t.unpaired, t.atLogin
+	t.mu.Unlock()
 	o := t.app.GetOverview()
 	if !o.Reachable {
-		return snapshot{Err: o.Error}
+		return snapshot{Err: o.Error, AtLogin: login}
 	}
 	nodes, err := t.app.GetDevices()
 	if err != nil {
-		return snapshot{Err: err.Error()}
+		return snapshot{Err: err.Error(), AtLogin: login}
 	}
-	t.mu.Lock()
-	un := t.unpaired
-	t.mu.Unlock()
-	return snapshot{Overview: o, Nodes: nodes, Unpaired: un}
+	return snapshot{Overview: o, Nodes: nodes, Unpaired: un, AtLogin: login}
 }
 
 func (t *tray) refreshUnpaired() {
@@ -186,8 +206,7 @@ func (t *tray) add(ctx context.Context, parent *systray.MenuItem, it item) {
 	}()
 }
 
-// run carries out a click. Errors go to the tooltip for a while (a tray has
-// nowhere else to put them without notifications).
+// run carries out a click, and says so when it did not work.
 func (t *tray) run(it item) {
 	var err error
 	switch it.Action {
@@ -201,13 +220,18 @@ func (t *tray) run(it item) {
 		err = t.openApp()
 	case actPair:
 		err = t.openApp("--pair", it.Addr)
+	case actLogin:
+		err = setStartAtLogin(!it.Checked)
+		on := startAtLogin()
+		t.mu.Lock()
+		t.atLogin = on
+		t.mu.Unlock()
 	case actQuit:
 		systray.Quit()
 		return
 	}
 	if err != nil {
-		systray.SetTooltip("usb-bridge: " + err.Error())
-		fmt.Fprintln(os.Stderr, "usbbridge-tray:", err)
+		tell(err.Error())
 	}
 	t.poke()
 }

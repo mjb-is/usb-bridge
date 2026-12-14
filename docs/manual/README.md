@@ -12,6 +12,7 @@
      over Wi-Fi or a cable
 3. Using it
    * [Desktop app](gui.md) (Windows and Linux)
+   * [Tray icon](tray.md) (Windows and Linux)
    * [Terminal UI](tui.md) (`usbbridge tui`, also over SSH)
    * [Command reference](commands.md): every `usbbridge` command and option.
    * [Reverse connect](reverse-connect.md): when the machine with the device

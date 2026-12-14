@@ -85,11 +85,13 @@ function wireAvail(root, rows) {
 // A serial adapter can be used in two ways, and this computer picks one. The
 // way it is offered now is chosen to start with.
 function attachDialog(peer, d) {
-  const radio = (mode, text) => `<label class="check"><input type="radio" name="amode" value="${mode}" ${d.mode === mode ? "checked" : ""}> ${text}</label>`;
+  // Without the USB/IP driver on this computer only the serial port works.
+  const usb = !overview || overview.canAttach, first = usb ? d.mode : "serial";
+  const radio = (mode, text) => `<label class="check"><input type="radio" name="amode" value="${mode}" ${first === mode ? "checked" : ""} ${mode === "usbip" && !usb ? "disabled" : ""}> ${text}</label>`;
   modal(`
     <h3>Attach ${esc(d.description)}</h3>
     <label>How to use it</label>
-    ${radio("usbip", "USB device: plugged into this computer, which needs a driver for it")}
+    ${radio("usbip", "USB device: plugged into this computer, which needs a driver for it" + (usb ? "" : " (not now: the USB/IP driver is missing here, see Overview)"))}
     ${radio("serial", "Serial port: a network address that programs open (Zigbee2MQTT, ZHA, pyserial)")}
     <p class="sub">${esc(peer)} switches the device over if it has to.</p>
     <div class="row"><button class="btn secondary" id="cancel">Cancel</button><button class="btn" id="ok">Attach</button></div>`,
@@ -234,7 +236,7 @@ function render() {
   $("ov-machine").innerHTML = [
     ["Name", o.name], ["Key", o.key], ["Listening on", o.listen],
     ["Can share devices", o.canShare ? "yes" : (o.shareNote ? "no, see below" : "no (driver missing)")],
-    ["Can use remote devices", o.canAttach ? "yes" : (o.attachNote ? "no, see below" : "no (driver missing)")],
+    ["Can use remote devices", o.canAttach ? "yes" : "serial ports only" + (o.attachNote ? ", see below" : " (driver missing)")],
     ["Version", o.version],
   ].map(([k, v]) => `<div class="k">${esc(k)}</div><div>${esc(v)}</div>`).join("");
   $("ov-notes").innerHTML = [
@@ -335,9 +337,9 @@ function renderPeers() {
   }
   list.innerHTML = peers.map((p, i) => `
     <div class="item ${p.name === selectedPeer ? "sel" : ""}" data-peer="${i}">
-      <div><div class="main">${esc(p.name)}</div>${flowHTML(p)}<div class="sub">${p.addr ? esc(p.addr) : ""}</div>${p.link ? `<div class="sub">${esc(p.link)}</div>` : ""}</div>
+      <div><div class="main">${esc(p.name)}</div>${flowHTML(p)}${p.shareOnly ? `<div class="sub">It only shares its own devices</div>` : ""}<div class="sub">${p.addr ? esc(p.addr) : ""}</div>${p.link ? `<div class="sub">${esc(p.link)}</div>` : ""}</div>
       <div class="row">
-        ${p.canBothWays ? `<button class="btn secondary" data-bothways="${i}" title="${p.bothWays ? "Stop this machine using the devices shared here" : "Let this machine use the devices shared here in return"}">${p.bothWays ? "Both ways: on" : "Both ways: off"}</button>` : ""}
+        ${p.canBothWays ? `<button class="btn secondary" data-bothways="${i}" ${!p.bothWays && !overview.canShare ? "disabled" : ""} title="${p.bothWays ? `Stop ${esc(p.name)} using this computer's devices` : overview.canShare ? `Let ${esc(p.name)} use this computer's devices in return` : "This computer cannot share its devices now (see Overview)"}">${p.bothWays ? "Both ways: on" : "Both ways: off"}</button>` : ""}
         <button class="btn secondary" data-unpair="${i}" title="Forget this machine">Unpair</button>
       </div>
     </div>`).join("");
@@ -360,7 +362,7 @@ function renderPeers() {
         () => act(() => api().SetBothWays(p.name, false), `${p.name} can no longer use the devices shared here`));
       return;
     }
-    confirmDialog(`Let ${p.name} use this computer's devices?`, `${p.name} can then use every device shared here that is not limited to other machines. This computer keeps a connection open to ${p.name}, so it works even if ${p.name} cannot connect to this computer. Boards that only share devices cannot use this.`, "Turn on",
+    confirmDialog(`Let ${p.name} use this computer's devices?`, `${p.name} can then use every device shared here that is not limited to other machines. This computer keeps a connection open to ${p.name}, so it works even if ${p.name} cannot connect to this computer.`, "Turn on",
       () => act(() => api().SetBothWays(p.name, true), `${p.name} can use the devices shared here`));
   }));
   list.querySelectorAll("[data-unpair]").forEach((b) => b.addEventListener("click", () => {
@@ -459,22 +461,32 @@ function pairDialog(prefill) {
     <label for="addr">Its address</label><input id="addr" placeholder="loft-pi.local or 192.168.1.20">
     <label for="code">Pairing code</label><input id="code" placeholder="XXXX-XXXX-XXXX" autocomplete="off">
     <label>Who can use whose devices</label>
-    <label class="check"><input type="radio" name="ways" value="one" checked> One way: this computer can use the other machine's devices</label>
-    <label class="check"><input type="radio" name="ways" value="both" id="ways-both"> <span>Both ways: the other machine can also use the devices shared here<span id="ways-note"></span></span></label>
+    <label class="check"><input type="radio" name="ways" value="one" checked> <span>One way: this computer can use the devices of <span data-them></span></span></label>
+    <label class="check"><input type="radio" name="ways" value="both" id="ways-both"> <span>Both ways: <span data-them></span> can also use this computer's devices</span></label>
+    <p class="sub" id="ways-note"></p>
     <div class="row"><button class="btn secondary" id="cancel">Cancel</button><button class="btn" id="ok">Pair</button></div>`,
     () => {
       $("addr").value = prefill || "";
       if (prefill) $("code").focus(); else $("addr").focus();
       $("cancel").onclick = closeModal;
-      // A board that only shares cannot use devices: no "both ways" with it.
+      // "Both ways" needs a computer here that can share and a machine there
+      // that can use devices (an ESP32 board cannot).
       let near = [];
       const sync = () => {
         const a = $("addr").value.trim().toLowerCase();
-        const only = near.some((n) => n.role === "share" && a && (a === n.addr.toLowerCase() || a === n.name.toLowerCase()));
-        $("ways-both").disabled = only;
-        $("ways-note").textContent = only ? " (not for this one: it only shares devices)" : "";
-        if (only) document.querySelector('input[name="ways"][value="one"]').checked = true;
+        const n = near.find((x) => a && (a === x.addr.toLowerCase() || a === x.name.toLowerCase()));
+        const them = n ? n.name : "the other machine", Them = n ? n.name : "The other machine";
+        const canShare = !overview || overview.canShare;
+        const off = (n && n.role === "share") || !canShare;
+        document.querySelectorAll("[data-them]").forEach((el) => { el.textContent = them; });
+        $("ways-both").disabled = off;
+        if (off) document.querySelector('input[name="ways"][value="one"]').checked = true;
+        $("ways-note").textContent =
+          n && n.role === "share" ? `Both ways is not possible: ${them} can only share its own devices, not use any from other machines.`
+            : !canShare ? `Both ways is not possible now: this computer cannot share its devices (see Overview).`
+              : n && n.role === "use" ? `${Them} shares no devices now. Choose Both ways to let it use this computer's devices.` : "";
       };
+      sync();
       $("addr").addEventListener("input", sync);
       // Nodes that answer on the local network (mDNS): a click fills in the address.
       api().Discover().then((nodes) => {
@@ -494,9 +506,15 @@ function pairDialog(prefill) {
         const addr = $("addr").value.trim(), code = $("code").value.trim(), both = $("ways-both").checked;
         if (!addr || !code) { toast("Enter both the address and the code", true); return; }
         closeModal();
-        act(() => api().Pair(addr, code, both), (name) => both
-          ? `Paired with ${name}, both ways: each can use the devices the other shares.`
-          : `Paired with ${name}. Open Devices to see what it shares.`);
+        act(async () => {
+          const name = await api().Pair(addr, code, both);
+          if (!both) return `Paired with ${name}. Open Devices to see what it shares.`;
+          // A typed address can turn out to be a board that only shares.
+          const o = await api().GetOverview().catch(() => null);
+          const p = o && o.peers.find((x) => x.name === name);
+          return p && p.shareOnly ? `Paired with ${name}, one way: it only shares its own devices and cannot use this computer's.`
+            : `Paired with ${name}, both ways: each can use the devices the other shares.`;
+        }, (text) => text);
       };
       $("ok").onclick = go;
       $("code").addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });

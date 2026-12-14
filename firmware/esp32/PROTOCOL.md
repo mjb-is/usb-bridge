@@ -89,7 +89,14 @@ Reply (server to client):
 ```
 
 Field names and omission rules follow Go's struct tags: `ok` always,
-`err`, `name`, `proof`, `devices` omitted when empty.
+`err`, `name`, `role`, `proof`, `devices` omitted when empty.
+
+`role` (from 0.4.0): the ESP sends `"role":"shares"` in its `pair` and
+`offer` hellos and in its `pair` and `list` replies. It means the node only
+shares its own devices and can never use a peer's. The Go node remembers it
+(`share_only`), gives the ESP no access to its own devices and refuses to
+pair both ways with it. A Go node that can use devices sends `"role":"uses"`
+in `offer`.
 
 RemoteDevice (one shared device as the peer sees it):
 
@@ -135,8 +142,8 @@ invalid name in a pair hello or pair reply.
    a mismatch it reports "server could not prove it knows the code" and
    stores nothing.
 5. The ESP stores the peer: name `N`, fingerprint `S`, address `host:port`,
-   reverse on. The Go node stores the ESP as a **trusted** peer without an
-   address ("connects to us").
+   reverse on. The Go node stores the ESP as a peer without an address
+   ("connects to us") that only shares (before 0.4.0: a trusted peer).
 
 ### 4.1 Pairing the other way (ESP is the server)
 

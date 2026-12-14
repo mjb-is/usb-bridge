@@ -80,7 +80,7 @@ const (
 		"usb-bridge finds it without a restart."
 	usbipdStoppedNote = "usbipd-win is installed but its service (USBIP Device Host) is not running. " +
 		"Restart Windows to finish its installation, or start the service."
-	UsbipWin2MissingNote = "Using devices from other machines needs usbip-win2, which is not installed. " +
+	UsbipWin2MissingNote = "Plugging in USB devices from other machines needs usbip-win2, which is not installed (a serial port does not need it). " +
 		"Install it from https://github.com/vadimgrn/usbip-win2/releases, or open Settings, Apps, usb-bridge, Modify and choose Change. " +
 		"usb-bridge finds it without a restart."
 )

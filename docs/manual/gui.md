@@ -53,7 +53,8 @@ service, and check the group membership or Administrator rights.
   machine. **Both ways: on / off** (for machines this one paired to) sets
   whether it may use the devices shared here in return; a line under the peer
   shows the state of the connection kept open for that
-  ([reverse connect](reverse-connect.md)).
+  ([reverse connect](reverse-connect.md)). An ESP32 board only ever shares its
+  own devices, so it has no such button.
 * **Attachments**: devices from other machines kept plugged into this
   computer, their state (attached, waiting with the reason, reconnecting) and
   **Detach**.
@@ -68,9 +69,10 @@ service, and check the group membership or Administrator rights.
 * **Pair with a machine** on the computer that will use the devices: enter
   the other computer's name or address and the code.
 * Choose **One way** (the default: this computer uses the other one's devices)
-  or **Both ways** (the other one can also use the devices shared here). An
-  ESP32 board only shares devices, so Both ways is greyed out for one found on
-  the network.
+  or **Both ways** (the other one can also use this computer's devices). Both
+  ways is greyed out, with the reason under it, when the other one is an ESP32
+  board, which can only share its own devices, or when this computer cannot
+  share devices.
 * If this computer has the devices but the other computer cannot connect to
   it, for example on a 4G connection, pair from this computer and choose
   **Both ways**. See [Reverse connect](reverse-connect.md).

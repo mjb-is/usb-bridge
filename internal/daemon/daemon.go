@@ -384,6 +384,7 @@ func (d *Daemon) serveConn(ctx context.Context, c *tls.Conn, ip string) {
 		// The peer connects out to us so we can reach its shares through it.
 		// The connection is ours to keep (or close) from here on.
 		authorised()
+		d.noteRole(peer, h.Role)
 		keep = d.holdStandby(ctx, c, peer, h.Role == wire.RoleUses, remote, reply)
 		return
 	}
@@ -441,18 +442,20 @@ func (d *Daemon) handlePair(c *tls.Conn, ip, clientFP string, h wire.Hello, remo
 		wire.WriteLine(c, wire.Reply{Name: name, Err: err.Error()})
 		return
 	}
+	shareOnly := h.Role == wire.RoleShares
 	err = d.Store.Update(func(cfg *config.Config) error {
 		if p, ok := cfg.PeerByName(h.Name); ok && p.FP != clientFP {
 			return fmt.Errorf("a different node is already paired as %q (unpair it first)", h.Name)
 		}
+		// The peer proved it holds a code we issued: it may use our shares,
+		// unless it only shares its own.
 		for i := range cfg.Peers {
-			if cfg.Peers[i].FP == clientFP {
-				cfg.Peers[i].Name, cfg.Peers[i].Trusted = h.Name, true
+			if p := &cfg.Peers[i]; p.FP == clientFP {
+				p.Name, p.Trusted, p.ShareOnly = h.Name, !shareOnly, shareOnly
 				return nil
 			}
 		}
-		// The peer proved it holds a code we issued: it may use our shares.
-		cfg.Peers = append(cfg.Peers, config.Peer{Name: h.Name, FP: clientFP, Trusted: true})
+		cfg.Peers = append(cfg.Peers, config.Peer{Name: h.Name, FP: clientFP, Trusted: !shareOnly, ShareOnly: shareOnly})
 		return nil
 	})
 	if err != nil {
@@ -951,16 +954,6 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 	defer close(l.done)
 	fail := 0
 	for ctx.Err() == nil {
-		if m := d.AttachMissing(); m != "" {
-			// The client driver is not installed (yet): do not dial the peer,
-			// say what is missing and look again shortly.
-			l.set("waiting", "", m)
-			select {
-			case <-ctx.Done():
-			case <-time.After(5 * time.Second):
-			}
-			continue
-		}
 		l.mu.Lock()
 		l.attempts++
 		l.mu.Unlock()
@@ -971,6 +964,10 @@ func (d *Daemon) runAttach(ctx context.Context, l *attachLoop) {
 				return
 			}
 			l.set("waiting", "", err.Error())
+			if _, ok := err.(missingError); ok {
+				d.waitForDriver(ctx)
+				continue
+			}
 			if fail < 3 || fail%10 == 0 {
 				d.Log.Warn("attach failed", "peer", l.peer, "device", l.device, "err", err)
 			}
@@ -1051,7 +1048,7 @@ func (d *Daemon) dialPeer(ctx context.Context, name string) (*tls.Conn, config.P
 
 // RemoteList asks a peer for the devices it shares with us.
 func (d *Daemon) RemoteList(ctx context.Context, peer string) ([]wire.RemoteDevice, error) {
-	c, _, err := d.dialPeer(ctx, peer)
+	c, p, err := d.dialPeer(ctx, peer)
 	if err != nil {
 		return nil, err
 	}
@@ -1060,7 +1057,32 @@ func (d *Daemon) RemoteList(ctx context.Context, peer string) ([]wire.RemoteDevi
 	if err != nil {
 		return nil, err
 	}
+	d.noteRole(p, r.Role)
 	return r.Devices, nil
+}
+
+// noteRole remembers that a peer said it only shares its own devices (a board
+// paired before it could say so, for one), and takes back any access it was
+// given to this node's, which it could never use.
+func (d *Daemon) noteRole(peer config.Peer, role string) {
+	if role != wire.RoleShares || peer.ShareOnly {
+		return
+	}
+	err := d.Store.Update(func(cfg *config.Config) error {
+		for i := range cfg.Peers {
+			if p := &cfg.Peers[i]; p.FP == peer.FP {
+				p.ShareOnly, p.Trusted, p.Reverse = true, false, false
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		d.Log.Warn("could not save that a peer only shares devices", "peer", peer.Name, "err", err)
+		return
+	}
+	if peer.Reverse {
+		d.syncOffers()
+	}
 }
 
 func (d *Daemon) attachOnce(ctx context.Context, peer, device string) (Attached, error) {
@@ -1097,6 +1119,10 @@ func (d *Daemon) attachFor(ctx context.Context, self *attachLoop, peer, device s
 		return nil, "", fmt.Errorf("this device is already attached from %s as %s", peer, other)
 	}
 	if want != "" && dev != nil {
+		// Do not switch a device over that cannot be attached that way here.
+		if m := d.AttachMissing(); m != "" && want == wire.ModeUSBIP {
+			return nil, "", missingError(m)
+		}
 		if err := d.askMode(ctx, peer, dev, want); err != nil {
 			return nil, "", err
 		}
@@ -1106,8 +1132,8 @@ func (d *Daemon) attachFor(ctx context.Context, self *attachLoop, peer, device s
 		a, err := d.serialAttach(ctx, peer, device, busid)
 		return a, busid, err
 	}
-	if d.Client == nil {
-		return nil, "", errors.New("attaching USB/IP devices is not supported on this platform (devices an ESP32 shares in serial mode work)")
+	if m := d.AttachMissing(); m != "" {
+		return nil, "", missingError(m)
 	}
 	c, _, err := d.dialPeer(ctx, peer)
 	if err != nil {
@@ -1177,20 +1203,26 @@ func (d *Daemon) Pair(ctx context.Context, addr, code string, reverse bool) (str
 	if !config.ValidName(r.Name) {
 		return "", fmt.Errorf("server sent an invalid name %q", r.Name)
 	}
+	// A node that only shares cannot use ours: pair with it one way.
+	shareOnly := r.Role == wire.RoleShares
+	reverse = reverse && !shareOnly
 	err = d.Store.Update(func(cfg *config.Config) error {
 		if p, ok := cfg.PeerByName(r.Name); ok && p.FP != serverFP {
 			return fmt.Errorf("a different node is already paired as %q (unpair it first)", r.Name)
 		}
 		for i := range cfg.Peers {
-			if cfg.Peers[i].FP == serverFP {
-				cfg.Peers[i].Name, cfg.Peers[i].Addr = r.Name, addr
+			if p := &cfg.Peers[i]; p.FP == serverFP {
+				p.Name, p.Addr, p.ShareOnly = r.Name, addr, shareOnly
 				if reverse {
-					cfg.Peers[i].Reverse, cfg.Peers[i].Trusted = true, true
+					p.Reverse, p.Trusted = true, true
+				}
+				if shareOnly {
+					p.Reverse, p.Trusted = false, false
 				}
 				return nil
 			}
 		}
-		cfg.Peers = append(cfg.Peers, config.Peer{Name: r.Name, FP: serverFP, Addr: addr, Reverse: reverse, Trusted: reverse})
+		cfg.Peers = append(cfg.Peers, config.Peer{Name: r.Name, FP: serverFP, Addr: addr, Reverse: reverse, Trusted: reverse, ShareOnly: shareOnly})
 		return nil
 	})
 	if err != nil {
@@ -1210,6 +1242,9 @@ func (d *Daemon) SetReverse(name string, on bool) error {
 			p := &cfg.Peers[i]
 			if !strings.EqualFold(p.Name, name) {
 				continue
+			}
+			if on && p.ShareOnly {
+				return fmt.Errorf("%s only shares its own devices; it cannot use devices from other machines", p.Name)
 			}
 			if on && p.Addr == "" {
 				return fmt.Errorf("no address for %s: this node can only connect out to a peer it paired with ('usbbridge pair HOST CODE --reverse')", p.Name)
@@ -1564,7 +1599,7 @@ func (d *Daemon) AddAttachmentMode(peer, device, listen, mode string) error {
 	if listen != "" && mode == config.ModeUSBIP {
 		return errors.New("a listen address only applies to a device attached as a serial port")
 	}
-	if m := d.AttachMissing(); m != "" {
+	if m := d.AttachMissing(); m != "" && mode != config.ModeSerial && !(mode == "" && d.offeredAsSerial(peer, device)) {
 		return errors.New(m)
 	}
 	if listen != "" {

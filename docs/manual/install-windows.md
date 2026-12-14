@@ -11,7 +11,8 @@ There are two files for each architecture (`x64` or `arm64` in the name):
 * `usb-bridge-setup-<version>-x64.exe` (use this one) installs, in
   this order:
   1. the USB/IP client driver [usbip-win2](https://github.com/vadimgrn/usbip-win2)
-     0.9.8.1 if it is missing (needed to use devices from other machines;
+     0.9.8.1 if it is missing (needed to plug in devices from other machines,
+     not to use a serial adapter as a serial port;
      its own signed installer, which also installs the Microsoft Visual C++
      runtime it needs; USB devices pause for a moment);
   2. [usbipd-win](https://github.com/dorssel/usbipd-win) 5.3.0, only when
@@ -45,6 +46,9 @@ The usb-bridge installer installs:
 * the usb-bridge service (LocalSystem, starts automatically, restarts
   after failures), with the `usbbridge` command on the system PATH,
 * the desktop app with a Start menu entry "usb-bridge",
+* the [tray icon](tray.md), which starts when an administrator logs in
+  (`TRAY=0` on the command line, or its own menu, turns that off; the choice
+  is kept on updates),
 * a Windows Firewall rule for TCP 3241 (an option): needed when this
   computer shares devices or accepts reverse connections,
 * a Windows Firewall rule that blocks inbound TCP 3240 (an option):

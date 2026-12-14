@@ -2,10 +2,10 @@
 <!--
   Windows installer for usb-bridge (WiX Toolset 3.14). Built by
   packaging/windows/build-msi.ps1, which passes:
-    -arch x64|arm64  -dVersion=1.2.3  -dBinDir=folder with usbbridge.exe, usbbridge-gui.exe
+    -arch x64|arm64  -dVersion=1.2.3  -dBinDir=folder with usbbridge.exe, usbbridge-gui.exe, usbbridge-tray.exe
   Installs: the service usb-bridge (LocalSystem, automatic, restarts on
   failure), the command line tool on PATH, the desktop app with a Start menu
-  entry, a firewall rule for TCP 3241, a firewall rule that blocks plain
+  entry, the tray icon with a logon task for administrators, a firewall rule for TCP 3241, a firewall rule that blocks plain
   USB/IP on TCP 3240, and optionally the web page. The USB/IP drivers
   (usbip-win2, and usbipd-win for sharing) come from usb-bridge-setup.exe
   (bundle.wxs). Command line properties (msiexec /i usb-bridge.msi /qn ...):
@@ -14,6 +14,7 @@
                        where usbipd-win was already there, as for WSL)
     WEBPAGE=1 WEBPORT=8443 WEBALLOW=any   serve the web page
     SHARING=1|0        share this computer's devices (default: the saved choice, else 1)
+    TRAY=0             do not start the tray icon at login (default: the saved choice, else on)
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
      xmlns:util="http://schemas.microsoft.com/wix/UtilExtension"
@@ -129,6 +130,12 @@
                     WorkingDirectory="INSTALLFOLDER" Description="Share and use USB devices over the network" />
         </File>
       </Component>
+      <Component Id="Tray" Guid="*">
+        <File Id="usbbridge_tray.exe" Source="$(var.BinDir)\usbbridge-tray.exe" KeyPath="yes">
+          <Shortcut Id="TrayShortcut" Directory="ProgramMenuFolder" Name="usb-bridge tray icon" Advertise="no"
+                    WorkingDirectory="INSTALLFOLDER" Description="Show the usb-bridge icon next to the clock" />
+        </File>
+      </Component>
       <Component Id="License" Guid="*">
         <File Id="LICENSE.txt" Source="$(var.BinDir)\LICENSE.txt" KeyPath="yes" />
       </Component>
@@ -193,6 +200,18 @@
     <!-- Close the desktop app if it is open (update or removal), so its
          program file is not left in use. -->
     <util:CloseApplication Id="CloseGui" Target="usbbridge-gui.exe" CloseMessage="yes" TerminateProcess="1" RebootPrompt="no" />
+    <util:CloseApplication Id="CloseTray" Target="usbbridge-tray.exe" CloseMessage="yes" TerminateProcess="1" RebootPrompt="no" />
+    <!-- The tray icon makes and removes its own logon task (tray/login.go). On
+         an install or update it is also started for whoever is logged in. The
+         choice made in its menu is kept across updates. Never fails the
+         install: without the task the icon starts from the Start menu. -->
+    <Property Id="TRAY" Value="default" Secure="yes" />
+    <SetProperty Id="TRAYARG" Value="off" Before="InstallInitialize" Sequence="execute">TRAY="0"</SetProperty>
+    <Property Id="TRAYARG" Value="default" />
+    <CustomAction Id="TrayLoginSet" FileKey="usbbridge_tray.exe" Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand="--start-at-login [TRAYARG] --start-now" />
+    <CustomAction Id="TrayLoginRemove" FileKey="usbbridge_tray.exe" Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand="--start-at-login remove" />
 
     <InstallExecuteSequence>
       <!-- If a repair or removal fails after the delete, put the rule back. -->
@@ -200,11 +219,14 @@
       <Custom Action="UsbipBlockDel" After="UsbipBlockDelRollback">1</Custom>
       <Custom Action="UsbipBlockAddRollback" After="UsbipBlockDel">BLOCKUSBIP="1" AND NOT REMOVE~="ALL"</Custom>
       <Custom Action="UsbipBlockAdd" After="UsbipBlockAddRollback">BLOCKUSBIP="1" AND NOT REMOVE~="ALL"</Custom>
+      <Custom Action="TrayLoginSet" After="StartServices">NOT REMOVE~="ALL"</Custom>
+      <Custom Action="TrayLoginRemove" Before="RemoveFiles">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
     </InstallExecuteSequence>
 
     <Feature Id="Main" Title="usb-bridge" Level="1">
       <ComponentRef Id="CliAndService" />
       <ComponentRef Id="Gui" />
+      <ComponentRef Id="Tray" />
       <ComponentRef Id="License" />
       <ComponentRef Id="Readme" />
       <ComponentRef Id="FirewallRule" />

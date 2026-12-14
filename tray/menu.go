@@ -14,6 +14,7 @@ type snapshot struct {
 	Overview ui.Overview
 	Nodes    []ui.NodeDevices
 	Unpaired []ui.Found
+	AtLogin  bool // the tray icon starts at login
 }
 
 // item is one menu entry. The menu is built as plain data first (buildMenu),
@@ -38,16 +39,19 @@ const (
 	actDetachAll = "detach-all"
 	actOpen      = "open"
 	actPair      = "pair"
+	actLogin     = "start-at-login"
 	actQuit      = "quit"
 )
 
 // buildMenu turns a snapshot into the tray menu.
 func buildMenu(s snapshot) []item {
+	login := item{Title: "Start at login", Action: actLogin, Checked: s.AtLogin, Tip: "Show this icon whenever you log in"}
 	if s.Err != "" {
 		return []item{
 			{Title: "usb-bridge: service not reachable", Disabled: true, Tip: s.Err},
 			{Sep: true},
 			{Title: "Open usb-bridge", Action: actOpen},
+			login,
 			{Title: "Quit the tray icon", Action: actQuit},
 		}
 	}
@@ -55,7 +59,8 @@ func buildMenu(s snapshot) []item {
 	var m []item
 	m = append(m, item{Title: "usb-bridge on " + o.Name, Disabled: true, Tip: "version " + o.Version})
 	if !o.CanAttach && o.AttachNote != "" {
-		m = append(m, item{Title: "This computer cannot use remote devices now", Disabled: true, Tip: o.AttachNote})
+		// Serial ports work without it. The app's Overview says what to install.
+		m = append(m, item{Title: "USB devices need a driver here...", Action: actOpen, Tip: o.AttachNote})
 	}
 	m = append(m, item{Sep: true})
 
@@ -75,12 +80,21 @@ func buildMenu(s snapshot) []item {
 		// Devices a node remembers but that are not plugged in go in their
 		// own submenu, so the devices that can be used stay at the top.
 		var gone []item
+		same := map[string]int{}
 		for _, d := range n.Devices {
+			if d.Avail != view.Unplugged {
+				same[d.Description]++
+			}
+		}
+		for _, d := range n.Devices {
+			if same[d.Description] > 1 && d.BusID != "" { // twins: say which port
+				d.Description += " (port " + d.BusID + ")"
+			}
 			if d.Avail == view.Unplugged {
-				gone = append(gone, deviceItem(n.Peer, d))
+				gone = append(gone, deviceItem(n.Peer, d, o.CanAttach))
 				continue
 			}
-			node.Sub = append(node.Sub, deviceItem(n.Peer, d))
+			node.Sub = append(node.Sub, deviceItem(n.Peer, d, o.CanAttach))
 			if d.Avail == view.AttachedHere {
 				here = append(here, item{Title: d.Description + " (from " + n.Peer + "): detach", Action: actDetach,
 					Peer: n.Peer, Device: d.AttachID, Tip: attachmentText(d)})
@@ -115,6 +129,7 @@ func buildMenu(s snapshot) []item {
 	}
 	m = append(m, item{Sep: true},
 		item{Title: "Open usb-bridge", Action: actOpen},
+		login,
 		item{Title: "Quit the tray icon", Action: actQuit, Tip: "The service keeps running and attached devices stay attached"})
 	return m
 }
@@ -146,8 +161,9 @@ func nodeTitle(n ui.NodeDevices) string {
 }
 
 // deviceItem is a device's submenu: its state, how it is offered, and the
-// one action that fits (attach, detach, or none).
-func deviceItem(peer string, d ui.DeviceRow) item {
+// one action that fits (attach, detach, or none). canUSB: this computer has
+// the driver to plug a remote USB device in.
+func deviceItem(peer string, d ui.DeviceRow, canUSB bool) item {
 	how := "a USB device"
 	if d.Mode == "serial" {
 		how = "a serial port"
@@ -177,10 +193,10 @@ func deviceItem(peer string, d ui.DeviceRow) item {
 		it.Sub = append(it.Sub, item{Sep: true})
 		if len(d.Modes) > 1 { // a serial adapter: this computer chooses
 			it.Sub = append(it.Sub,
-				item{Title: "Attach as a USB device", Action: actAttach, Peer: peer, Device: id, Mode: "usbip"},
+				item{Title: "Attach as a USB device", Action: actAttach, Peer: peer, Device: id, Mode: "usbip", Disabled: !canUSB},
 				item{Title: "Attach as a serial port", Action: actAttach, Peer: peer, Device: id, Mode: "serial"})
 		} else {
-			it.Sub = append(it.Sub, item{Title: "Attach as " + how, Action: actAttach, Peer: peer, Device: id})
+			it.Sub = append(it.Sub, item{Title: "Attach as " + how, Action: actAttach, Peer: peer, Device: id, Disabled: !canUSB && d.Mode != "serial"})
 		}
 	case view.AttachedHere:
 		it.Sub = append(it.Sub, item{Sep: true}, item{Title: "Detach", Action: actDetach, Peer: peer, Device: d.AttachID})

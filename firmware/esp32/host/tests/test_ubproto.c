@@ -800,7 +800,7 @@ static void test_hello_parse(void)
         CHECK_STR(out, w);
     }
     n = ub_hello_encode(out, sizeof(out), "offer", NULL, NULL);
-    CHECK_STR(out, "{\"v\":1,\"op\":\"offer\"}\n");
+    CHECK_STR(out, "{\"v\":1,\"op\":\"offer\",\"role\":\"shares\"}\n");
     CHECK_EQ(n, (int)strlen(out));
     CHECK_EQ(ub_hello_encode(out, 10, "offer", NULL, NULL), -1);
 

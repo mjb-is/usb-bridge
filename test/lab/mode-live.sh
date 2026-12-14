@@ -61,8 +61,10 @@ waitfor 10 pc status
 
 echo "== the using node chooses the mode (ESP32 node code)"
 check "ESP pairs with home" esp pair 127.0.0.1:3351 "$(code home)"
-esp run >"$W/esp.log" 2>&1 & pids+=($!)
+# Not through esp(): the pid would be a subshell's and the node would outlive us.
+"$ESP" --dir "$W/esp" --name espfake run >"$W/esp.log" 2>&1 & pids+=($!)
 check "home lists the device" waitfor 15 has "$DEV" home remote espfake
+check "home knows the ESP only shares devices" grep -q '"share_only": *true' "$W/home/config.json"
 check "attach --serial accepted" home attach espfake $DEV --serial
 check "attached as a serial port" waitfor 20 has "tcp://127.0.0.1" home status
 check "the ESP now offers it as serial" has "serial  " home remote espfake
@@ -96,6 +98,16 @@ home unpair pc >/dev/null 2>&1
 check "pair --both-ways" pc pair 127.0.0.1:3351 "$(code home)" --both-ways
 check "pc can ask home" pc remote home
 check "home can ask pc" waitfor 15 has "BUSID" home remote pc
+
+echo "== an ESP32 only ever shares, whichever side types the code"
+check "both ways refused for the paired ESP" has "only shares its own devices" home both-ways espfake on
+mkdir -p "$W/esp2"
+"$ESP" --dir "$W/esp2" --name espcode run --listen 3353 --code >"$W/esp2.log" 2>&1 & pids+=($!)
+waitfor 10 grep -q "^Pairing code: " "$W/esp2.log"
+c=$(sed -n 's/^Pairing code: \([^ ]*\).*/\1/p' "$W/esp2.log")
+check "code of the ESP typed on pc, both ways asked: one way" has "Paired one way" pc pair 127.0.0.1:3353 "$c" --both-ways
+check "pc lists its device" has "$DEV" pc remote espcode
+check "pc keeps no connection open to it" hasnot '"reverse": *true' sed -n '/espcode/,/}/p' "$W/pc/config.json"
 
 echo "$pass passed, $fail failed"
 if [ $fail -gt 0 ]; then

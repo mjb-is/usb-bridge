@@ -3,7 +3,7 @@
 # usb-bridge-setup-<version>-<arch>.exe (usbip-win2 when missing, usbipd-win
 # when sharing is chosen, then the MSI).
 #   build-msi.ps1 -Version 0.2.0 -BinDir <folder> [-Arch x64|arm64] [-Wix <wix bin folder>] [-Out <folder>]
-# BinDir holds usbbridge.exe and usbbridge-gui.exe for that architecture
+# BinDir holds usbbridge.exe, usbbridge-gui.exe and usbbridge-tray.exe for that architecture
 # (cross built on Linux: scripts/windows-bin.sh VERSION ARCH). The usbip-win2
 # and usbipd-win installers are downloaded once into BinDir and checked
 # against their pinned SHA-256 (the digests GitHub publishes for the release
@@ -36,7 +36,7 @@ $repo = (Resolve-Path (Join-Path $src '..\..')).Path
 $BinDir = (Resolve-Path $BinDir).Path
 if ($Out -eq '') { $Out = Join-Path $repo 'dist' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
-foreach ($f in 'usbbridge.exe', 'usbbridge-gui.exe') {
+foreach ($f in 'usbbridge.exe', 'usbbridge-gui.exe', 'usbbridge-tray.exe') {
     if (-not (Test-Path (Join-Path $BinDir $f))) { throw "missing $f in $BinDir" }
 }
 # MSI versions are three numbers; drop any pre-release part (0.2.0-rc.1 -> 0.2.0).

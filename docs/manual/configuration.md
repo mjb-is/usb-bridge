@@ -48,6 +48,7 @@ daemon first.
 | `peers[].addr` | Where to reach the peer. Present for peers this node paired *to*. |
 | `peers[].trusted` | The peer paired using a code from this node, so it may use shares without an allow list. Also set by pairing both ways. |
 | `peers[].reverse` | Reverse connect: this node keeps connections open to the peer at `addr`, so the peer can use this node's shares without connecting here. See [Reverse connect](reverse-connect.md). |
+| `peers[].share_only` | The peer said it only shares its own devices (an ESP32 board with firmware 0.4.0 or later). It gets no access to this node's devices, and both ways is refused for it. |
 | `attach[]` | Remote devices this node keeps attached. |
 | `attach[].mode` | How this node wants the device: `usbip` or `serial`. Absent: as the peer offers it. |
 

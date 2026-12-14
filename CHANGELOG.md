@@ -19,8 +19,17 @@ All notable changes are recorded here. The format follows
   (the default): this machine may use the other one's devices. Both ways: the
   other one may also use the devices shared here. `pair ... --both-ways`, and
   `both-ways PEER on|off` for an existing peer. It works through reverse
-  connect, so `--reverse` does the same. An ESP32 board only shares devices,
-  so both ways is not offered for one found on the network.
+  connect, so `--reverse` does the same.
+- An ESP32 board now tells the computers it is paired with that it only
+  shares its own devices and can never use theirs. They remember it: both ways
+  is not offered for a board, the board is given no access to the computer's
+  own devices, and it is shown the right way round while it is offline. Boards
+  that are already paired need the new firmware but not pairing again.
+- A tray icon for Windows and Linux (`usbbridge-tray`): paired machines and
+  their devices, attach and detach, machines on the network that are not
+  paired yet, and the desktop app. The Windows installer includes it and
+  starts it at login, with no prompt (`TRAY=0` or its menu turns that off; the
+  choice is kept on updates). For Linux it is a separate download.
 - Control API: `POST /both-ways`, `mode` in `POST /attach`, `modes` in
   `/remote`, `uses` in the links of `/status`.
 - `test/lab/mode-live.sh`: both features end to end, with two Go nodes and
@@ -32,6 +41,10 @@ All notable changes are recorded here. The format follows
   is using, where Reverse off left both.
 - The Peers view shows "Both ways" for a computer that paired with this one
   both ways. Before, it was drawn one way, like an ESP32 board.
+
+### Fixed
+- Windows: a serial adapter can be attached as a serial port without
+  usbip-win2. It was refused, though only USB/IP needs that driver.
 
 ## [0.3.4] - 2026-12-14
 

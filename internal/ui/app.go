@@ -80,9 +80,11 @@ type PeerRow struct {
 	CanList  bool   `json:"canList"`
 	// BothWays: the peer, which this machine paired with to use its devices,
 	// may use the devices shared here in return. CanBothWays is false for
-	// peers with no address here (they paired with this machine).
+	// peers with no address here (they paired with this machine) and for
+	// ShareOnly ones, which can never use another machine's devices.
 	BothWays    bool   `json:"bothWays"`
 	CanBothWays bool   `json:"canBothWays"`
+	ShareOnly   bool   `json:"shareOnly"`
 	Link        string `json:"link"`
 	// The two directions devices can go, for the connection diagram:
 	// UsesTheirs, this computer can use the peer's devices; TheyUseOurs, the
@@ -280,6 +282,8 @@ func (a *App) GetOverview() Overview {
 		in, uses := connectsIn(p.Name, s.Links)
 		rel := "Uses this machine's devices"
 		switch {
+		case p.ShareOnly:
+			rel = "This machine uses its devices"
 		case p.Addr == "" && in && uses:
 			rel = "Both ways (it connects here)"
 		case p.Addr == "" && in:
@@ -290,8 +294,9 @@ func (a *App) GetOverview() Overview {
 			rel = "This machine uses its devices"
 		}
 		o.Peers = append(o.Peers, PeerRow{Name: p.Name, Addr: p.Addr, Key: identity.ShortFP(p.FP), Relation: rel,
-			CanList: p.Addr != "" || in, BothWays: p.Addr != "" && p.Trusted, CanBothWays: p.Addr != "", Link: view.LinkText(p, s.Links),
-			UsesTheirs: p.Addr != "" || in, TheyUseOurs: theyUseOurs(p, in, uses)})
+			CanList: p.Addr != "" || in || p.ShareOnly, BothWays: p.Addr != "" && p.Trusted, CanBothWays: p.Addr != "" && !p.ShareOnly,
+			ShareOnly: p.ShareOnly, Link: view.LinkText(p, s.Links),
+			UsesTheirs: p.Addr != "" || in || p.ShareOnly, TheyUseOurs: theyUseOurs(p, in, uses)})
 	}
 	for _, sh := range s.Shares {
 		mode := "usbip"
@@ -393,8 +398,9 @@ func (a *App) SetPairedOnly(on bool) error { return a.wrap(a.api.SetPairedOnly(o
 // devices. A peer that paired with a code from here may use them; but one
 // that connects in offers its own devices, and may be an ESP32 board, which
 // cannot use devices at all: it is shown one way unless it said it can (uses).
+// Boards from 0.4.0 say outright that they only share.
 func theyUseOurs(p config.Peer, in, uses bool) bool {
-	if p.Addr == "" && in && !uses {
+	if p.ShareOnly || (p.Addr == "" && in && !uses) {
 		return false
 	}
 	return p.Trusted || p.Addr == ""
