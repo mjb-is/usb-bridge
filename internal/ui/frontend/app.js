@@ -533,5 +533,9 @@ function start() {
   if (typeof api().StartupPair === "function") {
     Promise.resolve().then(() => api().StartupPair()).then((addr) => { if (addr) pairDialog(addr); }).catch(() => {});
   }
+  // "Pair with ..." from the tray while the app is already open.
+  if (window.runtime && typeof window.runtime.EventsOn === "function") {
+    window.runtime.EventsOn("pair", (addr) => { if (addr) pairDialog(addr); });
+  }
 }
 start();

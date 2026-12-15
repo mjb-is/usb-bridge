@@ -43,6 +43,10 @@ All notable changes are recorded here. The format follows
   is using, where Reverse off left both.
 - The Peers view shows "Both ways" for a computer that paired with this one
   both ways. Before, it was drawn one way, like an ESP32 board.
+- The desktop app opens once: starting it again (from the tray, the Start
+  menu or a shortcut) brings the open window to the front, and the tray's
+  "Pair with ..." opens the pairing dialog in it. Before, each start opened
+  another window.
 
 ### Fixed
 - Windows: a serial adapter can be attached as a serial port without

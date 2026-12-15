@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
 	"github.com/mjb-is/usb-bridge/internal/ui"
 )
 
@@ -26,4 +29,18 @@ func (a *App) StartupPair() string {
 	s := a.pairAddr
 	a.pairAddr = ""
 	return s
+}
+
+// secondInstance runs when the app is started while it is already open: the
+// open window comes forward, and a --pair address opens the pairing dialog
+// there (the front end listens for the "pair" event).
+func (a *App) secondInstance(d options.SecondInstanceData) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowUnminimise(a.ctx)
+	runtime.Show(a.ctx)
+	if addr := pairArg(d.Args); addr != "" {
+		go runtime.EventsEmit(a.ctx, "pair", addr)
+	}
 }

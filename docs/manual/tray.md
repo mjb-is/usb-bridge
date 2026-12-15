@@ -15,7 +15,9 @@ not detach anything.
   opens the pairing dialog of the desktop app for it.
 * **Attached here**: what is attached, where, and **Detach** for each, and
   **Detach all**.
-* **Open usb-bridge**: the desktop app.
+* **Open usb-bridge**: the desktop app. If it is already open, its window
+  comes to the front (the same for **Not paired yet**, with the pairing
+  dialog opened there).
 * **Start at login**: a tick, on or off.
 * **Quit the tray icon**.
 
