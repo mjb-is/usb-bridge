@@ -18,7 +18,7 @@ This is not ESPHome firmware; it runs alongside ESPHome devices.
 The board only shares: it cannot use a device that another machine shares.
 
 Status: early. On the ESP32-S3, with its built-in test devices, these are
-tested: Wi-Fi, pairing both ways, several peers, reverse connect and
+tested: Wi-Fi, pairing started from either side, several peers, reverse connect and
 incoming connections, attach through vhci-hcd, serial loopback, the HTTPS web
 page and firmware update with rollback. The S3's USB host backend has seen
 hubs and enumerated real devices, but no real stick has been used through it
@@ -636,7 +636,7 @@ password)`, which restarts the connection with both.
 | `PROTOCOL.md` | the wire protocol, as the Go node speaks it, byte for byte |
 | `components/ubproto` | USB/IP codec, the URB session (the stub's job), hello and reply lines, JSON, logging. Portable C. |
 | `components/ubpair` | node key and certificate, fingerprints, pairing proofs and codes, TLS 1.3 client and server (mbedTLS) |
-| `components/ubnode` | the node: pairing both ways, reverse connect slots, the listener, serving `list` and `usbip` |
+| `components/ubnode` | the node: pairing started from either side, reverse connect slots, the listener, serving `list` and `usbip` |
 | `components/ubfake` | fake CDC ACM loopback devices behind the backend interface, and the mux that adds them to the real USB port as test devices |
 | `components/ubusbhost` | the real backend on the ESP-IDF USB Host Library |
 | `components/ubserial` | serial bridge mode: the CDC ACM, CP210x, CH34x and FTDI drivers on the backend interface, and the RFC 2217 server. Portable C. |
@@ -663,7 +663,7 @@ port to a computer with Python and run, for example on the P4:
 
 ```
 pip install esptool
-python -m esptool --chip esp32p4 write_flash 0x0 usb-bridge-esp32p4-0.3.4-full.bin
+python -m esptool --chip esp32p4 write_flash 0x0 usb-bridge-esp32p4-0.4.0-full.bin
 ```
 
 Use `--chip esp32s3` and the `usb-bridge-esp32-...` file for the S3. If
@@ -812,7 +812,7 @@ The page has tabs (the URL hash keeps the tab across refresh and back):
 signal, firmware and slot, key and certificate, the setup network, the
 USB devices card, the paired nodes with their
 keys and connection state; logged in also Forget and "Who may use it"),
-**Pairing** (the paired nodes, and pairing both ways), **Settings** (rename,
+**Pairing** (the paired nodes, and pairing from either side), **Settings** (rename,
 Wi-Fi, the setup network and its password, test devices, page password) and
 **Firmware** (update, restart). Logged out there are Status and **Log in**;
 during button setup mode Status says to log in to pair (a pairing code is
@@ -850,7 +850,7 @@ passwords block logins for a minute. A login lasts across a restart: only
 the SHA-256 of each session token is kept in NVS, never the token itself.
 Logging out, changing the password and the 10 second BOOT hold end the
 sessions. While
-the password is `admin`, the page refuses to pair (both ways: `Pair` and
+the password is `admin`, the page refuses to pair (from either side: `Pair` and
 `PairCode`) with "change the page password from admin first", and shows a
 banner. Pairings made before keep working, so a device that was paired
 under the default password goes on sharing. A pairing code is never shown

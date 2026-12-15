@@ -7,8 +7,8 @@ This is the plan, in rough order. Nothing here is promised.
 - ESP32-S3 as a sharing device (`firmware/esp32`, ESP-IDF 5.5, not an ESPHome
   component). USB/IP mode, so the computer attaches the real device with its
   own drivers (on the S3: full speed, one simple hub, a few small devices).
-  Pairing both ways
-  and reverse connect. Up to 4 paired nodes, one user per device and per
+  The board only shares. Pairing started from either side, and reverse
+  connect. Up to 4 paired nodes, one user per device and per
   device access lists. An HTTPS web page (status, pairing, settings, firmware
   update with rollback, self-signed certificate or your own). A setup network
   with WPA2 and a captive portal. mDNS discovery. Virtual test devices for
@@ -34,7 +34,14 @@ This is the plan, in rough order. Nothing here is promised.
 - Reverse connect: the machine with the device connects out, so only one side
   needs to accept connections (4G and CGNAT sites work without a VPN).
 - Terminal UI (`usbbridge tui`).
-- Desktop app for Windows and Linux (`usbbridge-gui`).
+- Desktop app for Windows and Linux (`usbbridge-gui`). It opens once: a
+  second start brings the open window to the front (0.4.0).
+- Tray icon for Windows and Linux (`usbbridge-tray`, 0.4.0): paired machines
+  and their devices, attach and detach, pairing with machines on the network,
+  and the desktop app. In the Windows installer, started at login. Tried on
+  Windows 11, Linux Mint (Cinnamon) and Raspberry Pi OS (labwc).
+- Pairing one way (the default) or both ways, and the user of a serial
+  adapter chooses USB/IP or network serial port when attaching (0.4.0).
 - ESP32-P4 (0.3.0), on the Waveshare ESP32-P4-WIFI6-DEV-KIT: high speed USB
   (480 Mbit/s) through the board's hub (three USB-A sockets), USB speed Mixed
   (high, full and low speed devices together behind hubs and USB-C docks), its
@@ -80,9 +87,8 @@ This is the plan, in rough order. Nothing here is promised.
   error state").
 - ESP32, both boards: 433 MHz, Z-Wave, Thread and Matter sticks. Expected to
   work but not yet tested on hardware.
-- Serial mode on the Linux and Windows nodes is built (see the changelog);
-  the Windows side is not yet tested on a Windows machine. MQTT over TLS
-  (`mqtts://`) is done (0.2.1).
+- Tray icon: try it on GNOME (with the AppIndicator extension) and KDE
+  Plasma, and package it for Linux with a desktop entry.
 - Packages: code signing for the MSI and its programs, signed package
   repositories (apt, dnf), a Linux desktop app package, and a test of the
   ARM64 Windows build on ARM64 hardware (built and checked, never run).

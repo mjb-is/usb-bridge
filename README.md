@@ -83,7 +83,7 @@ that Linux and Windows already have, and adds what they lack.
 
 | | |
 |---|---|
-| Linux, x86-64 and arm64 (including Raspberry Pi 4 and 5) | sharing and using; the desktop app is a separate download for both (arm64 needs a 64 bit desktop) |
+| Linux, x86-64 and arm64 (including Raspberry Pi 4 and 5) | sharing and using; the desktop app and the tray icon are separate downloads for both (arm64 needs a 64 bit desktop) |
 | Windows 10, 11 and Server 2019 or later, x64 | sharing and using |
 | Windows on ARM64 | built, but not yet run on ARM64 hardware |
 | Home Assistant OS | an app that uses and shares devices ([usb-bridge-ha](docs/manual/home-assistant.md)) |
@@ -92,7 +92,8 @@ that Linux and Windows already have, and adds what they lack.
 | macOS, Android | not supported |
 
 There is a command line, a terminal UI (`usbbridge tui`), a desktop app for
-Windows and Linux ([usbbridge-gui](docs/manual/gui.md)) and a web page for
+Windows and Linux ([usbbridge-gui](docs/manual/gui.md)), a tray icon for
+Windows and Linux ([usbbridge-tray](docs/manual/tray.md)) and a web page for
 machines with no screen ([headless installs](docs/manual/headless.md)).
 
 ## Screenshots

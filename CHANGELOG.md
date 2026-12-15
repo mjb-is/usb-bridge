@@ -4,7 +4,11 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/) from 1.0.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-15
+
+ESP32 boards need the 0.4.0 firmware for the board side of these changes
+(the attach mode choice and "only shares"). Older nodes and boards keep
+working with 0.4.0, without the new choices.
 
 ### Added
 - The computer that uses a USB serial adapter now chooses how: plugged in
