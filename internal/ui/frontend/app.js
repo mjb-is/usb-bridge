@@ -488,8 +488,9 @@ function pairDialog(prefill) {
       };
       sync();
       $("addr").addEventListener("input", sync);
-      // Nodes that answer on the local network (mDNS): a click fills in the address.
-      api().Discover().then((nodes) => {
+      // Nodes that answer on the local network (mDNS), leaving out this
+      // computer and those already paired: a click fills in the address.
+      api().GetUnpaired().then((nodes) => {
         const f = $("found");
         if (!f) return;
         near = nodes || [];

@@ -46,8 +46,20 @@ releases page, make it executable (`chmod +x`) and run it as your normal
 user, who must be in the `usb-bridge` group. **Start at login** writes
 `~/.config/autostart/usbbridge-tray.desktop`.
 
-The icon uses the StatusNotifierItem standard. KDE Plasma shows it. GNOME
-needs an extension for it (AppIndicator and KStatusNotifierItem Support).
+Put `usbbridge-gui` in the same folder: **Open usb-bridge** and **Pair
+with** start it from there (or from your PATH).
+
+Right click the icon for the menu; a left click opens the desktop app.
+
+The icon uses the StatusNotifierItem standard. Cinnamon (Linux Mint) and KDE
+Plasma show it. GNOME needs an extension for it (AppIndicator and
+KStatusNotifierItem Support).
+
+A USB serial device attached as a USB device appears as `/dev/ttyACM0` or
+`/dev/ttyUSB0`. To open it without sudo your user must be in the `dialout`
+group (`sudo usermod -aG dialout $USER`, then log in again), as for any
+serial adapter. A serial port attachment (`tcp://127.0.0.1:7000`) needs no
+group.
 
 ## Command line
 

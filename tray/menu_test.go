@@ -83,6 +83,16 @@ func TestMenuNoDriverAndTwins(t *testing.T) {
 	}
 }
 
+// A machine paired in the app leaves "Not paired yet" at the next redraw, and
+// this computer itself is never offered.
+func TestStillUnpaired(t *testing.T) {
+	o := ui.Overview{Key: "self", Peers: []ui.PeerRow{{Name: "workshop", Key: "k2"}}}
+	got := stillUnpaired([]ui.Found{{Name: "me", Key: "self"}, {Name: "loft", Key: "k1"}, {Name: "workshop", Key: "k2"}, {Name: "old", Key: ""}}, o)
+	if len(got) != 2 || got[0].Name != "loft" || got[1].Name != "old" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestMenuNoService(t *testing.T) {
 	got := menuText(buildMenu(snapshot{Err: "not running"}))
 	if !strings.Contains(got, "service not reachable") || !strings.Contains(got, "-> open") || !strings.Contains(got, "\nStart at login  -> start-at-login") {

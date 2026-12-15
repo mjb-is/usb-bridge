@@ -66,6 +66,12 @@ func main() {
 	if *dir == "" && !onlyOne() {
 		return // one icon is enough
 	}
+	if runtime.GOOS == "linux" {
+		// Linux desktops leave a left click to the program (Cinnamon shows no
+		// menu for it), so it opens the app; the menu is on the right click.
+		// Windows shows the menu on either click by itself.
+		systray.SetOnTapped(func() { t.run(item{Action: actOpen}) })
+	}
 	systray.Run(t.ready, func() {})
 }
 
@@ -93,7 +99,23 @@ func (t *tray) snapshot() snapshot {
 	if err != nil {
 		return snapshot{Err: err.Error(), AtLogin: login}
 	}
-	return snapshot{Overview: o, Nodes: nodes, Unpaired: un, AtLogin: login}
+	return snapshot{Overview: o, Nodes: nodes, Unpaired: stillUnpaired(un, o), AtLogin: login}
+}
+
+// stillUnpaired drops the machines paired since the network was last looked
+// at (every 30 s), so one paired in the app leaves the list at once.
+func stillUnpaired(found []ui.Found, o ui.Overview) []ui.Found {
+	paired := map[string]bool{o.Key: true}
+	for _, p := range o.Peers {
+		paired[p.Key] = true
+	}
+	var out []ui.Found
+	for _, f := range found {
+		if f.Key == "" || !paired[f.Key] {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func (t *tray) refreshUnpaired() {
@@ -176,12 +198,12 @@ func (t *tray) add(ctx context.Context, parent *systray.MenuItem, it item) {
 	}
 	var mi *systray.MenuItem
 	switch {
-	case parent == nil && it.Checked:
-		mi = systray.AddMenuItemCheckbox(it.Title, it.Tip, true)
+	case parent == nil && (it.Checked || it.Toggle):
+		mi = systray.AddMenuItemCheckbox(it.Title, it.Tip, it.Checked)
 	case parent == nil:
 		mi = systray.AddMenuItem(it.Title, it.Tip)
-	case it.Checked:
-		mi = parent.AddSubMenuItemCheckbox(it.Title, it.Tip, true)
+	case it.Checked || it.Toggle:
+		mi = parent.AddSubMenuItemCheckbox(it.Title, it.Tip, it.Checked)
 	default:
 		mi = parent.AddSubMenuItem(it.Title, it.Tip)
 	}
@@ -260,7 +282,7 @@ func (t *tray) openApp(args ...string) error {
 	gui := filepath.Join(filepath.Dir(exe), name)
 	if _, err := os.Stat(gui); err != nil {
 		if gui, err = exec.LookPath(name); err != nil {
-			return fmt.Errorf("the usb-bridge app (%s) is not installed next to the tray", name)
+			return fmt.Errorf("Could not find the usb-bridge app (%s). Put it in the same folder as the tray icon.", name)
 		}
 	}
 	if t.dir != "" {

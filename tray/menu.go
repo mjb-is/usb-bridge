@@ -23,7 +23,8 @@ type item struct {
 	Title    string
 	Tip      string
 	Disabled bool
-	Checked  bool   // shown with a tick: attached here
+	Checked  bool   // shown with a tick: attached here, or a setting that is on
+	Toggle   bool   // a setting: drawn as a tick box even when off
 	Sep      bool   // a separator line
 	Action   string // what a click does (see run); "" for none
 	Peer     string
@@ -45,7 +46,7 @@ const (
 
 // buildMenu turns a snapshot into the tray menu.
 func buildMenu(s snapshot) []item {
-	login := item{Title: "Start at login", Action: actLogin, Checked: s.AtLogin, Tip: "Show this icon whenever you log in"}
+	login := item{Title: "Start at login", Action: actLogin, Checked: s.AtLogin, Toggle: true, Tip: "Show this icon whenever you log in"}
 	if s.Err != "" {
 		return []item{
 			{Title: "usb-bridge: service not reachable", Disabled: true, Tip: s.Err},
