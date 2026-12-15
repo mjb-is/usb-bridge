@@ -290,3 +290,7 @@ The Windows setup program bundles unmodified installers of usbip-win2 and
 usbipd-win, checked against pinned SHA-256 digests. They run as separate
 programs and are not linked into usb-bridge. Their licences are installed with
 usb-bridge, with a link to the source of the usbipd-win version included.
+
+The Linux tray icon is built with a copy of
+[godbus](https://github.com/godbus/dbus) (BSD-2-Clause) changed in one line,
+in [tray/third_party](tray/third_party/README.md), which says why.

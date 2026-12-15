@@ -30,8 +30,8 @@ All notable changes are recorded here. The format follows
   paired yet, and the desktop app. The Windows installer includes it and
   starts it at login, with no prompt (`TRAY=0` or its menu turns that off; the
   choice is kept on updates). For Linux it is a separate download, tried on
-  Linux Mint 21.3 (Cinnamon): right click for the menu, left click opens the
-  desktop app.
+  Linux Mint 21.3 (Cinnamon) and Raspberry Pi OS (Debian 13, labwc, Pi 5):
+  right click for the menu, left click opens the desktop app.
 - Control API: `POST /both-ways`, `mode` in `POST /attach`, `modes` in
   `/remote`, `uses` in the links of `/status`.
 - `test/lab/mode-live.sh`: both features end to end, with two Go nodes and
@@ -53,6 +53,10 @@ All notable changes are recorded here. The format follows
 - ESP32 page: a browser that connected and then went silent kept everybody
   else waiting for up to 20 seconds; now 10. On the setup network an upload
   that was cut off could stop the page until a restart.
+- Tray icon on Raspberry Pi OS (and other panels that use libdbusmenu-gtk,
+  such as XFCE): the submenu of each device stayed empty until the panel was
+  restarted. The tray now answers the panel's requests in order (a one line
+  change to its copy of godbus, see `tray/third_party/README.md`).
 - Desktop app and web page: the pairing dialog ran off the top and bottom of
   a small window (1280 by 800 with several machines on the network), with no
   way to reach the Pair button. It now scrolls. Its list of machines on the

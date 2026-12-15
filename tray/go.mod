@@ -4,6 +4,10 @@ go 1.26.0
 
 replace github.com/mjb-is/usb-bridge => ../
 
+// godbus answering D-Bus calls in order, for Linux panels that use
+// libdbusmenu-gtk: see third_party/README.md.
+replace github.com/godbus/dbus/v5 => ./third_party/godbus
+
 require (
 	fyne.io/systray v1.12.2
 	github.com/godbus/dbus/v5 v5.1.0

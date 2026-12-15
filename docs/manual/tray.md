@@ -51,8 +51,8 @@ with** start it from there (or from your PATH).
 
 Right click the icon for the menu; a left click opens the desktop app.
 
-The icon uses the StatusNotifierItem standard. Cinnamon (Linux Mint) and KDE
-Plasma show it. GNOME needs an extension for it (AppIndicator and
+The icon uses the StatusNotifierItem standard. Cinnamon (Linux Mint), the
+Raspberry Pi OS desktop and KDE Plasma show it. GNOME needs an extension for it (AppIndicator and
 KStatusNotifierItem Support).
 
 A USB serial device attached as a USB device appears as `/dev/ttyACM0` or
