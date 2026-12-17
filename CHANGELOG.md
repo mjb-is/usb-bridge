@@ -6,12 +6,15 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-17
+
 ### Fixed
-- ESP32 boards could restart with a crash ("crash" as the reset reason) on
-  the first request after a start from power on, when a device with a saved
-  name was plugged in. Reading the saved device names ran past the end of
-  their buffer and damaged the board's memory, depending on what was left in
-  RAM. Found on an ESP32-S3 with a 433 MHz receiver stick.
+- ESP32 boards (S3 and P4) could restart with a crash ("crash" as the reset
+  reason) on the first request after a start from power on, when a device
+  with a saved name was plugged in. Reading the saved device names ran past
+  the end of their buffer and damaged the board's memory, depending on what
+  was left in RAM, so it came and went. Found on an ESP32-S3 with a 433 MHz
+  receiver stick: 0.4.0 crashed on 5 of 5 such starts, 0.4.1 on none of 4.
 
 ## [0.4.0] - 2026-12-15
 
