@@ -4,6 +4,15 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/) from 1.0.
 
+## [Unreleased]
+
+### Fixed
+- ESP32 boards could restart with a crash ("crash" as the reset reason) on
+  the first request after a start from power on, when a device with a saved
+  name was plugged in. Reading the saved device names ran past the end of
+  their buffer and damaged the board's memory, depending on what was left in
+  RAM. Found on an ESP32-S3 with a 433 MHz receiver stick.
+
 ## [0.4.0] - 2026-12-15
 
 ESP32 boards need the 0.4.0 firmware for the board side of these changes

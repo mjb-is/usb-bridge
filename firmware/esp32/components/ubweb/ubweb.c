@@ -2061,6 +2061,9 @@ static long long clock_now(void)
     return t > 1735689600 ? (long long)t : 0; // after 2025-01-01
 }
 
+// The blob is followed by a 0 byte that *len does not count, so a text blob can be read as a string: the device
+// names ("key<TAB>name\n" lines, stored without a 0) were split with strtok_r, which ran past the end of the buffer
+// and wrote 0s into the next heap block wherever leftover RAM held a newline or a tab (a crash on the next request).
 static uint8_t *nvs_blob(const char *key, size_t *len)
 {
     nvs_handle_t h;
@@ -2070,10 +2073,13 @@ static uint8_t *nvs_blob(const char *key, size_t *len)
     }
     uint8_t *b = NULL;
     size_t n = 0;
-    if (nvs_get_blob(h, key, NULL, &n) == ESP_OK && n > 0 && (b = malloc(n)) != NULL &&
+    if (nvs_get_blob(h, key, NULL, &n) == ESP_OK && n > 0 && (b = malloc(n + 1)) != NULL &&
         nvs_get_blob(h, key, b, &n) != ESP_OK) {
         free(b);
         b = NULL;
+    }
+    if (b != NULL) {
+        b[n] = 0;
     }
     nvs_close(h);
     *len = b ? n : 0;
