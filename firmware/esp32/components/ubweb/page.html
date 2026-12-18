@@ -105,10 +105,23 @@ h3 { font-size: 14px; margin: 0 0 6px; }
 .devs .st.free { color: var(--ok); } .devs .st.busy { color: var(--accent); }
 .devs .st.unav { color: var(--warn); } .devs .st.gone { color: var(--muted); }
 .devs .st.bad { color: var(--bad); }
+.devs .phead { display: flex; align-items: center; gap: 8px; }
+.devs .phead .pname { flex: 1 1 auto; min-width: 0; }
+.devs .phead .tact { flex: none; min-height: 28px; padding: 0 10px; font-size: 13px; }
+.devs .ppick { flex: none; width: 16px; height: 16px; margin: 0; }
+.devs li.picked > div:not(.phead) { padding-left: 24px; }
+.peerbar { justify-content: space-between; min-height: 34px; margin: 0 0 6px; }
+.peerbar .selall { margin: 0; }
+.peerbar button { min-height: 30px; padding: 0 10px; font-size: 13px; }
 /* The USB tree: connector lines drawn with borders, one row per hub, device or port. */
 .treeh { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin: 16px 0 6px; }
 .treehRow { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
 .treehRow button { min-height: 32px; padding: 0 10px; font-size: 13px; margin-bottom: 4px; }
+.selbar { display: flex; align-items: center; gap: 10px; }
+.selall { display: flex; flex: none; align-items: center; gap: 6px; width: auto; margin: 0 0 4px; font-size: 13px; font-weight: 400; color: var(--muted); white-space: nowrap; cursor: pointer; }
+.selall input { width: 16px; height: 16px; margin: 0; }
+.trow .tpick { flex: none; width: 16px; height: 16px; margin: 0; }
+.trow .tact { flex: none; min-height: 28px; padding: 0 10px; font-size: 13px; }
 .tree, .tree ul { list-style: none; margin: 0; padding: 0; }
 .tree ul { padding-left: 22px; }
 .tree li { position: relative; }
@@ -306,7 +319,7 @@ button.danger.solid { background: var(--bad); color: #fff; }
   <h2>USB devices</h2>
   <ul class="tree" id="uList"></ul>
   <div class="hidden" id="uGoneBox">
-    <div class="treehRow"><h3 class="treeh">Not plugged in</h3><button class="danger hidden" id="uForgetAll">Forget all</button></div>
+    <div class="treehRow"><h3 class="treeh">Not plugged in</h3><span class="selbar"><label class="selall hidden" id="uSelAllL"><input type="checkbox" id="uSelAll"> Select all</label><button class="danger hidden" id="uForgetSel">Forget</button></span></div>
     <ul class="tree" id="uGone"></ul>
   </div>
   <p class="hint" id="uNote"></p>
@@ -647,30 +660,87 @@ function setPills(list) {
 }
 function setState(cls, text) { setPills([{ cls, text }]); }
 
-// Paired nodes, one row each, with Forget when logged in.
+// Forget paired nodes (names), with one question for them all.
+async function forgetPeers(names, msgId) {
+  if (!names.length) return;
+  const one = names.length === 1;
+  const ok = await ask(one
+    ? { title: "Forget " + names[0] + "?", text: names[0] + " can no longer use this device's USB devices until it pairs again.", ok: "Forget", danger: true }
+    : { title: "Forget these " + names.length + " nodes?", text: nameList(names) + ". They can no longer use this device's USB devices until they pair again.", ok: "Forget", danger: true });
+  if (!ok) return;
+  let done = 0, err = "";
+  for (const n of names) {
+    try { await call("Unpair", n); done++; Object.values(peerSel).forEach((s) => s.delete(n)); }
+    catch (x) { err = n + ": " + x; }
+  }
+  if (err) msg(msgId, (done ? "Forgot " + done + ". " : "") + err, "err");
+  else msg(msgId, one ? "Forgot " + names[0] + "." : "Forgot " + done + " nodes.", "good");
+  refresh();
+}
+// Paired nodes ticked for Forget, per list (the two tabs each have one).
+const peerSel = {};
+// Paired nodes, one row each, with Forget when logged in; with two or more,
+// tick boxes, Select all and one Forget for the ticked ones.
 function renderPeers(ulId, noneId, msgId) {
   const ul = $(ulId), e = ov.esp, sig = JSON.stringify([ov.peers, e.authed]);
+  const sel = peerSel[ulId] || (peerSel[ulId] = new Set());
   show(noneId, !ov.peers.length);
   if (ul.dataset.sig === sig) return;
   ul.dataset.sig = sig;
   ul.textContent = "";
+  for (const k of [...sel]) if (!ov.peers.some((p) => p.name === k)) sel.delete(k);
+  const multi = e.authed && ov.peers.length > 1;
+  // The bar above the list: Select all and Forget N.
+  let bar = $(ulId + "Bar");
+  if (!bar) {
+    bar = el("div", "selbar peerbar");
+    bar.id = ulId + "Bar";
+    const l = el("label", "selall"), c = el("input");
+    c.type = "checkbox";
+    l.appendChild(c); l.appendChild(document.createTextNode(" Select all"));
+    const b = el("button", "danger", "Forget");
+    b.type = "button";
+    bar.appendChild(l); bar.appendChild(b);
+    ul.parentNode.insertBefore(bar, ul);
+    c.onchange = () => {
+      if (c.checked) ov.peers.forEach((p) => sel.add(p.name)); else sel.clear();
+      ul.querySelectorAll("input.ppick").forEach((x) => { x.checked = c.checked; });
+      bar.update();
+    };
+    b.onclick = () => forgetPeers(ov.peers.map((p) => p.name).filter((n) => sel.has(n)), msgId);
+    bar.update = () => {
+      c.checked = sel.size > 0 && sel.size === ov.peers.length;
+      c.indeterminate = sel.size > 0 && sel.size < ov.peers.length;
+      b.textContent = "Forget " + sel.size;
+      show(b, sel.size > 0);
+    };
+  }
+  show(bar, multi);
+  bar.update();
   for (const p of ov.peers) {
     const li = document.createElement("li");
+    if (multi) li.className = "picked";
     const add = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; x.textContent = text; li.appendChild(x); return x; };
-    add("div", "", p.name + (p.using ? " (using " + p.using + " device" + (p.using > 1 ? "s" : "") + ")" : ""));
+    const head = add("div", "phead", "");
+    if (multi) {
+      const c = el("input", "ppick");
+      c.type = "checkbox";
+      c.checked = sel.has(p.name);
+      c.setAttribute("aria-label", "Pick " + p.name);
+      c.onchange = () => { if (c.checked) sel.add(p.name); else sel.delete(p.name); bar.update(); };
+      head.appendChild(c);
+    }
+    head.appendChild(el("span", "pname", p.name + (p.using ? " (using " + p.using + " device" + (p.using > 1 ? "s" : "") + ")" : "")));
+    if (e.authed) {
+      const b = el("button", "danger tact", "Forget");
+      b.type = "button";
+      b.setAttribute("aria-label", "Forget " + p.name);
+      b.onclick = () => forgetPeers([p.name], msgId);
+      head.appendChild(b);
+    }
     add("div", "mono muted", p.key + (p.addr ? "  " + p.addr : ""));
     add("div", "muted", p.relation);
     add("div", "st " + (p.failing ? "bad" : p.connected ? "free" : "unav"), p.link);
-    if (e.authed) {
-      const acts = add("div", "acts", "");
-      const b = document.createElement("button");
-      b.className = "danger"; b.textContent = "Forget";
-      b.onclick = async () => {
-        if (!(await ask({ title: "Forget " + p.name + "?", text: p.name + " can no longer use this device's USB devices until it pairs again.", ok: "Forget", danger: true }))) return;
-        call("Unpair", p.name).then(() => { msg(msgId, "Forgot " + p.name + ".", "good"); refresh(); }).catch((err) => msg(msgId, err, "err"));
-      };
-      acts.appendChild(b);
-    }
     ul.appendChild(li);
   }
 }
@@ -782,7 +852,7 @@ function devDetail(d, e) {
   if (!bb && (ov.peers.length > 1 || !d.allowAll)) box.appendChild(el("div", "muted", "May use it: " + (d.allowAll ? "every paired node" : d.allow.length ? d.allow.join(", ") : "nobody")));
   if (e.authed && modeOpen === d.key) box.appendChild(modeForm(d));
   else if (e.authed && ov.peers.length && accessOpen === d.key) box.appendChild(accessForm(d));
-  else if (e.authed && !bb && (ov.peers.length || d.serialKind || d.mode === "serial" || !d.present)) {
+  else if (e.authed && !bb && (ov.peers.length || d.serialKind || d.mode === "serial")) {
     const acts = el("div", "acts");
     if (ov.peers.length) {
       const b = el("button", "", "Who may use it");
@@ -794,27 +864,47 @@ function devDetail(d, e) {
       m.onclick = (ev) => { ev.stopPropagation(); modeOpen = d.key; accessOpen = null; render(); };
       acts.appendChild(m);
     }
-    if (!d.present) {
-      const f = el("button", "danger", "Forget");
-      f.onclick = (ev) => { ev.stopPropagation(); forgetDevice(d); };
-      acts.appendChild(f);
-    }
     box.appendChild(acts);
   }
   return box;
 }
-// Forget unplugged devices: one, or all of them (d null).
-async function forgetDevice(d) {
-  const n = ov.esp.devices.filter((x) => !x.present).length;
-  const ok = await ask(d
-    ? { title: "Forget " + devName(d) + "?", ok: "Forget", danger: true,
-        text: "Its settings go too: who may use it, USB/IP or serial, and its name. If it is plugged in again it shows as a new device." }
-    : { title: n === 1 ? "Forget the unplugged device?" : "Forget all " + n + " unplugged devices?", ok: "Forget all", danger: true,
-        text: "Their settings go too: who may use them, USB/IP or serial, and their names. Devices plugged in now are kept. One plugged in again shows as a new device." });
+// Unplugged devices ticked for Forget (keys), kept across refreshes.
+const goneSel = new Set();
+// A list of names for a question: the same name once with a count, all of
+// them up to 6, else 5 and a count of the rest.
+function nameList(names) {
+  const n = new Map();
+  names.forEach((x) => n.set(x, (n.get(x) || 0) + 1));
+  const l = [...n].map(([x, c]) => (c > 1 ? x + " (" + c + ")" : x));
+  return l.length <= 6 ? l.join(", ") : l.slice(0, 5).join(", ") + " and " + (l.length - 5) + " more";
+}
+// Forget unplugged devices (a list of rows), with one question for them all.
+async function forgetDevices(list) {
+  if (!list.length) return;
+  const one = list.length === 1;
+  const ok = await ask({
+    title: one ? "Forget " + devName(list[0]) + "?" : "Forget these " + list.length + " devices?", ok: "Forget", danger: true,
+    text: (one ? "" : nameList(list.map(devName)) + ". ") +
+      (one ? "Its settings go too: who may use it, USB/IP or serial, and its name. If it is plugged in again it shows as a new device."
+           : "Their settings go too: who may use them, USB/IP or serial, and their names. One plugged in again shows as a new device."),
+  });
   if (!ok) return;
-  (d ? call("ForgetDevice", d.key) : call("ForgetUnplugged"))
-    .then((k) => { if (d) treeOpen.delete(d.key); msg("uMsg", d ? "Forgot " + devName(d) + "." : "Forgot " + k + " device" + (k === 1 ? "" : "s") + ".", "good"); $("uList").dataset.sig = ""; refresh(); })
-    .catch((err) => msg("uMsg", err, "err"));
+  call("ForgetDevices", list.map((d) => d.key)).then((r) => {
+    list.forEach((d) => { goneSel.delete(d.key); treeOpen.delete(d.key); });
+    const f = (r && r.forgot) || 0, s = (r && r.skipped) || 0;
+    msg("uMsg", (one && f === 1 ? "Forgot " + devName(list[0]) + "." : "Forgot " + f + " device" + (f === 1 ? "" : "s") + ".") +
+      (s ? " " + s + " plugged in again meanwhile, kept." : ""), "good");
+    $("uList").dataset.sig = ""; refresh();
+  }).catch((err) => msg("uMsg", err, "err"));
+}
+// The Select all box and the Forget button above the unplugged list.
+function goneSelUpdate(off) {
+  for (const k of [...goneSel]) if (!off.some((d) => d.key === k)) goneSel.delete(k);
+  const n = goneSel.size, all = $("uSelAll");
+  all.checked = n > 0 && n === off.length;
+  all.indeterminate = n > 0 && n < off.length;
+  $("uForgetSel").textContent = "Forget " + n;
+  show("uForgetSel", n > 0);
 }
 // One row: an optional fold button, the icon, the name, a count or a chip.
 function treeRow(o) {
@@ -833,6 +923,17 @@ function treeRow(o) {
     tog.tabIndex = -1;
   }
   row.appendChild(tog);
+  // A tick box to pick the row (o.pick: checked, label, onChange).
+  if (o.pick) {
+    const c = el("input", "tpick");
+    c.type = "checkbox";
+    c.checked = o.pick.checked;
+    c.setAttribute("aria-label", o.pick.label);
+    c.onclick = (ev) => ev.stopPropagation();
+    c.onkeydown = (ev) => ev.stopPropagation();
+    c.onchange = () => o.pick.onChange(c.checked);
+    row.appendChild(c);
+  }
   if (o.warn) row.appendChild(Object.assign(icon("warn"), { style: "color: var(--warn)" }));
   else row.appendChild(icon(o.kind));
   const name = el("span", "tname", o.name);
@@ -854,6 +955,15 @@ function treeRow(o) {
   };
   if (o.count) row.appendChild(both("tcount", o.count[0], o.count[1]));
   if (o.chip) row.appendChild(both("chip2 " + o.chip[0], o.chip[1], o.chip[2]));
+  // A button at the end of the row (o.act: text, label, onClick, cls).
+  if (o.act) {
+    const b = el("button", "tact " + (o.act.cls || ""), o.act.text);
+    b.type = "button";
+    b.setAttribute("aria-label", o.act.label);
+    b.onclick = (ev) => { ev.stopPropagation(); o.act.onClick(); };
+    b.onkeydown = (ev) => ev.stopPropagation();
+    row.appendChild(b);
+  }
   const toggle = () => o.onOpen();
   row.onclick = toggle;
   row.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); } };
@@ -937,13 +1047,15 @@ function renderUsb(e) {
           det.appendChild(el("div", "", what.charAt(0).toUpperCase() + what.slice(1)));
           det.appendChild(el("div", "mono muted", n.b));
           const limit = what.includes("too many") || what.includes("descriptor");
+          const noAnswer = what.includes("did not answer");
           const hubPort = n.prob.port !== undefined && n.b.includes(".");
           det.appendChild(el("div", "muted", what.includes("too many") ? "Unplug another device or hub, then press Retry."
             : what.includes("descriptor") ? "This device is too big for this host to set up."
             : what.includes("over-current") ? "A device draws more than the port can give: use a powered hub."
+            : noAnswer && hubPort ? "The port was switched off and on twice and the device still did not answer. Retry switches the port off and on again and sets the device up from the start; if it still does not answer, unplug it and plug it in again."
             : "Unplug it and plug it in again."));
-          if (limit && hubPort) {
-            det.appendChild(el("div", "muted", "The port is switched off so the device is not tried again and again. It is tried again by itself every 5 minutes; Retry does it now."));
+          if (limit && hubPort) det.appendChild(el("div", "muted", "The port is switched off so the device is not tried again and again. It is tried again by itself every 5 minutes; Retry does it now."));
+          if ((limit || noAnswer) && hubPort) {
             if (e.authed) {
               const acts = el("div", "acts");
               const b = el("button", "", "Retry");
@@ -980,10 +1092,17 @@ function renderUsb(e) {
   gone.textContent = "";
   const off = e.devices.filter((d) => !d.present);
   show("uGoneBox", off.length > 0);
-  show("uForgetAll", e.authed && off.length > 0);
+  show("uSelAllL", e.authed && off.length > 1);
+  if (!e.authed) goneSel.clear();
+  goneSelUpdate(off);
   for (const d of off) {
     const li = el("li");
-    li.appendChild(treeRow({ kind: devKind(d), name: devName(d), chip: ["off", "unplugged", "off"], open: treeOpen.has(d.key), onOpen: () => flip(treeOpen, d.key) }));
+    li.appendChild(treeRow({
+      kind: devKind(d), name: devName(d), chip: ["off", "unplugged", "off"], open: treeOpen.has(d.key), onOpen: () => flip(treeOpen, d.key),
+      pick: e.authed && off.length > 1 ? { checked: goneSel.has(d.key), label: "Pick " + devName(d),
+        onChange: (on) => { if (on) goneSel.add(d.key); else goneSel.delete(d.key); goneSelUpdate(off); } } : null,
+      act: e.authed ? { text: "Forget", label: "Forget " + devName(d), cls: "danger", onClick: () => forgetDevices([d]) } : null,
+    }));
     if (treeOpen.has(d.key) || accessOpen === d.key || modeOpen === d.key) li.appendChild(devDetail(d, e));
     gone.appendChild(li);
   }
@@ -1453,7 +1572,15 @@ function rsLate() {
 // A real reload, not another try from this page: it lets the browser show
 // a certificate question if there is one.
 $("rsRetry").onclick = () => location.reload();
-$("uForgetAll").onclick = () => forgetDevice(null);
+// The ticked unplugged devices: Select all, and Forget for them with one question.
+const goneNow = () => ((ov && ov.esp && ov.esp.devices) || []).filter((d) => !d.present);
+$("uSelAll").onchange = () => {
+  const off = goneNow();
+  if ($("uSelAll").checked) off.forEach((d) => goneSel.add(d.key)); else goneSel.clear();
+  $("uGone").querySelectorAll("input.tpick").forEach((c) => { c.checked = $("uSelAll").checked; });
+  goneSelUpdate(off);
+};
+$("uForgetSel").onclick = () => forgetDevices(goneNow().filter((d) => goneSel.has(d.key)));
 $("rsClose").onclick = () => { rs.run++; note(false); show("rsBack", false); refresh(); };
 // Where the board will be after a network change, compared with now.
 function netAfter(mode, board) {

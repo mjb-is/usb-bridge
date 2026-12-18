@@ -90,4 +90,10 @@ details.sub summary { cursor: pointer; margin-top: 6px; }
 /* Peer cards: the narrow column puts the buttons on their own line. */
 #peer-list .item { flex-direction: column; align-items: stretch; }
 #peer-list .item .row { justify-content: flex-end; }
+/* Tick boxes to unpair several at once: Select all above, one box per card. */
+#peer-list .selbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; padding: 0 8px 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+#peer-list .selbar label.check { display: flex; gap: 8px; align-items: center; cursor: pointer; color: var(--muted); font-size: 13px; }
+#peer-list .selbar .btn { padding: 5px 12px; font-size: 13px; }
+#peer-list .item.pickable { position: relative; padding-left: 34px; }
+#peer-list .item .pick { position: absolute; left: 10px; top: 13px; margin: 0; width: 16px; height: 16px; cursor: pointer; }
 .code { font: 600 30px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .08em; text-align: center; padding: 14px; background: var(--accent-soft); color: var(--accent); border-radius: 10px; margin: 8px 0 12px; user-select: all; }

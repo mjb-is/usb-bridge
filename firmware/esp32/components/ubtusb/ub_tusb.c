@@ -1451,6 +1451,7 @@ typedef struct {
     uint8_t off;          // switched off by us after a limit (see tuh_enum_failed_cb); on again by retry or restart
     uint8_t off_pending;  // switch it off at the next tick
     uint8_t retry_pending; // switch it on again at the next tick (ub_tusb_port_retry)
+    uint8_t cycle_pending; // switch it off and on at the next tick (Retry on a port that did not answer)
     uint8_t auto_retry;   // the pending retry is the automatic one (for the log)
     TickType_t off_at;    // when it was switched off (for the automatic retry)
 } wport_t;
@@ -1589,6 +1590,7 @@ static void retry_take(void);
 // again those asked for by Retry. A port switched off is also switched on
 // again by itself every UB_TUSB_AUTO_RETRY_S: room may have come free, and a
 // device unplugged from a port without power is only noticed that way.
+static void cyc_begin(uint8_t hub, uint8_t port);
 static void off_tick(void)
 {
     retry_take();
@@ -1596,6 +1598,22 @@ static void off_tick(void)
     for (uint8_t a = 1; a < NADDR; a++) {
         for (uint8_t p = 1; p <= WD_PORTS; p++) {
             wport_t *w = &wd.p[a][p];
+            if (w->cycle_pending) {
+                if (wd.cyc) {
+                    return; // another port is being switched off and on: next tick
+                }
+                // A fresh start for this port: switched off and on now, then the
+                // watchdog's own tries again if it still does not answer.
+                w->cycle_pending = 0;
+                w->no_answer = 0;
+                w->cycles = 0;
+                w->since = 0;
+                char n[48];
+                port_name(a, p, n, sizeof(n));
+                UB_LOGI("usb: %s switched off and on (Retry)", n);
+                cyc_begin(a, p);
+                return;
+            }
             if (w->off && !w->retry_pending && is_hub(a) &&
                 now - w->off_at >= pdMS_TO_TICKS(UB_TUSB_AUTO_RETRY_S * 1000)) {
                 w->retry_pending = 1;
@@ -1639,7 +1657,8 @@ int ub_tusb_port_retry(const char *hub_busid, int port)
     lock();
     for (int i = 0; i < nhubsnap; i++) {
         if (strcmp(hubsnap[i].busid, hub_busid) == 0 && port >= 1 && port <= hubsnap[i].ports &&
-            (hubsnap[i].state[port] == UB_TUSB_PORT_LIMIT_ADDR || hubsnap[i].state[port] == UB_TUSB_PORT_LIMIT_CONFIG)) {
+            (hubsnap[i].state[port] == UB_TUSB_PORT_LIMIT_ADDR || hubsnap[i].state[port] == UB_TUSB_PORT_LIMIT_CONFIG ||
+             hubsnap[i].state[port] == UB_TUSB_PORT_NO_ANSWER)) {
             snprintf(retry_busid, sizeof(retry_busid), "%s", hub_busid);
             retry_port = port;
             r = 0;
@@ -1666,7 +1685,11 @@ static void retry_take(void)
         if (is_hub(a)) {
             make_busid(a, h, sizeof(h));
             if (strcmp(h, b) == 0) {
-                wd.p[a][port].retry_pending = 1;
+                if (wd.p[a][port].no_answer) {
+                    wd.p[a][port].cycle_pending = 1;
+                } else {
+                    wd.p[a][port].retry_pending = 1;
+                }
             }
         }
     }
@@ -1775,6 +1798,11 @@ static void cyc_start(uint8_t hub, uint8_t port, int n)
     port_name(hub, port, nm, sizeof(nm));
     UB_LOGW("usb: the device on %s did not answer during setup: switching that port off and on (try %d of %d)", nm, n,
             CYCLES_MAX);
+    cyc_begin(hub, port);
+}
+
+static void cyc_begin(uint8_t hub, uint8_t port)
+{
     wd.cyc_hub = hub;
     wd.cyc_port = port;
     wd.cyc = 1;

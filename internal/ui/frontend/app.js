@@ -327,24 +327,79 @@ function shareDialog(d) {
 
 // ---------- peers ----------
 
+// Peers ticked for Unpair (names), kept across refreshes.
+const peerSel = new Set();
+// A list of names for a question: all of them up to 6, else 5 and a count.
+function nameList(names) {
+  return names.length <= 6 ? names.join(", ") : names.slice(0, 5).join(", ") + ` and ${names.length - 5} more`;
+}
+// Unpair the ticked peers with one question.
+function unpairPeers(names) {
+  if (!names.length) return;
+  const one = names.length === 1;
+  confirmDialog(one ? `Unpair ${names[0]}?` : `Unpair these ${names.length} machines?`,
+    (one ? "It loses" : nameList(names) + ". They lose") + " access to this computer's devices, and devices attached from " + (one ? "it" : "them") + " are removed. You can pair again later with a new code.",
+    "Unpair", () => {
+      if (names.includes(selectedPeer)) { selectedPeer = null; $("remote-list").innerHTML = ""; }
+      act(async () => {
+        let done = 0;
+        try {
+          for (const n of names) { await api().Unpair(n); done++; peerSel.delete(n); }
+        } catch (e) {
+          throw new Error((done ? `Unpaired ${done} of ${names.length}. ` : "") + String(e));
+        }
+      }, one ? "Unpaired " + names[0] : `Unpaired ${names.length} machines`);
+    }, true);
+}
+function peerSelUpdate(peers) {
+  const n = peerSel.size, all = $("peer-selall");
+  if (!all) return;
+  all.checked = n > 0 && n === peers.length;
+  all.indeterminate = n > 0 && n < peers.length;
+  $("peer-unpair-sel").textContent = `Unpair ${n}`;
+  $("peer-unpair-sel").classList.toggle("hidden", n === 0);
+}
+
 function renderPeers() {
   const peers = (overview && overview.peers) || [];
   const list = $("peer-list");
+  for (const k of [...peerSel]) if (!peers.some((p) => p.name === k)) peerSel.delete(k);
   if (!peers.length) {
     list.innerHTML = `<div class="sub">No peers yet. Use "Pair with a machine" with a code from the other machine, or "Show pairing code" to let another machine pair with this one.</div>`;
     $("remote-list").innerHTML = "";
     return;
   }
-  list.innerHTML = peers.map((p, i) => `
-    <div class="item ${p.name === selectedPeer ? "sel" : ""}" data-peer="${i}">
-      <div><div class="main">${esc(p.name)}</div>${flowHTML(p)}${p.shareOnly ? `<div class="sub">It only shares its own devices</div>` : ""}<div class="sub">${p.addr ? esc(p.addr) : ""}</div>${p.link ? `<div class="sub">${esc(p.link)}</div>` : ""}</div>
+  const multi = peers.length > 1;
+  list.innerHTML = (multi ? `<div class="selbar"><label class="check"><input type="checkbox" id="peer-selall"> Select all</label>` +
+      `<button class="btn danger hidden" id="peer-unpair-sel">Unpair</button></div>` : "") +
+    peers.map((p, i) => `
+    <div class="item ${multi ? "pickable" : ""} ${p.name === selectedPeer ? "sel" : ""}" data-peer="${i}">
+      ${multi ? `<input type="checkbox" class="pick" data-pick="${i}" aria-label="Pick ${esc(p.name)}" ${peerSel.has(p.name) ? "checked" : ""}>` : ""}
+      <div class="grow"><div class="main">${esc(p.name)}</div>${flowHTML(p)}${p.shareOnly ? `<div class="sub">It only shares its own devices</div>` : ""}<div class="sub">${p.addr ? esc(p.addr) : ""}</div>${p.link ? `<div class="sub">${esc(p.link)}</div>` : ""}</div>
       <div class="row">
         ${p.canBothWays ? `<button class="btn secondary" data-bothways="${i}" ${!p.bothWays && !overview.canShare ? "disabled" : ""} title="${p.bothWays ? `Stop ${esc(p.name)} using this computer's devices` : overview.canShare ? `Let ${esc(p.name)} use this computer's devices in return` : "This computer cannot share its devices now (see Overview)"}">${p.bothWays ? "Both ways: on" : "Both ways: off"}</button>` : ""}
         <button class="btn secondary" data-unpair="${i}" title="Forget this machine">Unpair</button>
       </div>
     </div>`).join("");
+  if (multi) {
+    $("peer-selall").addEventListener("change", (e) => {
+      if (e.target.checked) peers.forEach((p) => peerSel.add(p.name)); else peerSel.clear();
+      list.querySelectorAll("[data-pick]").forEach((c) => { c.checked = e.target.checked; });
+      peerSelUpdate(peers);
+    });
+    $("peer-unpair-sel").addEventListener("click", () => unpairPeers(peers.map((p) => p.name).filter((n) => peerSel.has(n))));
+    list.querySelectorAll("[data-pick]").forEach((c) => {
+      c.addEventListener("click", (e) => e.stopPropagation());
+      c.addEventListener("change", () => {
+        const n = peers[+c.dataset.pick].name;
+        if (c.checked) peerSel.add(n); else peerSel.delete(n);
+        peerSelUpdate(peers);
+      });
+    });
+    peerSelUpdate(peers);
+  }
   list.querySelectorAll("[data-peer]").forEach((el) => el.addEventListener("click", (e) => {
-    if (e.target.dataset.unpair !== undefined || e.target.dataset.bothways !== undefined) return;
+    if (e.target.dataset.unpair !== undefined || e.target.dataset.bothways !== undefined || e.target.dataset.pick !== undefined) return;
     const p = peers[+el.dataset.peer];
     selectedPeer = p.name;
     renderPeers();
@@ -365,11 +420,7 @@ function renderPeers() {
     confirmDialog(`Let ${p.name} use this computer's devices?`, `${p.name} can then use every device shared here that is not limited to other machines. This computer keeps a connection open to ${p.name}, so it works even if ${p.name} cannot connect to this computer.`, "Turn on",
       () => act(() => api().SetBothWays(p.name, true), `${p.name} can use the devices shared here`));
   }));
-  list.querySelectorAll("[data-unpair]").forEach((b) => b.addEventListener("click", () => {
-    const p = peers[+b.dataset.unpair];
-    confirmDialog(`Unpair ${p.name}?`, "It loses access to this computer's devices, and devices attached from it are removed. You can pair again later with a new code.", "Unpair",
-      () => { if (selectedPeer === p.name) { selectedPeer = null; $("remote-list").innerHTML = ""; } act(() => api().Unpair(p.name), "Unpaired " + p.name); }, true);
-  }));
+  list.querySelectorAll("[data-unpair]").forEach((b) => b.addEventListener("click", () => unpairPeers([peers[+b.dataset.unpair].name])));
 }
 
 // The connection diagram for a peer: arrows go the way the devices go, from

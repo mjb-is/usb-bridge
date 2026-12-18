@@ -232,13 +232,14 @@ const char *ub_node_in_use_how(const ub_node_status_t *st, const char *busid);
 // many were written (up to max).
 int ub_node_unplugged(ub_node_t *n, const ub_devinfo_t *present, int npresent, char out[][128], int max);
 
-// Forgets a device seen before and not plugged in now (key, one that
-// ub_node_unplugged gives), or every such device (key NULL). Its settings
-// (who may use it, serial mode) go with it, so if it is plugged in again it
-// starts as a new device. Returns how many were forgotten, or -1 with err
-// when key is plugged in now or not known.
-int ub_node_forget(ub_node_t *n, const char *key, const ub_devinfo_t *present, int npresent, char *err,
-                   size_t errcap);
+// Forgets devices seen before and not plugged in now: the nkeys keys (ones
+// ub_node_unplugged gives), or every such device (nkeys < 0). Their settings
+// (who may use them, serial mode, a twin's "key@busid" ones too) go with
+// them, so one plugged in again starts as a new device; stored once. Keys
+// plugged in now are skipped (counted in *skipped). Returns how many were
+// forgotten, or -1 with err when keys were given and none could be.
+int ub_node_forget(ub_node_t *n, const char *const *keys, int nkeys, const ub_devinfo_t *present, int npresent,
+                   int *skipped, char *err, size_t errcap);
 
 // The backend's devices now, with twins marked (two or more of one model
 // without a serial number: each gets "vid:pid@busid" from ub_device_key).

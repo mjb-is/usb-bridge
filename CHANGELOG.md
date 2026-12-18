@@ -7,11 +7,19 @@ All notable changes are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
-- ESP32 board page: devices under "Not plugged in" can be forgotten, one at
-  a time (Forget, in the device's details) or all at once (Forget all, beside
-  the heading). Their settings go too (who may use them, USB/IP or serial,
-  their names), so one plugged in again shows as a new device. Devices
-  plugged in now are never forgotten. API: ForgetDevice and ForgetUnplugged.
+- ESP32 board page: devices under "Not plugged in" can be forgotten: Forget
+  on each row, or tick several (or Select all) and one Forget for them, with
+  one question naming them. Their settings go too (who may use them, USB/IP
+  or serial, their names, a twin's too), so one plugged in again shows as a
+  new device. Devices plugged in now are never forgotten. API: ForgetDevices
+  (a list, stored once) and ForgetUnplugged.
+- ESP32 board page and desktop app: paired nodes (Peers in the app) have
+  tick boxes and Select all, to forget or unpair several with one question;
+  each keeps its own button too.
+- ESP32-P4: Retry on a port whose device did not answer during setup. It
+  switches the port off and on again and sets the device up from the start,
+  so it no longer has to be unplugged and plugged in again. On a hub that
+  switches all its ports together the power may not really go off.
 - ESP32 board page: the pairing code box shows the code and the board's
   address as two fields to copy, for the "Pair with a machine" dialog on the
   other computer, with the command line below them. The code is smaller.

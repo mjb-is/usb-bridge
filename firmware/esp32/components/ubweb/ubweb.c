@@ -1318,7 +1318,8 @@ static void names_forget(void)
     pthread_mutex_unlock(&seen_lock);
 }
 
-static esp_err_t forget(httpd_req_t *r, const char *key)
+// Result {"forgot": n, "skipped": n}: skipped are keys plugged in now.
+static esp_err_t forget(httpd_req_t *r, const char *const *keys, int nkeys)
 {
     ub_devinfo_t *devs = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(ub_devinfo_t));
     if (devs == NULL) {
@@ -1326,7 +1327,8 @@ static esp_err_t forget(httpd_req_t *r, const char *key)
     }
     int c = ub_node_list(cfg.node, devs, UB_BACKEND_MAX_DEVICES);
     char err[120];
-    int n = ub_node_forget(cfg.node, key, devs, c, err, sizeof(err));
+    int skipped = 0;
+    int n = ub_node_forget(cfg.node, keys, nkeys, devs, c, &skipped, err, sizeof(err));
     free(devs);
     if (n < 0) {
         return reply_error(r, err);
@@ -1335,30 +1337,44 @@ static esp_err_t forget(httpd_req_t *r, const char *key)
         names_forget();
         UB_LOGI("web: forgot %d unplugged device%s", n, n == 1 ? "" : "s");
     }
-    cJSON *res = cJSON_CreateNumber(n);
+    cJSON *res = cJSON_CreateObject();
+    cJSON_AddNumberToObject(res, "forgot", n);
+    cJSON_AddNumberToObject(res, "skipped", skipped);
     return reply_result(r, res);
 }
 
-// ForgetDevice [deviceKey]: forget a device seen before and unplugged now,
-// with its settings (who may use it, serial mode, name).
-static esp_err_t m_forget_device(httpd_req_t *r, cJSON *args)
+// ForgetDevices [[deviceKeys]]: forget devices seen before and unplugged now,
+// with their settings (who may use them, serial mode, names), stored once.
+// Keys of devices plugged in now are skipped.
+static esp_err_t m_forget_devices(httpd_req_t *r, cJSON *args)
 {
-    const char *key = arg_str(args, 0);
-    if (!key || !key[0]) {
-        return reply_error(r, "ForgetDevice takes the key of an unplugged device");
+    cJSON *list = cJSON_GetArrayItem(args, 0), *it;
+    int nk = cJSON_IsArray(list) ? cJSON_GetArraySize(list) : 0;
+    if (nk < 1 || nk > UB_MAX_KNOWN) {
+        return reply_error(r, "ForgetDevices takes a list of the keys of unplugged devices");
     }
-    return forget(r, key);
+    const char *keys[UB_MAX_KNOWN];
+    int k = 0;
+    cJSON_ArrayForEach(it, list)
+    {
+        if (!cJSON_IsString(it) || !it->valuestring[0]) {
+            return reply_error(r, "bad list of device keys");
+        }
+        keys[k++] = it->valuestring;
+    }
+    return forget(r, keys, k);
 }
 
 // ForgetUnplugged []: forget every device not plugged in now.
 static esp_err_t m_forget_unplugged(httpd_req_t *r, cJSON *args)
 {
     (void)args;
-    return forget(r, NULL);
+    return forget(r, NULL, -1);
 }
 
 // RetryUsbPort [hubBusid, port]: switch on again a hub port switched off
-// after a limit (too many devices or hubs, descriptor too long).
+// after a limit (too many devices or hubs, descriptor too long), or switch
+// off and on a port whose device did not answer during setup.
 static esp_err_t m_retry_usb_port(httpd_req_t *r, cJSON *args)
 {
     const char *hub = arg_str(args, 0);
@@ -1367,7 +1383,7 @@ static esp_err_t m_retry_usb_port(httpd_req_t *r, cJSON *args)
         return reply_error(r, "RetryUsbPort takes a hub's bus id and a port number");
     }
     if (!cfg.usb_port_retry || cfg.usb_port_retry(hub, port->valueint) != 0) {
-        return reply_error(r, "that port is not switched off");
+        return reply_error(r, "that port has nothing to retry (not switched off, and not a device that did not answer)");
     }
     return reply_result(r, NULL);
 }
@@ -1765,7 +1781,7 @@ static const method_t methods[] = {
     {"Unpair", 1, AUTH, m_unpair},
     {"SetAccess", 3, AUTH, m_set_access},
     {"SetSerial", 3, AUTH, m_set_serial},
-    {"ForgetDevice", 1, AUTH, m_forget_device},
+    {"ForgetDevices", 1, AUTH, m_forget_devices},
     {"ForgetUnplugged", 0, AUTH, m_forget_unplugged},
     {"SetName", 1, AUTH, m_set_name},
     {"FirstSetup", 2, AUTH, m_first_setup},
