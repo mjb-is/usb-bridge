@@ -87,10 +87,12 @@ button:disabled { opacity: .55; cursor: default; }
 .msg.info { padding: 9px 12px; border-radius: 8px; background: var(--chip); }
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 11px 18px; border-radius: 10px; background: var(--ok); color: #fff; font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, .2); z-index: 10; }
 .codebox { margin-top: 10px; padding: 14px; border-radius: 10px; background: var(--code-bg); border: 1px solid var(--accent); }
-.code { font: 700 28px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 2px; overflow-wrap: anywhere; }
+.code { font: 700 20px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 1px; overflow-wrap: anywhere; }
+.cmd .lbl { flex: none; width: 64px; font-size: 13px; color: var(--muted); }
 .cmd { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
 .cmd .mono { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 8px 10px; border-radius: 6px; background: var(--card); border: 1px solid var(--line); }
 .cmd button { flex: none; min-height: 36px; padding: 0 12px; font-size: 13px; }
+.cmd .code { font-size: 18px; letter-spacing: .5px; white-space: nowrap; overflow-wrap: normal; overflow-x: auto; }
 .hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
 h3 { font-size: 14px; margin: 0 0 6px; }
 .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
@@ -105,6 +107,8 @@ h3 { font-size: 14px; margin: 0 0 6px; }
 .devs .st.bad { color: var(--bad); }
 /* The USB tree: connector lines drawn with borders, one row per hub, device or port. */
 .treeh { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin: 16px 0 6px; }
+.treehRow { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+.treehRow button { min-height: 32px; padding: 0 10px; font-size: 13px; margin-bottom: 4px; }
 .tree, .tree ul { list-style: none; margin: 0; padding: 0; }
 .tree ul { padding-left: 22px; }
 .tree li { position: relative; }
@@ -302,7 +306,7 @@ button.danger.solid { background: var(--bad); color: #fff; }
   <h2>USB devices</h2>
   <ul class="tree" id="uList"></ul>
   <div class="hidden" id="uGoneBox">
-    <h3 class="treeh">Not plugged in</h3>
+    <div class="treehRow"><h3 class="treeh">Not plugged in</h3><button class="danger hidden" id="uForgetAll">Forget all</button></div>
     <ul class="tree" id="uGone"></ul>
   </div>
   <p class="hint" id="uNote"></p>
@@ -340,10 +344,14 @@ button.danger.solid { background: var(--bad); color: #fff; }
     </div>
     <div>
       <h3>The node connects to this device</h3>
-      <p class="hint">Show a code here, then on the other node run the command below. That node must be able to reach this device's address.</p>
+      <p class="hint">Show a code here, then enter it with this device's address on the other node. That node must be able to reach this address.</p>
       <div class="row"><button class="primary" id="bGo">Show a pairing code</button></div>
       <div class="codebox hidden" id="bShow">
-        <div class="code" id="bCode"></div>
+        <p class="hint">On the other computer, choose "Pair with a machine" in the usb-bridge app and enter these two:</p>
+        <div class="cmd"><span class="lbl">Code</span><span class="code mono" id="bCode"></span><button data-copy="bCode">Copy</button></div>
+        <div class="cmd"><span class="lbl">Address</span><span class="mono" id="bAddr"></span><button data-copy="bAddr">Copy</button></div>
+        <p class="hint" id="bAddrAlt"></p>
+        <p class="hint">Or run this command there:</p>
         <div class="cmd"><span class="mono" id="bCmd"></span><button data-copy="bCmd">Copy</button></div>
         <p class="hint">Valid for <span id="bLeft"></span>, once.</p>
       </div>
@@ -572,11 +580,17 @@ document.querySelectorAll("button[data-copy]").forEach((b) => b.onclick = () => 
 });
 function busy(btn, on) { $(btn).disabled = on; }
 function mins(s) { const m = Math.floor(s / 60), r = s % 60; return m + ":" + String(r).padStart(2, "0"); }
-function host() { return (ov && ov.esp.wifi.ip) || location.hostname; }
-function pairCmd(code) {
-  const port = ov && ov.listen && ov.listen !== ":3241" ? ov.listen : "";
-  return "usbbridge pair " + host() + port + " " + code;
+// The address other machines reach this device at: the cable's while it
+// carries traffic, else the Wi-Fi one, else what this page was opened by.
+function host() {
+  const n = ov && ov.esp.net;
+  return (n && n.active === "wired" && n.ethIp) || (ov && ov.esp.wifi.ip) || location.hostname;
 }
+function pairAddr() {
+  const port = ov && ov.listen && ov.listen !== ":3241" ? ov.listen : "";
+  return host() + port;
+}
+function pairCmd(code) { return "usbbridge pair " + pairAddr() + " " + code; }
 function signal(rssi) { return rssi >= -60 ? "strong" : rssi >= -70 ? "fair" : "weak"; }
 
 // ---- tabs: the URL hash names the tab; Status is the default ----
@@ -768,7 +782,7 @@ function devDetail(d, e) {
   if (!bb && (ov.peers.length > 1 || !d.allowAll)) box.appendChild(el("div", "muted", "May use it: " + (d.allowAll ? "every paired node" : d.allow.length ? d.allow.join(", ") : "nobody")));
   if (e.authed && modeOpen === d.key) box.appendChild(modeForm(d));
   else if (e.authed && ov.peers.length && accessOpen === d.key) box.appendChild(accessForm(d));
-  else if (e.authed && !bb && (ov.peers.length || d.serialKind || d.mode === "serial")) {
+  else if (e.authed && !bb && (ov.peers.length || d.serialKind || d.mode === "serial" || !d.present)) {
     const acts = el("div", "acts");
     if (ov.peers.length) {
       const b = el("button", "", "Who may use it");
@@ -780,9 +794,27 @@ function devDetail(d, e) {
       m.onclick = (ev) => { ev.stopPropagation(); modeOpen = d.key; accessOpen = null; render(); };
       acts.appendChild(m);
     }
+    if (!d.present) {
+      const f = el("button", "danger", "Forget");
+      f.onclick = (ev) => { ev.stopPropagation(); forgetDevice(d); };
+      acts.appendChild(f);
+    }
     box.appendChild(acts);
   }
   return box;
+}
+// Forget unplugged devices: one, or all of them (d null).
+async function forgetDevice(d) {
+  const n = ov.esp.devices.filter((x) => !x.present).length;
+  const ok = await ask(d
+    ? { title: "Forget " + devName(d) + "?", ok: "Forget", danger: true,
+        text: "Its settings go too: who may use it, USB/IP or serial, and its name. If it is plugged in again it shows as a new device." }
+    : { title: n === 1 ? "Forget the unplugged device?" : "Forget all " + n + " unplugged devices?", ok: "Forget all", danger: true,
+        text: "Their settings go too: who may use them, USB/IP or serial, and their names. Devices plugged in now are kept. One plugged in again shows as a new device." });
+  if (!ok) return;
+  (d ? call("ForgetDevice", d.key) : call("ForgetUnplugged"))
+    .then((k) => { if (d) treeOpen.delete(d.key); msg("uMsg", d ? "Forgot " + devName(d) + "." : "Forgot " + k + " device" + (k === 1 ? "" : "s") + ".", "good"); $("uList").dataset.sig = ""; refresh(); })
+    .catch((err) => msg("uMsg", err, "err"));
 }
 // One row: an optional fold button, the icon, the name, a count or a chip.
 function treeRow(o) {
@@ -948,6 +980,7 @@ function renderUsb(e) {
   gone.textContent = "";
   const off = e.devices.filter((d) => !d.present);
   show("uGoneBox", off.length > 0);
+  show("uForgetAll", e.authed && off.length > 0);
   for (const d of off) {
     const li = el("li");
     li.appendChild(treeRow({ kind: devKind(d), name: devName(d), chip: ["off", "unplugged", "off"], open: treeOpen.has(d.key), onOpen: () => flip(treeOpen, d.key) }));
@@ -1317,7 +1350,13 @@ function hostOf(name) { return (name || "").replace(/[^A-Za-z0-9-]/g, "-").slice
 // After a rename the page is at the new name's address when it was opened
 // by name.
 function renamedWhere(name) {
-  return location.hostname.endsWith(".local") ? "It comes back as https://" + hostOf(name) + ".local/ (the old name stops answering)." : "";
+  return renamedTo(name) ? "It comes back as " + renamedTo(name) + " (the old name stops answering); this page goes there by itself." : "";
+}
+// The new name's address to go to after a rename, when the page was opened
+// by a .local name that changes ("" when opened by IP: that stays).
+function renamedTo(name) {
+  const h = hostOf(name).toLowerCase() + ".local";
+  return location.hostname.endsWith(".local") && h !== location.hostname.toLowerCase() ? "https://" + h + "/" : "";
 }
 function lookFor() {
   const h = mdnsHost(), name = (ov && ov.name) || "usb-bridge";
@@ -1335,7 +1374,7 @@ function restarting(out, text, opt = {}) {
   msg(out, text, "info");
   note(true); // after the reload: a short note if the login did not survive
   rs.restart = opt.restart !== false;
-  rs.t0 = Date.now(); rs.limit = 90; rs.failSince = 0; rs.away = false;
+  rs.t0 = Date.now(); rs.limit = 90; rs.failSince = 0; rs.away = false; rs.goTo = opt.goTo || "";
   show("rsCert", false);
   $("rsTitle").textContent = rs.restart ? "Restarting " + ((ov && ov.name) || "the device") + "..." : "Reloading the page...";
   $("rsText").textContent = text;
@@ -1345,6 +1384,14 @@ function restarting(out, text, opt = {}) {
   show("rsBack", true);
   $("rsBack").firstElementChild.focus();
   rsTick(++rs.run);
+}
+// After a rename: open the page at the new name (a new address, so the
+// browser may ask about its certificate, and a new login).
+function rsGoTo() {
+  $("rsTitle").textContent = "Back. Opening " + rs.goTo + " ...";
+  show("rsSpin", false);
+  note(false);
+  setTimeout(() => location.replace(rs.goTo), 800);
 }
 function rsWaiting() {
   show("rsLate", false); show("rsActs", false); show("rsSpin", true); show("rsBar", true);
@@ -1362,6 +1409,7 @@ function rsTick(run) {
     // Back: any answer after it went away, or an uptime shorter than the
     // time since the save. GetOverview answers without a login.
     if (o && o.esp && (!rs.restart || rs.away || o.esp.uptime < s + 2)) {
+      if (rs.goTo) return rsGoTo();
       $("rsTitle").textContent = "Back. Reloading the page...";
       show("rsSpin", false);
       setTimeout(() => location.reload(), 800);
@@ -1370,6 +1418,10 @@ function rsTick(run) {
     if (run !== rs.run) return;
     rs.away = true;
     if (!rs.failSince) rs.failSince = Date.now();
+    // Renamed: the old name may stop answering for good once the board is
+    // back (only this browser's memory of it kept it working). Give the
+    // restart 15 s, then go to the new name.
+    if (rs.goTo && s > 12 && Date.now() - rs.failSince > 15000) return rsGoTo();
     // No answer for 30 s: the device may be back behind a certificate this
     // browser no longer accepts, which looks the same from here.
     if (Date.now() - rs.failSince > 30000) { show("rsCert", true); show("rsActs", true); $("rsRetry").textContent = "Reload the page"; }
@@ -1401,6 +1453,7 @@ function rsLate() {
 // A real reload, not another try from this page: it lets the browser show
 // a certificate question if there is one.
 $("rsRetry").onclick = () => location.reload();
+$("uForgetAll").onclick = () => forgetDevice(null);
 $("rsClose").onclick = () => { rs.run++; note(false); show("rsBack", false); refresh(); };
 // Where the board will be after a network change, compared with now.
 function netAfter(mode, board) {
@@ -1445,6 +1498,10 @@ $("aGo").onclick = () => {
 function showCode(pc) {
   show("bShow", true);
   $("bCode").textContent = pc.code;
+  $("bAddr").textContent = pairAddr();
+  const m = mdnsHost();
+  $("bAddrAlt").textContent = m && m !== host() ? "If that address can change (DHCP), " + m + " works too on most home networks." : "";
+  show("bAddrAlt", !!$("bAddrAlt").textContent);
   $("bCmd").textContent = pairCmd(pc.code);
   $("bLeft").textContent = mins(pc.validSeconds);
 }
@@ -1456,7 +1513,7 @@ $("bGo").onclick = () => {
 $("nGo").onclick = () => {
   const n = $("nName").value.trim();
   msg("nMsg", "Checking that no other device on this network has that name...", "info");
-  call("SetName", n).then(() => restarting("nMsg", "Renamed to " + n + ". The device restarts with its new name.", { where: renamedWhere(n) })).catch((e) => msg("nMsg", e, "err"));
+  call("SetName", n).then(() => restarting("nMsg", "Renamed to " + n + ". The device restarts with its new name.", { where: renamedWhere(n), goTo: renamedTo(n) })).catch((e) => msg("nMsg", e, "err"));
 };
 $("fName").oninput = () => { $("fHost").textContent = hostOf($("fName").value.trim()) + ".local"; };
 $("firstGo").onclick = () => {
@@ -1466,7 +1523,7 @@ $("firstGo").onclick = () => {
   msg("firstMsg", "Checking that no other device on this network has that name...", "info");
   call("FirstSetup", n, pw).then((r) => {
     $("fPw").value = $("fPw2").value = "";
-    if (r && r.restart) restarting("firstMsg", "Saved. The device restarts as " + n + ".", { where: renamedWhere(n) });
+    if (r && r.restart) restarting("firstMsg", "Saved. The device restarts as " + n + ".", { where: renamedWhere(n), goTo: renamedTo(n) });
     else { msg("firstMsg", "Saved.", "good"); refresh(); }
   }).catch((e) => msg("firstMsg", e, "err"));
 };

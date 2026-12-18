@@ -6,6 +6,23 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- ESP32 board page: devices under "Not plugged in" can be forgotten, one at
+  a time (Forget, in the device's details) or all at once (Forget all, beside
+  the heading). Their settings go too (who may use them, USB/IP or serial,
+  their names), so one plugged in again shows as a new device. Devices
+  plugged in now are never forgotten. API: ForgetDevice and ForgetUnplugged.
+- ESP32 board page: the pairing code box shows the code and the board's
+  address as two fields to copy, for the "Pair with a machine" dialog on the
+  other computer, with the command line below them. The code is smaller.
+
+### Fixed
+- ESP32 board page: after a rename, a page opened by the board's .local name
+  now goes to the new name by itself. It reloaded at the old name, which
+  kept working only while the browser remembered it.
+- ESP32 board page: on a board using its Ethernet cable, the pairing address
+  and command gave the address the page was opened by instead of the cable's.
+
 ## [0.4.1] - 2026-12-17
 
 ### Fixed

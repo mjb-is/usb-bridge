@@ -1016,7 +1016,11 @@ void ub_node_tick(ub_node_t *n)
     }
     pthread_mutex_unlock(&n->lock);
     if (joined) {
-        n->store.set(n->store.ctx, KEY_SHARE, (const uint8_t *)joined, jl);
+        if (jl == 0 && n->store.erase) {
+            n->store.erase(n->store.ctx, KEY_SHARE); // every device forgotten
+        } else {
+            n->store.set(n->store.ctx, KEY_SHARE, (const uint8_t *)joined, jl);
+        }
         free(joined);
     }
 }
@@ -1038,6 +1042,72 @@ int ub_node_unplugged(ub_node_t *n, const ub_devinfo_t *present, int npresent, c
     }
     pthread_mutex_unlock(&n->lock);
     return c;
+}
+
+int ub_node_forget(ub_node_t *n, const char *key, const ub_devinfo_t *present, int npresent, char *err,
+                   size_t errcap)
+{
+    int forgot = 0, plugged = 0, access_changed = 0, serial_changed = 0;
+    pthread_mutex_lock(&n->lock);
+    for (int k = 0; k < n->nknown;) {
+        if (key && strcmp(n->known[k], key) != 0) {
+            k++;
+            continue;
+        }
+        int here = 0;
+        for (int i = 0; i < npresent && !here; i++) {
+            char pk[128];
+            ub_device_base_key(&present[i], pk, sizeof(pk));
+            here = strcmp(pk, n->known[k]) == 0;
+        }
+        if (here) {
+            plugged = 1;
+            k++;
+            continue;
+        }
+        char sk[128];
+        skey_locked(n, n->known[k], sk, sizeof(sk));
+        for (int i = 0; i < n->naccess; i++) {
+            if (strcmp(n->access[i].key, sk) == 0) {
+                memmove(&n->access[i], &n->access[i + 1], sizeof(ub_access_t) * (size_t)(n->naccess - i - 1));
+                n->naccess--;
+                access_changed = 1;
+                break;
+            }
+        }
+        ub_sermode_t *m = serial_locked(n, sk);
+        if (m) {
+            int idx = (int)(m - n->serial);
+            memmove(&n->serial[idx], &n->serial[idx + 1], sizeof(ub_sermode_t) * (size_t)(n->nserial - idx - 1));
+            n->nserial--;
+            serial_changed = 1;
+        }
+        memmove(n->known[k], n->known[k + 1], sizeof(n->known[0]) * (size_t)(n->nknown - k - 1));
+        n->nknown--;
+        n->known_dirty = 1;
+        forgot++;
+    }
+    int r = 0;
+    if (access_changed) {
+        r |= store_access(n);
+    }
+    if (serial_changed) {
+        r |= store_serial(n);
+    }
+    pthread_mutex_unlock(&n->lock);
+    if (forgot) {
+        ub_node_tick(n); // writes the shorter list of devices seen now
+    }
+    if (key && !forgot) {
+        snprintf(err, errcap, plugged ? "that device is plugged in now: only unplugged devices can be forgotten"
+                                      : "no such device");
+        return -1;
+    }
+    if (r != 0) {
+        snprintf(err, errcap, "storing the device settings failed");
+        return -1;
+    }
+    return forgot;
 }
 
 // The session holding busid, or NULL. Lock held.

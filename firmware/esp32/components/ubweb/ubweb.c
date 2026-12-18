@@ -1285,6 +1285,78 @@ static esp_err_t m_set_serial(httpd_req_t *r, cJSON *args)
     return reply_result(r, NULL);
 }
 
+// After devices are forgotten: drop the names of devices no longer known,
+// from NVS and from the names kept since the start.
+static void names_forget(void)
+{
+    pthread_mutex_lock(&seen_lock);
+    pnames_load();
+    int k = 0;
+    for (int i = 0; pnames != NULL && i < npnames; i++) {
+        if (is_known(pnames[i].key)) {
+            pnames[k++] = pnames[i];
+        }
+    }
+    if (pnames != NULL && k != npnames) {
+        npnames = k;
+        const size_t cap = UB_MAX_KNOWN * (128 + PNAME_MAX + 2) + 1;
+        char *buf = ub_list_calloc(1, cap);
+        if (buf != NULL) {
+            size_t o = 0;
+            for (int i = 0; i < npnames; i++) {
+                o += (size_t)snprintf(buf + o, cap - o, "%s\t%s\n", pnames[i].key, pnames[i].name);
+            }
+            nvs_put_blob(KEY_DEV_NAMES, buf, o);
+            free(buf);
+        }
+    }
+    for (int i = 0; i < SEEN_N; i++) {
+        if (seen[i].key[0] && !is_known(seen[i].key)) {
+            seen[i].key[0] = 0;
+        }
+    }
+    pthread_mutex_unlock(&seen_lock);
+}
+
+static esp_err_t forget(httpd_req_t *r, const char *key)
+{
+    ub_devinfo_t *devs = ub_list_calloc(UB_BACKEND_MAX_DEVICES, sizeof(ub_devinfo_t));
+    if (devs == NULL) {
+        return reply_error(r, "out of memory");
+    }
+    int c = ub_node_list(cfg.node, devs, UB_BACKEND_MAX_DEVICES);
+    char err[120];
+    int n = ub_node_forget(cfg.node, key, devs, c, err, sizeof(err));
+    free(devs);
+    if (n < 0) {
+        return reply_error(r, err);
+    }
+    if (n > 0) {
+        names_forget();
+        UB_LOGI("web: forgot %d unplugged device%s", n, n == 1 ? "" : "s");
+    }
+    cJSON *res = cJSON_CreateNumber(n);
+    return reply_result(r, res);
+}
+
+// ForgetDevice [deviceKey]: forget a device seen before and unplugged now,
+// with its settings (who may use it, serial mode, name).
+static esp_err_t m_forget_device(httpd_req_t *r, cJSON *args)
+{
+    const char *key = arg_str(args, 0);
+    if (!key || !key[0]) {
+        return reply_error(r, "ForgetDevice takes the key of an unplugged device");
+    }
+    return forget(r, key);
+}
+
+// ForgetUnplugged []: forget every device not plugged in now.
+static esp_err_t m_forget_unplugged(httpd_req_t *r, cJSON *args)
+{
+    (void)args;
+    return forget(r, NULL);
+}
+
 // RetryUsbPort [hubBusid, port]: switch on again a hub port switched off
 // after a limit (too many devices or hubs, descriptor too long).
 static esp_err_t m_retry_usb_port(httpd_req_t *r, cJSON *args)
@@ -1693,6 +1765,8 @@ static const method_t methods[] = {
     {"Unpair", 1, AUTH, m_unpair},
     {"SetAccess", 3, AUTH, m_set_access},
     {"SetSerial", 3, AUTH, m_set_serial},
+    {"ForgetDevice", 1, AUTH, m_forget_device},
+    {"ForgetUnplugged", 0, AUTH, m_forget_unplugged},
     {"SetName", 1, AUTH, m_set_name},
     {"FirstSetup", 2, AUTH, m_first_setup},
     {"RetryUsbPort", 2, AUTH, m_retry_usb_port},

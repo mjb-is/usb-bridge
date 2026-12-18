@@ -831,7 +831,9 @@ ESP only: `Setup(ssid, wifiPassword, pagePassword, name)`, `Login`,
 password)`, `SetTestDevice(count)`,
 `TestPlug(n, present)`, `SetAccess(key, all,
 names)` and `SetSerial(key, on, line)` (both refused while the password is
-`admin`), `SetWebCert(cert, key)`,
+`admin`), `ForgetDevice(key)` and `ForgetUnplugged()` (forget a device that
+is not plugged in, or all of them, with their settings; the result is how
+many were forgotten), `SetWebCert(cert, key)`,
 `ClearWebCert`, and `POST api/ota` with
 the raw image. All but `GetOverview`, `GetLocal`, `Login` and `Logout` need
 a login, `PairCode` included. A pairing code is only ever shown behind a
