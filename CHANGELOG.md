@@ -6,6 +6,8 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-18
+
 ### Added
 - ESP32 board page: devices under "Not plugged in" can be forgotten: Forget
   on each row, or tick several (or Select all) and one Forget for them, with
