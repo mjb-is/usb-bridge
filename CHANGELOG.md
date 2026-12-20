@@ -6,6 +6,15 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- ESP32-S3 and P4 boards: attaching a USB serial adapter in serial mode from
+  another computer (`attach ... --serial`) restarted the board every time
+  (assert in spi_flash, "esp_task_stack_is_sane_cache_disabled"). The board
+  stored the new serial mode on a request thread whose stack is in PSRAM,
+  and writing flash turns PSRAM off. The setting is now stored by the main
+  loop a moment later; switching on the board page stores it at once, as
+  before.
+
 ## [0.4.2] - 2026-12-18
 
 ### Added

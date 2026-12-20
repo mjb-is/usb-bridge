@@ -139,6 +139,7 @@ typedef struct ub_node {
     char known[UB_MAX_KNOWN][128]; // keys of devices seen (no bus id), newest last
     int nknown;
     int known_dirty;     // known changed, not stored yet (ub_node_tick)
+    int serial_dirty;    // serial modes changed on a thread that must not write flash (ub_node_tick)
     int running;
     int serving;         // requests being served
     struct ub_active *active; // sessions holding devices (one per busid)

@@ -16,6 +16,7 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "esp_memory_utils.h"
 #include "esp_pthread.h"
 #include "esp_vfs_eventfd.h"
 #else
@@ -68,8 +69,9 @@ static void sleep_interruptible(ub_node_t *n, int seconds)
 
 // ext: the thread may have its stack in PSRAM (ESP). Only for threads that
 // never write flash (NVS): the reverse connect slots (dial and wait) and the
-// request threads (lists and device sessions; new device keys are stored
-// by ub_node_tick). Internal RAM cannot hold all their stacks.
+// request threads (lists and device sessions; new device keys, and serial
+// modes a peer switches, are stored by ub_node_tick; see flash_ok_here).
+// Internal RAM cannot hold all their stacks.
 static int start_thread_ex(void *(*fn)(void *), void *arg, int ext)
 {
 #ifdef ESP_PLATFORM
@@ -403,6 +405,31 @@ static int store_serial(ub_node_t *n)
     return r;
 }
 
+// 1 when this thread may write flash. On the ESP a thread whose stack is in
+// PSRAM must not: writing flash turns the cache off, and with it PSRAM (the
+// request threads, see start_thread_ex). Elsewhere always.
+static int flash_ok_here(void)
+{
+#ifdef ESP_PLATFORM
+    int probe = 0;
+    return esp_ptr_internal(&probe);
+#else
+    return 1;
+#endif
+}
+
+// Stores the serial modes now, or leaves them to ub_node_tick when this
+// thread must not write flash. Lock held.
+static int store_serial_here_or_later(ub_node_t *n)
+{
+    if (flash_ok_here()) {
+        n->serial_dirty = 0;
+        return store_serial(n);
+    }
+    n->serial_dirty = 1;
+    return 0;
+}
+
 static void load_serial(ub_node_t *n)
 {
     char *buf = malloc(SERIAL_BUF + 1);
@@ -511,7 +538,7 @@ int ub_node_set_serial(ub_node_t *n, const char *dkey, int on, const ub_line_t *
             }
         }
     }
-    int r = store_serial(n);
+    int r = store_serial_here_or_later(n);
     pthread_mutex_unlock(&n->lock);
     if (r != 0) {
         snprintf(err, errcap, "storing the setting failed");
@@ -1014,6 +1041,13 @@ void ub_node_tick(ub_node_t *n)
             jl += (size_t)snprintf(joined + jl, UB_MAX_KNOWN * 128 + 1 - jl, "%s%s", k ? "\n" : "", n->known[k]);
         }
     }
+    if (n->serial_dirty) {
+        n->serial_dirty = 0;
+        if (store_serial(n) != 0) {
+            n->serial_dirty = 1; // tried again next tick
+            UB_LOGW("storing the serial mode settings failed, trying again");
+        }
+    }
     pthread_mutex_unlock(&n->lock);
     if (joined) {
         if (jl == 0 && n->store.erase) {
@@ -1112,7 +1146,7 @@ int ub_node_forget(ub_node_t *n, const char *const *keys, int nkeys, const ub_de
         r |= store_access(n);
     }
     if (serial_changed) {
-        r |= store_serial(n);
+        r |= store_serial_here_or_later(n);
     }
     pthread_mutex_unlock(&n->lock);
     if (forgot) {
