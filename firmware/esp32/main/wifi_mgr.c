@@ -13,9 +13,12 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
+#include "esp_netif_net_stack.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "lwip/etharp.h"
+#include "ping/ping_sock.h"
 #include "soc/soc_caps.h"
 
 static const char *TAG = "usb-bridge";
@@ -56,6 +59,21 @@ static struct {
     int64_t until;
 } avoid[AVOID_N];
 static int bssid_locked;            // the station config names one access point
+
+// Joined with an address, but the router cannot be reached: seen on an
+// access point of a home network after a roam (it gave an address, then
+// passed nothing either way). There is no disconnect then either, so the
+// board would stay cut off. Every GW_CHECK_S the gateway is pinged; a round
+// counts as dead only when no reply came AND the gateway's ARP entry is not
+// resolved (a router that ignores ping still answers ARP). After GW_DEAD_N
+// dead rounds in a row the station leaves that access point and avoids it,
+// as for one that gives no address.
+#define GW_CHECK_S 30
+#define GW_DEAD_N 4
+static esp_ping_handle_t gw_ping;
+static volatile int gw_round_done, gw_replies;
+static int gw_round_busy, gw_dead;
+static int64_t gw_next;
 // Joins run from the main loop (wifi_tick): the retry timer only asks.
 static volatile int join_wanted, scan_for_join, scan_done;
 #if CONFIG_UB_WIFI_TEST_IGNORE_IP_TIMES > 0
@@ -419,8 +437,122 @@ static void scan_pick(int timed_out)
     esp_wifi_connect();
 }
 
+static void gw_on_reply(esp_ping_handle_t h, void *arg) { gw_replies++; }
+static void gw_on_end(esp_ping_handle_t h, void *arg) { gw_round_done = 1; }
+
+typedef struct {
+    ip4_addr_t gw;
+    int resolved;
+} gw_arp_t;
+
+// On the lwIP thread: is the gateway's ARP entry resolved (stable)?
+static esp_err_t gw_arp_find(void *ctx)
+{
+    gw_arp_t *g = ctx;
+    struct netif *nif = esp_netif_get_netif_impl(sta_if);
+    struct eth_addr *ea;
+    const ip4_addr_t *ia;
+    g->resolved = nif == NULL || etharp_find_addr(nif, &g->gw, &ea, &ia) >= 0;
+    return ESP_OK;
+}
+
+// The router check (see GW_CHECK_S), from the main loop.
+static void gw_tick(void)
+{
+    if (gw_round_busy) {
+        if (!gw_round_done) {
+            return;
+        }
+        gw_round_busy = 0;
+        esp_ping_delete_session(gw_ping);
+        gw_ping = NULL;
+        if (!sta_up || sta_paused) {
+            return;
+        }
+        esp_netif_ip_info_t ii;
+        int alive = gw_replies > 0;
+        if (!alive && esp_netif_get_ip_info(sta_if, &ii) == ESP_OK && ii.gw.addr != 0) {
+            gw_arp_t g = {.resolved = 1};
+            ip4_addr_set_u32(&g.gw, ii.gw.addr);
+            if (esp_netif_tcpip_exec(gw_arp_find, &g) == ESP_OK) {
+                alive = g.resolved;
+            } else {
+                alive = 1; // cannot tell: do nothing
+            }
+        }
+#if CONFIG_UB_WIFI_TEST_GW_DEAD_ROUNDS > 0
+        static int test_dead;
+        if (test_dead < CONFIG_UB_WIFI_TEST_GW_DEAD_ROUNDS) {
+            test_dead++;
+            ESP_LOGW(TAG, "Wi-Fi test: router check %d of %d counted as unanswered", test_dead,
+                     CONFIG_UB_WIFI_TEST_GW_DEAD_ROUNDS);
+            alive = 0;
+        }
+#endif
+        if (alive) {
+            if (gw_dead > 0) {
+                ESP_LOGI(TAG, "Wi-Fi: the router answers again");
+            }
+            gw_dead = 0;
+            return;
+        }
+        gw_dead++;
+        const uint8_t *b = last_bssid;
+        if (gw_dead == 1) {
+            ESP_LOGW(TAG, "Wi-Fi: the router does not answer through %02x:%02x:%02x:%02x:%02x:%02x (channel %d)", b[0],
+                     b[1], b[2], b[3], b[4], b[5], last_chan);
+        }
+        if (gw_dead >= GW_DEAD_N) {
+            gw_dead = 0;
+            avoid_add(last_bssid);
+            ESP_LOGW(TAG, "Wi-Fi: joined %s on %02x:%02x:%02x:%02x:%02x:%02x with address %s, but the router has not "
+                          "answered for %d s: trying another access point",
+                     sta_ssid, b[0], b[1], b[2], b[3], b[4], b[5], ip_str, GW_CHECK_S * GW_DEAD_N);
+            esp_wifi_disconnect(); // the disconnect event starts the retry, which avoids this one
+        }
+        return;
+    }
+    if (!sta_up || sta_paused) {
+        gw_dead = 0;
+        gw_next = 0;
+        return;
+    }
+    if (gw_next == 0) {
+        gw_next = now_s() + GW_CHECK_S; // first check a while after the address
+        return;
+    }
+    if (now_s() < gw_next) {
+        return;
+    }
+    gw_next = now_s() + GW_CHECK_S;
+    esp_netif_ip_info_t ii;
+    if (esp_netif_get_ip_info(sta_if, &ii) != ESP_OK || ii.gw.addr == 0) {
+        return;
+    }
+    esp_ping_config_t pc = ESP_PING_DEFAULT_CONFIG();
+    ip_addr_set_ip4_u32(&pc.target_addr, ii.gw.addr);
+    pc.count = 3;
+    pc.interval_ms = 1000;
+    pc.timeout_ms = 1000;
+    pc.interface = esp_netif_get_netif_impl_index(sta_if);
+    esp_ping_callbacks_t cb = {.on_ping_success = gw_on_reply, .on_ping_end = gw_on_end};
+    gw_replies = 0;
+    gw_round_done = 0;
+    if (esp_ping_new_session(&pc, &cb, &gw_ping) != ESP_OK) {
+        gw_ping = NULL;
+        return;
+    }
+    if (esp_ping_start(gw_ping) != ESP_OK) {
+        esp_ping_delete_session(gw_ping);
+        gw_ping = NULL;
+        return;
+    }
+    gw_round_busy = 1;
+}
+
 void wifi_tick(void)
 {
+    gw_tick();
     // Joined but no address after NOADDR_S: leave, and the next join avoids
     // that access point for a while.
     if (assoc && !sta_up && !sta_paused && sta_configured && now_s() - assoc_at >= NOADDR_S) {

@@ -100,6 +100,15 @@ menu "usb-bridge"
             answered, so the station leaves after 20 s and joins again,
             preferring another access point. Leave 0.
 
+    config UB_WIFI_TEST_GW_DEAD_ROUNDS
+        int "Test only: treat the first router checks as unanswered"
+        default 0
+        help
+            For testing the router check: the first this many router
+            checks count as unanswered (no ping reply, no ARP entry), so
+            after 2 minutes the station leaves that access point and joins
+            another. Leave 0.
+
     config UB_USB_TEST_REFUSE_ID
         string "Test only: refuse the first setups of this device (vvvv:pppp)"
         depends on UB_USB_TINYUSB

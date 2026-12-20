@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 
 	"github.com/mjb-is/usb-bridge/internal/usbip"
@@ -73,9 +74,19 @@ type ReleaseOnStop interface {
 }
 
 // SharingOffNote is what status, the apps and the command line show while
-// sharing is turned off (daemon --no-share).
-const SharingOffNote = "Sharing is turned off on this computer. To share its devices, open Settings, Apps, " +
-	"usb-bridge, Modify, tick \"Share this computer's USB devices\" and choose Change."
+// sharing is turned off (daemon --no-share). On Windows the setup program
+// sets the option; elsewhere it is on the daemon's own command line.
+var SharingOffNote = sharingOffNote(runtime.GOOS)
+
+func sharingOffNote(goos string) string {
+	if goos == "windows" {
+		return "Sharing is turned off on this computer. To share its devices, open Settings, Apps, " +
+			"usb-bridge, Modify, tick \"Share this computer's USB devices\" and choose Change."
+	}
+	return "Sharing is turned off on this computer (the daemon runs with --no-share). To share its devices, " +
+		"start the daemon without --no-share (for the installed service: edit its command with " +
+		"\"systemctl edit --full usb-bridge\" and restart it)."
+}
 
 // SharingOff wraps a host backend so that nothing is shared (daemon
 // --no-share, set by the Windows setup program when sharing is not chosen).

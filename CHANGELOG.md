@@ -14,6 +14,16 @@ All notable changes are recorded here. The format follows
   and writing flash turns PSRAM off. The setting is now stored by the main
   loop a moment later; switching on the board page stores it at once, as
   before.
+- ESP32 boards on Wi-Fi: a board that joined an access point which gave it
+  an address but then passed no traffic stayed cut off until restarted
+  (seen on a home network after a roam). The board now checks its router
+  every 30 seconds (ping, and the router's ARP entry, so a router that
+  ignores ping is fine); after 2 minutes without an answer it leaves that
+  access point and joins another of the same network, avoiding the bad one
+  for 10 minutes, as it already did for one that gives no address.
+- Linux and macOS: with sharing off (`daemon --no-share`), status and the
+  log told you to open Windows Settings. They now say to start the daemon
+  without `--no-share`.
 
 ## [0.4.2] - 2026-12-18
 
