@@ -143,6 +143,7 @@ Unit and in-process tests cover:
 | Start from power on with a named device plugged in (0.4.1 build, 17 December) | second S3 board with a 433 MHz receiver stick (CP2102, 10c4:ea60) whose name the board keeps; reset through the console adapter's EN line, or the 0.4.0 image installed over a build that leaves other data in RAM; then `GetOverview` over HTTPS | 0.4.0: crash on the first request in 5 of 5 (TLSF assert "prev_free field can not be null" or a store fault, in `device_rows`). 0.4.1: 4 of 4 answered, no restart. Builds with heap checks or heap poisoning did not show the fault (the memory layout moves) |
 | Forget, unpair and port Retry in a browser (0.4.2 build, 18 December) | first S3 board with 4 test devices and the Sonoff stick; 3 made up paired nodes on the board page and 3 made up peers in the desktop app (Unpair recorded, not sent); the P4 with a device on port 1 of its own hub that did not answer during setup | Forget on one row, Select all and untick, two ticked and "Forget 2" with one question naming them (a name shared by two shown once with "(2)"), a device plugged in refused, tick boxes hidden with one row left, the Sonoff kept. Paired nodes and desktop peers: one question naming the ticked ones, exactly those sent. P4 Retry: the port is switched off and on and set up again, but the device still did not answer; that hub switches all its ports together, so the power likely never went off, and a replug cleared it. Full board page test passes |
 | Serial mode switched by a peer, and the Wi-Fi router check (0.4.3 build, 20 December) | first S3 board with a CP2102 (an ESP32 with a CC1101) and its console on a second adapter; a Linux node attaching with `--serial`; a test build that counts the first four router checks as unanswered | 0.4.2: `attach --serial` restarted the board every time (flash written from a thread with its stack in PSRAM). 0.4.3: no restart; RFC 2217 from pyserial reset the attached ESP32 and carried its whole boot log. Router check: after 2 minutes the board left the access point it was on, joined another of the same network and had its address again 9 s later; the normal build ran with no router warnings |
+| Field test at a house with a 4G router (0.4.2 build, 20 December) | first S3 board on the house's Wi-Fi behind a 4G router, carrying an ESP32 with a CC1101 868 MHz module (CP2102); a Linux machine on the same network; a computer at home reached over the 4G link | The Linux machine attached the radio over USB/IP and listened for about three and a half hours with no drop. The board kept its link to the computer at home over 4G, which drove the radio from there. Serial mode restarted the board on every attach (fixed in 0.4.3) |
 
 ### ESP32-P4 hub stress setup
 
@@ -174,9 +175,10 @@ this setup: TinyUSB stopping all setup when a hub or address limit was hit
 the VIA 2109:2817 hub, our device table leak, the 8 device list cap, the 5
 session limit, and internal RAM per attached device.
 
-Not yet tested on hardware: the ESP32-S3 with radio sticks (USB storage on
-the S3 is in the rows above; the ESP32-P4 rows cover real Zigbee, Bluetooth
-and storage; 433 MHz and Z-Wave are untested on either), the ESP32-S3 wired
+Not yet tested on hardware: 433 MHz and Z-Wave sticks on either board (the
+ESP32-S3 has carried a real Sonoff ZBDongle-P over USB/IP, 300 of 300 Z-Stack
+pings, and in serial mode over tcp://, and an 868 MHz radio in the field test
+above; the ESP32-P4 rows cover real Zigbee, Bluetooth and storage), the ESP32-S3 wired
 network with a real W5500 module,
 Windows on ARM64, audio devices other than the Poly Savi 8200 (isochronous
 rows above; no webcam or high speed audio device was at hand), USB network

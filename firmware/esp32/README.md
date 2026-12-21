@@ -20,9 +20,10 @@ The board only shares: it cannot use a device that another machine shares.
 Status: early. On the ESP32-S3, with its built-in test devices, these are
 tested: Wi-Fi, pairing started from either side, several peers, reverse connect and
 incoming connections, attach through vhci-hcd, serial loopback, the HTTPS web
-page and firmware update with rollback. The S3's USB host backend has seen
-hubs and enumerated real devices, but no real stick has been used through it
-end to end yet. Wired Ethernet (W5500) on the S3 is built but untested with
+page and firmware update with rollback. Real devices have been used through
+the S3 end to end: a Sonoff ZBDongle-P (USB/IP and serial mode), a CSR
+Bluetooth adapter, USB sticks, hubs, and in a field test an ESP32 with a
+CC1101 868 MHz radio, from a house on a 4G router (see docs/TESTING.md). Wired Ethernet (W5500) on the S3 is built but untested with
 a real module. On the ESP32-P4 real hardware has been tested end to end: a
 Sonoff Zigbee stick (USB/IP and serial mode), a CSR Bluetooth adapter, a USB 2
 thumb drive, a USB-C dock, 7 hubs with 16 devices, Ethernet and Wi-Fi, and
@@ -138,7 +139,7 @@ What a board needs:
   OTG, not the one marked UART or COM), so a dongle can plug into it. A USB-C
   socket needs a USB-C to USB-A OTG adapter.
 * 5 V on that port for the dongle. Some boards have a solder bridge for it
-  (the IN-OUT pads on the GoouuuTech board), some have a switch, and otherwise
+  (the USB-OTG pads on the GoouuuTech board), some have a switch, and otherwise
   a powered hub or an OTG Y cable does the job.
 * 16 MB of flash and 8 MB of octal PSRAM, which is the N16R8 module. This is
   what the firmware is built and tested for.
@@ -147,7 +148,7 @@ What a board needs:
 
 | Board | Status | Key points |
 |---|---|---|
-| GoouuuTech ESP32-S3 N16R8 | Tested | 16 MB flash, 8 MB octal PSRAM. Two USB-C sockets, one marked UART and one marked USB for the native port. Bridge the IN-OUT pads next to the native socket for 5 V. Needs a USB-C to USB-A OTG adapter. Sold by several shops as a generic "ESP32-S3-N16R8" board. The firmware was developed on it. |
+| GoouuuTech ESP32-S3 N16R8 | Tested | 16 MB flash, 8 MB octal PSRAM. Two USB-C sockets, one marked UART and one marked USB for the native port. Bridge the USB-OTG pads on the underside for 5 V on the native socket. Needs a USB-C to USB-A OTG adapter. Sold by several shops as a generic "ESP32-S3-N16R8" board. The firmware was developed on it. |
 | [Espressif ESP32-S3-DevKitC-1](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/index.html) (N16R8) | Expected to work, not yet tested | Same layout as the tested board. Choose the N16R8 or 1U-N16R8 version, as other versions have less flash or no PSRAM. Espressif's page does not say the native port supplies 5 V, so expect to need a powered hub or an OTG Y cable. The light is on pin 38 on board version 1.1, not 48: set it under menuconfig. |
 | [Espressif ESP32-S3-USB-OTG](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-usb-otg/user_guide.html) | Expected to work, not yet tested | ESP32-S3-MINI-1 with 8 MB flash and no PSRAM, which is below the N16R8 the firmware is built for, so it may need a build with a smaller partition table and less memory. A full size USB-A host socket with 5 V at up to 500 mA, switched by the board, so no adapter cable. A small screen and buttons that the firmware does not use. |
 | [Waveshare ESP32-S3-ETH](https://docs.waveshare.com/ESP32-S3-ETH) | Expected to work, not yet tested | ESP32-S3R8 with 16 MB flash, 8 MB PSRAM and a W5500 Ethernet chip on the board. The firmware has a ready made profile for its pins. One USB-C port, and the page does not say it can supply 5 V, so expect to need a USB-C to USB-A OTG adapter and a powered arrangement for the dongle. |
@@ -762,6 +763,14 @@ of the same network, avoiding up to four that gave no address for 10
 minutes (or using them still when nothing else is heard). The Wi-Fi pill
 says "no address, retrying"; `GetOverview` has `wifi.noAddress`,
 `noAddressCount`, `failedJoins`, `bssid` and `lastChannel`.
+
+An access point can also give an address and then pass nothing (seen on a
+home network after a roam). Once it has an address the station checks its
+router every 30 seconds: three pings, and if none answer, whether the
+router's ARP entry is still resolved (a router that ignores ping still
+counts as reachable). After 2 minutes without either, the log says so, the
+device leaves that access point and avoids it as above. The test option
+`UB_WIFI_TEST_GW_DEAD_ROUNDS` counts the first checks as unanswered.
 
 To start again from the setup network with the default page password (for
 example a moved board or a forgotten password), hold BOOT for 10 seconds.
