@@ -663,7 +663,7 @@ port to a computer with Python and run, for example on the P4:
 
 ```
 pip install esptool
-python -m esptool --chip esp32p4 write_flash 0x0 usb-bridge-esp32p4-0.4.2-full.bin
+python -m esptool --chip esp32p4 write_flash 0x0 usb-bridge-esp32p4-0.4.3-full.bin
 ```
 
 Use `--chip esp32s3` and the `usb-bridge-esp32-...` file for the S3. If

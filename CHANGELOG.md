@@ -6,6 +6,8 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-21
+
 ### Fixed
 - ESP32-S3 and P4 boards: attaching a USB serial adapter in serial mode from
   another computer (`attach ... --serial`) restarted the board every time
