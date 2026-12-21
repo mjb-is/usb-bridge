@@ -73,9 +73,10 @@ This is the plan, in rough order. Nothing here is promised.
 
 ## Next
 
-- Serial port mode with a Sonoff Zigbee stick on the ESP32-S3: it works over
-  plain TCP, but opening it as `rfc2217://` resets the stick, and the median
-  round trip is about 50 ms. Both to be looked at.
+- Serial port mode with a Sonoff Zigbee stick on the ESP32-S3: the median
+  round trip is about 40 ms (6 ms on the ESP32-P4), to be looked at. Opening
+  it as `rfc2217://` no longer restarts it (0.4.3); it restarts only when the
+  program turns DTR and RTS off or pulses them, as ZHA does on purpose.
 - ESP32-S3: a real W5500 module. Tested on the S3 so far (December 2026): a
   Sonoff Zigbee stick in USB/IP mode, a Bluetooth dongle, USB sticks, and a
   hub with a headset base, a Bluetooth dongle and a USB stick (0.3.3 gives
